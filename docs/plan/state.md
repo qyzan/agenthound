@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-04 (T-063 licence + name clearance)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-04 (T-064 public repo prep)
 
 ## Now
 
@@ -13,22 +13,23 @@
 
 ## Next
 
-1. T-124 triage (the one audit defect left).
-2. Accept ADR-0008, then replace the YAML rule engine with detectors + TOML.
+1. Rename decision — the repo cannot go public under `agenthound` (see Blocked).
+2. T-124 triage (the one audit defect left).
+3. Accept ADR-0008, then replace the YAML rule engine with detectors + TOML.
 
 ## Blocked
 
-T-064 (public repo) waits on a rename: `agenthound` is taken on PyPI and by 12 GitHub repos, one with 468★ in the same space — the T-063 log has the checklist.
+Going public waits on a rename: `agenthound` is taken on PyPI and by 12 GitHub repos (one 468★, same field) — the T-063 log has the checklist; T-064’s files are ready to ship.
 
 ## Done (last 5)
 
 | ID | Task | Date |
 |---|---|---|
+| T-064 | repo: README status flipped to pre-release, `SECURITY.md`, issue forms; repo still not public | 2026-12-04 |
 | T-063 | licence: `LICENSE` Apache-2.0; name clearance failed (`agenthound` is taken, T-064 waits) | 2026-12-04 |
 | T-062 | detect: detonation suite (`rules/detection/*.yaml`, `detect::run`) over four attacks + benign control | 2026-12-04 |
 | T-061 | supply chain: `deny.toml`, `cargo audit`, CycloneDX SBOM, MSRV 1.89 for SQLite fix | 2026-12-04 |
 | T-060 | release: `dist` archives on every OS + Tauri bundles (deb/rpm/AppImage/dmg/msi), cosign | 2026-12-03 |
-| T-056 | ui: a11y pass (`?` sheet, row summaries, relative sizes) + `scripts/measure-pss.sh` inside §7 | 2026-12-03 |
 
 ## Facts a resuming agent needs
 
@@ -60,8 +61,7 @@ T-064 (public repo) waits on a rename: `agenthound` is taken on PyPI and by 12 G
 - Wizard (T-051): step 2 calls `scan.start`; only a finished scan earns "Monitoring now active", and a real run stops in step 2 today.
 - Supply chain (T-061): `deny.toml` allows ten licenses, denies wildcards/foreign registries, no
   advisory ignores; `cargo audit` clean; `scripts/sbom.sh` writes CycloneDX per package.
-- Release (T-060): dist targets the host (`--artifacts local`); app bundles, other OSes and cosign are
-  in `release-app.yml`.
+- Release (T-060): dist targets the host (`--artifacts local`); app bundles, other OSes and cosign are in `release-app.yml`.
 - A11y (T-056): `?` sheet, Escape + focus return, named controls, row summaries, no px sizes (zoom-safe).
 - Doctor (T-055): static matrix + daemon report; unreported = `unavailable`; one copy-paste fix per gap.
 - Timeline/Incident (T-053): rows expand to evidence ids, gaps inline; the incident shows five lines,

@@ -1,0 +1,41 @@
+name: Feature request
+description: A detection, a screen or a workflow the design does not cover yet.
+title: "feat: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [`docs/plan/backlog.md`](../../docs/plan/backlog.md) first — the idea may
+        already be a card. Security problems go to [`SECURITY.md`](../../SECURITY.md).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Detection rule or signal
+        - Agent inventory
+        - Alerting or sinks
+        - Desktop app
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you could not see, do or trust with the tool as it is today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: The smallest change that would solve it.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false

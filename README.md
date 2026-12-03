@@ -7,9 +7,10 @@ one question that no scanner, linter, or firewall answers today:
 
 > *Did my coding agent just read a secret and send it somewhere new?*
 
-Status: **M0 — foundation** — the specs are complete and the workspace skeleton lands
-first (nine crates, `xtask`, CI); features arrive one card at a time.
-Start with [`ARCHITECTURE.md`](ARCHITECTURE.md).
+Status: **pre-release (v0.1)** — the M0–M4 card set is implemented and the workspace
+gates are green (`cargo fmt`, `clippy -D warnings`, tests, `cargo deny`); the release
+workflows build the archives and app bundles, but no release has been published yet.
+Start with [`ARCHITECTURE.md`](ARCHITECTURE.md). Security reports: [`SECURITY.md`](SECURITY.md).
 
 ---
 

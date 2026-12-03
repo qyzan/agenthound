@@ -134,7 +134,7 @@ adjustment. Run T-001 alongside T-090/T-093 — the workspace does not depend on
 | T-061 | S | T-060 | Supply-chain gates: `cargo deny`, `cargo audit`, SBOM, pinned deps | `docs/stack.md` dependency policy | `cargo deny check && cargo audit` | ✅ |
 | T-062 | M | T-033, T-043 | Detonation suite: relay, npm stealer, MCP exfil, read-then-POST, benign control | detection-spec §9 | `cargo test --test detonation -- --nocapture` | ✅
 | T-063 | S | T-062 | `LICENSE` (Apache-2.0), name clearance (npm/GitHub/trademark) recorded in the log | ARCHITECTURE §21 | manual checklist in the log entry | ✅
-| T-064 | S | T-063 | Public repo prep: README status flip, `SECURITY.md`, issue templates | README, `docs/alerting.md` | `git status` clean, links resolve |
+| T-064 | S | T-063 | Public repo prep: README status flip, `SECURITY.md`, issue templates | README, `docs/alerting.md` | `git status` clean, links resolve | ✅
 
 ---
 
