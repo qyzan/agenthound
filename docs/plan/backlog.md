@@ -122,7 +122,7 @@ adjustment. Run T-001 alongside T-090/T-093 — the workspace does not depend on
 | T-051 | M | T-050 | First-run wizard (4 steps, skippable channel, `scan.start` progress) | `docs/desktop.md` §3.5 | `npm --prefix ui test -- wizard` | ✅ |
 | T-052 | M | T-050 | Settings window for every key in `docs/desktop.md` §3, including Protection group and privacy preview | `docs/desktop.md` §3 | `npm --prefix ui test -- settings` | ✅ |
 | T-053 | M | T-050 | Timeline + Incident screens (five lines, evidence ids, remediation checklist) | `docs/desktop.md` §2.3–2.4 | `npm --prefix ui test -- incident` | ✅ |
-| T-054 | M | T-053 | Tray, notifications, hide vs free-memory (`webview` destroyed after N min), `agenthound://` deep links | `docs/desktop.md` §4/§7, ARCHITECTURE §11.5/§11.7 | `npm --prefix ui test -- tray` | |
+| T-054 | M | T-053 | Tray, notifications, hide vs free-memory (`webview` destroyed after N min), `agenthound://` deep links | `docs/desktop.md` §4/§7, ARCHITECTURE §11.5/§11.7 | `npm --prefix ui test -- tray` | ✅ |
 | T-055 | S | T-052 | Doctor screen: capability matrix, degraded states, copy-paste fixes | `docs/desktop.md` §2.5/§8 | `npm --prefix ui test -- doctor` | |
 | T-056 | S | T-054 | Accessibility pass (keyboard path, labels, 200 % zoom) + PSS measurement script vs the ARCHITECTURE §11.7 budget | `docs/desktop.md` §6/§7/§10 | `scripts/measure-pss.sh` prints a table inside budget (script lands with T-056) | |
 

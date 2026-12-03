@@ -24,6 +24,7 @@ serde_json = "1"
 libc = "0.2"
 tauri = { version = "2", optional = true }
 tauri-plugin-single-instance = { version = "2", optional = true }
+tauri-plugin-deep-link = { version = "2", optional = true }
 
 [build-dependencies]
 # Always a build dependency (Cargo has no optional build dependencies), but only used by
@@ -35,4 +36,4 @@ unused_dependencies = "allow"
 
 [features]
 default = []
-desktop = ["dep:tauri", "dep:tauri-plugin-single-instance"]
+desktop = ["dep:tauri", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-deep-link"]

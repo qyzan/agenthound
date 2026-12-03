@@ -7,7 +7,10 @@
 //! The browser side talks to these two commands only (`src/ipc_client.ts`), and both go through
 //! the daemon's own socket — the app is just another client (`docs/desktop.md` §5).
 
-use tauri::Manager;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{Emitter, Manager};
+use tauri_plugin_deep_link::DeepLinkExt;
 use ui::bridge;
 use ui::single_instance::SingleInstance;
 use ui::types::DaemonState;
@@ -40,6 +43,41 @@ fn main() {
                 let _ = window.set_focus();
             }
         }))
+        .plugin(tauri_plugin_deep_link::init())
+        .setup(|app| {
+            // §4: the tray forwards the menu ids and the UI decides what they mean
+            // (`ui/src/tray/model.ts`), so the two cannot drift: Open, Snooze, Pause, Cut, Quit.
+            let items: Vec<MenuItem<tauri::Wry>> = [
+                ("open", "Open"),
+                ("snooze", "Snooze 1 h"),
+                ("pause", "Pause monitoring"),
+                ("cut", "Cut the cord"),
+                ("quit", "Quit"),
+            ]
+            .into_iter()
+            .map(|(id, label)| MenuItem::with_id(app, id, label, true, None::<&str>))
+            .collect::<tauri::Result<Vec<_>>>()?;
+            let refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = items
+                .iter()
+                .map(|item| item as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
+                .collect();
+            let menu = Menu::with_items(app, &refs)?;
+            TrayIconBuilder::with_id("tray")
+                .menu(&menu)
+                .show_menu_on_left_click(true)
+                .on_menu_event(|app, event| {
+                    let _ = app.emit("agenthound://tray", event.id.as_ref());
+                })
+                .build(app)?;
+
+            // `agenthound://` comes from chat messages, not from an HTTP callback (ADR-0006 dec. 7).
+            app.deep_link().on_open_url(|event| {
+                if let Some(url) = event.urls().first() {
+                    let _ = event.emit("agenthound://deep-link", url.as_str());
+                }
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![daemon_status, daemon_request])
         .run(tauri::generate_context!())
         .expect("agenthound shell failed to start");

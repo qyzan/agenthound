@@ -1,0 +1,205 @@
+// T-054: the tray model and menu (`docs/desktop.md` §4), hide vs free-memory (§7), notifications and
+// `agenthound://` deep links. The native icon is Tauri's; the behaviour lives here.
+
+import React from "react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { Tray } from "../src/tray/Tray";
+import { parseDeepLink } from "../src/tray/deepLink";
+import {
+    BUDGET_MB,
+    FREEZE_AFTER_MS,
+    MEASURED_MB,
+    initialLifecycle,
+    reduceLifecycle,
+    subscriptionActive,
+    withinBudget,
+} from "../src/tray/lifecycle";
+import { badgeCount, isPaused, pauseUntil, trayTone, quitConfirmation } from "../src/tray/model";
+import { dueNotifications } from "../src/tray/notify";
+
+afterEach(cleanup);
+
+const NOW = 1_700_000_000_000;
+
+function facts(overrides: Partial<Parameters<typeof trayTone>[0]> = {}) {
+    return {
+        degradedSensors: 0,
+        failingSinks: 0,
+        openCritical: 0,
+        pausedUntil: null,
+        now: NOW,
+        ...overrides,
+    };
+}
+
+function renderTray(overrides: Partial<React.ComponentProps<typeof Tray>> = {}) {
+    const props: React.ComponentProps<typeof Tray> = {
+        facts: facts(),
+        incidents: [],
+        trayEnabled: true,
+        onOpen: vi.fn(),
+        onSnooze: vi.fn(),
+        onPause: vi.fn(),
+        onResume: vi.fn(),
+        onCutCord: vi.fn(),
+        onQuit: vi.fn(),
+        ...overrides,
+    };
+    const view = render(<Tray {...props} />);
+    return { ...props, unmount: view.unmount, container: view.container };
+}
+
+describe("tray", () => {
+    it("tray_icon_is_red_for_an_open_critical_and_calm_when_clear", () => {
+        const red = renderTray({ facts: facts({ openCritical: 1 }) });
+        expect(red.container.querySelector('[data-tone="red"]')).not.toBeNull();
+        red.unmount();
+
+        const calm = renderTray();
+        expect(calm.container.querySelector('[data-tone="calm"]')).not.toBeNull();
+    });
+
+    it("tray_icon_is_amber_for_a_degraded_sensor_failing_sink_or_pause", () => {
+        expect(trayTone(facts({ degradedSensors: 1 }))).toBe("amber");
+        expect(trayTone(facts({ failingSinks: 2 }))).toBe("amber");
+        expect(trayTone(facts({ pausedUntil: pauseUntil(NOW, 60) }))).toBe("amber");
+        expect(trayTone(facts({ openCritical: 1, degradedSensors: 1 }))).toBe("red");
+    });
+
+    it("tray_badge_counts_open_high_and_critical_and_clears_on_acknowledge", () => {
+        const incidents = [
+            { severity: "critical" as const, acknowledged: false },
+            { severity: "high" as const, acknowledged: false },
+            { severity: "low" as const, acknowledged: false },
+            { severity: "high" as const, acknowledged: true },
+        ];
+        expect(badgeCount(incidents)).toBe(2);
+
+        const open = renderTray({ incidents });
+        expect(screen.getByLabelText("2 open incidents")).toBeTruthy();
+        open.unmount();
+
+        renderTray({ incidents: incidents.map(i => ({ ...i, acknowledged: true })) });
+        expect(screen.queryByLabelText(/open incidents/)).toBeNull();
+    });
+
+    it("tray_pause_is_time_boxed_and_resumes_itself", () => {
+        const until = pauseUntil(NOW, 15);
+        expect(isPaused(until, NOW)).toBe(true);
+        expect(isPaused(until, until)).toBe(false); // the end time is not paused
+        expect(trayTone(facts({ pausedUntil: until, now: until + 1 }))).toBe("calm");
+
+        renderTray({ facts: facts({ pausedUntil: until }) });
+        expect(document.body.textContent).toContain("15 min left");
+        expect(document.body.textContent).toContain("resumes itself");
+    });
+
+    it("tray_menu_offers_the_five_items_and_pauses_for_a_choice", () => {
+        const props = renderTray();
+
+        for (const label of ["Open", "Snooze 1 h", "Pause monitoring", "Cut the cord", "Quit"]) {
+            expect(screen.getByRole("button", { name: label })).toBeTruthy();
+        }
+        fireEvent.click(screen.getByRole("button", { name: "Pause monitoring" }));
+        for (const [label, minutes] of [["15 m", 15], ["1 h", 60], ["4 h", 240]] as const) {
+            expect(screen.getByRole("button", { name: `pause ${minutes} minutes` }).textContent).toBe(label);
+        }
+        fireEvent.click(screen.getByRole("button", { name: "pause 60 minutes" }));
+        expect(props.onPause).toHaveBeenCalledWith(60);
+
+        fireEvent.click(screen.getByRole("button", { name: "Open" }));
+        expect(props.onOpen).toHaveBeenCalled();
+    });
+
+    it("tray_quit_says_the_daemon_keeps_running", () => {
+        const props = renderTray();
+        fireEvent.click(screen.getByRole("button", { name: "Quit" }));
+
+        const dialog = screen.getByRole("dialog", { name: "Quit confirmation" });
+        expect(dialog.textContent).toContain(quitConfirmation());
+        expect(dialog.textContent).toContain("daemon keeps running");
+
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(props.onQuit).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByRole("button", { name: "Quit" }));
+        fireEvent.click(screen.getByRole("button", { name: "Quit the app" }));
+        expect(props.onQuit).toHaveBeenCalledTimes(1);
+    });
+
+    it("tray_hidden_window_drops_its_subscription_and_freezes_the_webview", () => {
+        const hidden = reduceLifecycle(initialLifecycle(), { type: "hide", now: NOW }, true);
+        expect(hidden.phase).toBe("hidden");
+        expect(subscriptionActive("open")).toBe(true);
+        expect(subscriptionActive(hidden.phase)).toBe(false);
+
+        const nearly = reduceLifecycle(hidden, { type: "tick", now: NOW + FREEZE_AFTER_MS - 1 }, true);
+        expect(nearly.phase).toBe("hidden");
+        const frozen = reduceLifecycle(hidden, { type: "tick", now: NOW + FREEZE_AFTER_MS }, true);
+        expect(frozen.phase).toBe("destroyed");
+
+        // Showing it again rebuilds the webview and resubscribes.
+        expect(reduceLifecycle(frozen, { type: "show", now: NOW + FREEZE_AFTER_MS * 2 }, true).phase).toBe(
+            "open",
+        );
+    });
+
+    it("tray_launch_on_demand_closes_the_app_instead_of_hiding", () => {
+        const closed = reduceLifecycle(initialLifecycle(), { type: "hide", now: NOW }, false);
+        expect(closed.phase).toBe("closed");
+        expect(MEASURED_MB.closed).toBe(0);
+
+        renderTray({ trayEnabled: false });
+        expect(document.body.textContent).toContain("launch on demand");
+        expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
+    });
+
+    it("tray_measured_memory_misses_the_tray_budget_until_PSS_drops", () => {
+        // T-092 measured this stack; §7's budgets are what the app must show against.
+        expect(MEASURED_MB.destroyed).toBe(92.1);
+        expect(BUDGET_MB.destroyed).toBe(90);
+        expect(withinBudget("destroyed")).toBe(false);
+        expect(withinBudget("hidden")).toBe(false);
+        expect(withinBudget("closed")).toBe(true);
+        // The number is never hidden: destroying the webview still saves ~58 MB.
+        expect(MEASURED_MB.hidden - MEASURED_MB.destroyed).toBeGreaterThan(50);
+    });
+
+    it("tray_notifications_only_for_open_criticals_and_highs_once", () => {
+        const incidents = [
+            { id: "inc_1", severity: "critical" as const, acknowledged: false },
+            { id: "inc_2", severity: "high" as const, acknowledged: false },
+            { id: "inc_3", severity: "medium" as const, acknowledged: false },
+            { id: "inc_4", severity: "high" as const, acknowledged: true },
+            { id: "inc_5", severity: "critical" as const, acknowledged: false, snoozedUntil: NOW + 60_000 },
+        ];
+        expect(dueNotifications(incidents, { now: NOW, alreadyNotified: [] }).map(i => i.id)).toEqual([
+            "inc_1",
+            "inc_2",
+        ]);
+        // Already notified, or the snooze expired: different answers.
+        expect(dueNotifications(incidents, { now: NOW, alreadyNotified: ["inc_1"] }).map(i => i.id)).toEqual([
+            "inc_2",
+        ]);
+        expect(
+            dueNotifications(incidents, { now: NOW + 120_000, alreadyNotified: [] }).map(i => i.id),
+        ).toEqual(["inc_1", "inc_2", "inc_5"]);
+    });
+
+    it("tray_deep_link_opens_the_incident_and_rejects_anything_else", () => {
+        expect(parseDeepLink("agenthound://incident/inc_9f2a")).toEqual({
+            ok: true,
+            link: { kind: "incident", id: "inc_9f2a" },
+        });
+        expect(parseDeepLink("agenthound://timeline")).toEqual({ ok: true, link: { kind: "timeline" } });
+        expect(parseDeepLink("agenthound://settings")).toEqual({ ok: true, link: { kind: "settings" } });
+
+        expect(parseDeepLink("https://example.com/incident/inc_9f2a").ok).toBe(false);
+        expect(parseDeepLink("agenthound://incident/not-an-id").ok).toBe(false);
+        expect(parseDeepLink("agenthound://run?cmd=rm").ok).toBe(false);
+        expect(parseDeepLink("agenthound://").ok).toBe(false);
+    });
+});
