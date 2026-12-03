@@ -292,11 +292,6 @@ impl Store {
         total
     }
 
-    /// The figure the FIFO cap is measured against (see [`Self::footprint_bytes`]).
-    pub fn size_bytes(&self) -> u64 {
-        self.footprint_bytes()
-    }
-
     // ---- chain verification / replay ----
     pub fn replay(&self) -> Result<Replay, StoreError> {
         let lines: Vec<String> = {
@@ -404,29 +399,48 @@ impl Store {
         Ok(())
     }
 
-    /// Return the pages freed by the deletes to the filesystem. Without this the
-    /// main file keeps its high-water mark and the footprint never falls.
+    /// Return the pages freed by the deletes to the filesystem. Without this the main
+    /// file keeps its high-water mark and the footprint never falls.
+    ///
+    /// `incremental_vacuum` releases one page per call, so it is stepped until the
+    /// freelist stops shrinking.
     fn reclaim_space(&self) -> Result<(), StoreError> {
         let conn = self.conn.lock().unwrap();
-        conn.execute_batch("PRAGMA incremental_vacuum;")?;
+        loop {
+            let free: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+            if free <= 0 {
+                break;
+            }
+            conn.execute_batch("PRAGMA incremental_vacuum;")?;
+            let after: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+            if after >= free {
+                break;
+            }
+        }
         Ok(())
     }
 
-    /// Delete the oldest `budget_bytes` worth of payloads, spending the most
-    /// expendable retention class first (raw reads → D3/D4 → D1/D2 → incidents) and
-    /// staying FIFO inside each class. Returns the number of rows removed.
+    /// Delete the oldest `budget_bytes` worth of payloads from the most expendable
+    /// retention class that still has rows (raw reads → D3/D4 → D1/D2 → incidents),
+    /// FIFO inside that class. One class per call: a budget that overshoots must not
+    /// spill into the class this one protects. Returns the number of rows removed.
     fn evict_bytes(&self, budget_bytes: u64) -> Result<usize, StoreError> {
         let conn = self.conn.lock().unwrap();
+        let cheapest: Option<i64> =
+            conn.query_row("SELECT MIN(class_days) FROM events", [], |r| r.get(0))?;
+        let Some(class_days) = cheapest else {
+            return Ok(0);
+        };
         // `length()` on TEXT counts characters, so cast to BLOB for bytes.
         let deleted = conn.execute(
             concat!(
                 "DELETE FROM events WHERE rowid IN (",
                 "SELECT rowid FROM (",
                 "SELECT rowid, SUM(length(CAST(payload AS BLOB))) ",
-                "OVER (ORDER BY class_days ASC, rowid ASC) AS cum FROM events",
-                ") WHERE cum <= ?1)"
+                "OVER (ORDER BY rowid ASC) AS cum FROM events WHERE class_days = ?1",
+                ") WHERE cum <= ?2)"
             ),
-            params![budget_bytes as i64],
+            params![class_days, budget_bytes as i64],
         )?;
         Ok(deleted)
     }
@@ -445,22 +459,20 @@ impl Store {
         loop {
             let footprint = self.footprint_bytes();
             if footprint <= cap {
-                break;
+                return Ok(());
             }
             let deleted = self.evict_bytes(footprint - cap + slack)?;
-            if deleted == 0 {
-                break;
-            }
             self.checkpoint_wal()?;
-            if self.footprint_bytes() <= cap {
-                break;
-            }
             // The rows are gone but their pages still sit in the file. Trimming writes
             // through the WAL, so it needs its own checkpoint afterwards.
             self.reclaim_space()?;
             self.checkpoint_wal()?;
+            if deleted == 0 {
+                // Nothing evictable is left: a cap below the file header plus the fixed
+                // `-shm` region cannot be met by dropping rows.
+                return Ok(());
+            }
         }
-        Ok(())
     }
 
     // ---- close/vacuum ----

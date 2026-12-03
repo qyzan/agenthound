@@ -41,25 +41,25 @@
 
 - **Decisions frozen 2026-12-01; numbers gated by spikes T-090–T-095.** T-090, T-091, T-093
   ran. T-092 (PSS/tray), T-094 (inotify volume) and T-095 (YAML DSL vs Rust detectors) did not.
-- `core` package keeps lib name `agenthound_core` (a crate named `core` breaks derive
-  macros). Bins: `agenthound` (cli), `agenthoundd` (daemon). Dev toolchain `1.100.1`,
-  MSRV 1.85 (`msrv` CI job). `cargo run -p xtask -- check` = the CI gates locally.
+- `core` package keeps lib name `agenthound_core` (a crate named `core` breaks derives); bins
+  `agenthound` (cli), `agenthoundd` (daemon); toolchain `1.100.1`, MSRV 1.85; `cargo run -p
+  xtask -- check` = the CI gates locally.
 - Verify filters are substring matches, so a test name must contain the prefix (`event_`,
-  `store_`, `file_`, `hooks_`, `gate_`, …). The alert adapters live in `--test headless`, so
-  there is no `sinks_` filter.
+  `store_`, `file_`, `hooks_`, …); the alert adapters live in `--test headless` (no `sinks_`).
 - **CI runs `cargo clippy --workspace`, not `--all-targets`**, so test-target lints are
   invisible to CI. 32 such lints exist (detect test files mostly); `idle_budget` and
   `fixtures` fail under `--all-targets`.
 - **`mono` has no single unit.** `detect` treats it as nanoseconds
   (`DEDUPE_WINDOW_MONO`, `EPISODE_IDLE_THRESHOLD` = 90e9); `alert` treats it as
   milliseconds (`get_mono`, 4 h digest = 14_400_000). Any wiring must pick one.
-- The cap measures `footprint_bytes()` (DB + `-wal` + `-shm`) after folding the WAL in;
-  eviction is FIFO per `class_days` (raw → D3/D4 → D1/D2 → incidents), trimmed by
-  `incremental_vacuum`, so the file needs `auto_vacuum=INCREMENTAL`.
-- The cheap gate filters events whose pid is not in the lineage cache, i.e. unknown
-  processes are dropped before the detector — inverted for a detector of the unknown.
-- `IpcServer::handle_request` accepts a request with `token: None`; the token is only
-  checked when present.
+- The cap measures `footprint_bytes()` (DB + `-wal` + `-shm`) after folding the WAL in; a
+  round evicts the oldest rows of the cheapest non-empty `class_days` class (raw → D3/D4 →
+  D1/D2 → incidents), then trims the freelist (`auto_vacuum=INCREMENTAL`).
+- Cap eviction can drop rows between survivors, so `verify()` reports `PrevMismatch` after a
+  trim; nothing polls it yet, and a future tamper reporter must not call that tampering.
+- The cheap gate drops events whose pid is not in the lineage cache — inverted for a
+  detector of the unknown.
+- `IpcServer::handle_request` accepts `token: None`; it is only checked when present.
 - Fake homes: `tests/fixtures/homes/<family>/` (6 families, one dir each); the negative
   home is an **empty temp dir** (Git cannot store an empty tree); assertions are path-scoped.
 - T-015 measured on the merged corpus: warm max ≈ 10 ms, restart ≈ 33 ms (budgets

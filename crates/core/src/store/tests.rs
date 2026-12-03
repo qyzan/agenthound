@@ -155,7 +155,7 @@ fn store_fifo_cap() {
         let _ = store.append(&ev(10 + i));
     }
     // size should be <= cap or empty due to tiny cap
-    assert!(store.size_bytes() <= 1 || store.count().unwrap() == 0);
+    assert!(store.footprint_bytes() <= 1 || store.count().unwrap() == 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -256,6 +256,52 @@ fn store_cap_keeps_rows_under_cap() {
 
     assert_eq!(store.count().unwrap(), 50);
     assert!(store.footprint_bytes() <= cap);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn store_cap_shrinks_a_bulk_overflow() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-fifo-bulk");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.db");
+    let _ = std::fs::remove_file(&path);
+
+    // Nothing is over the cap until it is lowered, so a single enforcement has a large
+    // deficit to shed: the shape a changed setting or a long unstructured run leaves.
+    let store = Store::open(&path).unwrap();
+    let payload = "z".repeat(300);
+    let mut tamper = Event::new(
+        EventKind::LogTamper,
+        Sensor::Storage,
+        Fidelity::High,
+        "2026-12-02T09:15:00.000Z",
+        1,
+    );
+    tamper.path = Some(payload.clone());
+    store.append(&tamper).unwrap();
+    for i in 0..300u64 {
+        let mut e = ev(i + 2);
+        e.path = Some(payload.clone());
+        store.append(&e).unwrap();
+    }
+    assert_eq!(store.count().unwrap(), 301);
+
+    let cap = 96 * 1024;
+    store.set_max_bytes(cap);
+    store.enforce_cap().unwrap();
+
+    assert!(
+        store.footprint_bytes() <= cap,
+        "bulk overflow left {} bytes against a {cap} cap",
+        store.footprint_bytes()
+    );
+    let all = store.read_all().unwrap();
+    assert!(all.len() < 301, "nothing was evicted");
+    assert!(
+        all.iter().any(|e| e.kind == EventKind::LogTamper),
+        "the incident row went before the raw reads"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
