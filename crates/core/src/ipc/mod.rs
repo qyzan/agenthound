@@ -140,14 +140,19 @@ fn sha256_hex(input: &[u8]) -> String {
     out
 }
 
+/// How many published events may wait for a subscriber. Two peak coalescing windows at
+/// the 20 k events/s budget (ARCHITECTURE §6.9) — a subscriber that falls further behind
+/// loses the oldest events and the count is reported, never hidden (§15, §6.8).
+const SUBSCRIBER_BACKLOG: usize = 8192;
+
 pub struct IpcServer {
     path: PathBuf,
     listener: UnixListener,
     token: SessionToken,
     owner: u32,
     status: Mutex<Status>,
-    events: Mutex<Vec<Event>>,
     coalescer: Mutex<Coalescer<Event>>,
+    dropped: AtomicU64,
 }
 
 impl IpcServer {
@@ -183,8 +188,8 @@ impl IpcServer {
             token,
             owner,
             status: Mutex::new(Status::default()),
-            events: Mutex::new(Vec::new()),
             coalescer: Mutex::new(Coalescer::new(Duration::from_millis(250))),
+            dropped: AtomicU64::new(0),
         })
     }
 
@@ -220,20 +225,36 @@ impl IpcServer {
 
     // events.subscribe helpers
     pub fn publish(&self, event: Event) {
-        self.events.lock().unwrap().push(event.clone());
-        self.coalescer.lock().unwrap().push(event);
+        let dropped = self
+            .coalescer
+            .lock()
+            .unwrap()
+            .push_capped(event, SUBSCRIBER_BACKLOG);
+        if dropped {
+            self.dropped
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    /// Events dropped because the backlog was full (`events_dropped` in the UI).
+    pub fn dropped_events(&self) -> u64 {
+        self.dropped.load(std::sync::atomic::Ordering::Relaxed)
     }
     pub fn pending_events(&self) -> Vec<Event> {
-        self.events.lock().unwrap().clone()
+        self.coalescer.lock().unwrap().pending()
     }
     pub fn drain_events(&self) -> Vec<Event> {
-        std::mem::take(&mut *self.events.lock().unwrap())
+        self.coalescer.lock().unwrap().flush()
     }
     pub fn subscribe_coalesced(&self) -> Vec<Event> {
         self.coalescer.lock().unwrap().flush()
     }
     pub fn coalesced_events(&self) -> Vec<Event> {
         self.coalescer.lock().unwrap().flush_if_ready()
+    }
+    /// One coalesced batch for `events.subscribe`: empty until the 250 ms window closes.
+    pub fn take_events(&self) -> (Vec<Event>, u64) {
+        let batch = self.coalesced_events();
+        (batch, self.dropped_events())
     }
 }
 
@@ -276,7 +297,7 @@ impl IpcConnection {
 pub struct Coalescer<T> {
     window: Duration,
     first: Option<Instant>,
-    pending: Vec<T>,
+    pending: std::collections::VecDeque<T>,
 }
 
 impl<T> Coalescer<T> {
@@ -284,7 +305,7 @@ impl<T> Coalescer<T> {
         Self {
             window,
             first: None,
-            pending: Vec::new(),
+            pending: std::collections::VecDeque::new(),
         }
     }
     pub fn with_window(window: Duration) -> Self {
@@ -297,13 +318,21 @@ impl<T> Coalescer<T> {
         self.window
     }
     pub fn push(&mut self, item: T) {
-        if self.first.is_none() {
-            self.first = Some(Instant::now());
-        }
-        self.pending.push(item);
+        self.first.get_or_insert_with(Instant::now);
+        self.pending.push_back(item);
     }
-    pub fn pending(&self) -> &[T] {
-        &self.pending
+    /// Push, dropping the oldest item once `cap` are waiting. Returns whether an item
+    /// was dropped, so the caller can count it.
+    pub fn push_capped(&mut self, item: T, cap: usize) -> bool {
+        let dropped = self.pending.len() >= cap && self.pending.pop_front().is_some();
+        self.push(item);
+        dropped
+    }
+    pub fn pending(&self) -> Vec<T>
+    where
+        T: Clone,
+    {
+        self.pending.iter().cloned().collect()
     }
     pub fn len(&self) -> usize {
         self.pending.len()
@@ -313,7 +342,7 @@ impl<T> Coalescer<T> {
     }
     pub fn flush(&mut self) -> Vec<T> {
         self.first = None;
-        std::mem::take(&mut self.pending)
+        self.pending.drain(..).collect()
     }
     pub fn take(&mut self) -> Vec<T> {
         self.flush()
@@ -386,11 +415,21 @@ pub fn handle_request(server: &IpcServer, req: &Request) -> Response {
                 error: None,
             }
         }
-        "events.subscribe" => Response {
-            ok: true,
-            result: Some(serde_json::json!({"subscribed": true})),
-            error: None,
-        },
+        // `docs/desktop.md` §5: one subscription per window, coalesced server-side at
+        // 250 ms. The batch is empty until that window closes; `dropped` is cumulative so
+        // a slow subscriber is visible as a degradation, not as silence.
+        "events.subscribe" => {
+            let (events, dropped) = server.take_events();
+            Response {
+                ok: true,
+                result: Some(serde_json::json!({
+                    "subscribed": true,
+                    "events": events,
+                    "dropped": dropped,
+                })),
+                error: None,
+            }
+        }
         _ => Response {
             ok: false,
             result: None,

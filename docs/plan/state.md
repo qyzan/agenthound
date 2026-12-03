@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-102 landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-103 landed)
 
 ## Now
 
@@ -11,12 +11,12 @@
 |---|---|---|---|
 | T-092 | spike: Tauri PSS + tray on stock GNOME | M | not started — gates T-050/T-054 |
 | T-050 | ui: Tauri shell, socket client, single-instance | M | **partial** — no `tauri` dependency; `ipc_client.ts` returns mock data |
-| T-103…T-124 | 22 audit defects, cards filed in the backlog | — | not started; M0/M1 first, each card has its Verify |
+| T-104…T-124 | 21 audit defects, cards filed in the backlog | — | not started; M0/M1 first, each card has its Verify |
 | — | (idle otherwise) | — | M0–M4 cards verified green except those defects |
 
 ## Next
 
-1. Audit triage in ID order: T-103–T-106 (M0/M1), then T-107–T-124.
+1. Audit triage in ID order: T-104–T-106 (M0), then T-107–T-124.
 2. T-092 (spike) — unblocks T-050/T-054; then T-050 with a real Tauri 2 shell.
 3. T-012 follow-up: wire `agenthound agents` to the registry.
 
@@ -31,10 +31,10 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-103 | core: `events.subscribe` batches; publish is bounded | 2026-12-03 |
 | T-102 | core: every IPC request needs the session token | 2026-12-03 |
 | T-101 | core: reject a sealed event with no `prev` | 2026-12-03 |
 | T-100 | core: store cap counts the WAL footprint | 2026-12-03 |
-| T-015 | inventory: warm/restart scan budget test | 2026-12-03 |
 | T-014 | inventory: fake-home fixtures per family + negative home | 2026-12-03 |
 
 ## Facts a resuming agent needs
@@ -46,12 +46,10 @@
   xtask -- check` = the CI gates locally.
 - Verify filters are substring matches, so a test name must contain the prefix (`event_`,
   `store_`, `file_`, `hooks_`, …); the alert adapters live in `--test headless` (no `sinks_`).
-- **CI runs `cargo clippy --workspace`, not `--all-targets`**, so test-target lints are
-  invisible to CI. 32 such lints exist (detect test files mostly); `idle_budget` and
-  `fixtures` fail under `--all-targets`.
-- **`mono` has no single unit.** `detect` treats it as nanoseconds
-  (`DEDUPE_WINDOW_MONO`, `EPISODE_IDLE_THRESHOLD` = 90e9); `alert` treats it as
-  milliseconds (`get_mono`, 4 h digest = 14_400_000). Any wiring must pick one.
+- **CI runs `cargo clippy --workspace`, not `--all-targets`**, so 32 test-target lints are
+  invisible to CI (`idle_budget` and `fixtures` also fail under `--all-targets`).
+- **`mono` has no single unit.** `detect` treats it as ns (`DEDUPE_WINDOW_MONO`,
+  `EPISODE_IDLE_THRESHOLD` = 90e9); `alert` as ms (`get_mono`, 4 h digest = 14_400_000).
 - The cap measures `footprint_bytes()` (DB + `-wal` + `-shm`) after folding the WAL in; a
   round evicts the oldest rows of the cheapest non-empty `class_days` class (raw → D3/D4 →
   D1/D2 → incidents), then trims the freelist (`auto_vacuum=INCREMENTAL`).
@@ -61,6 +59,8 @@
   detector of the unknown.
 - `IpcServer::handle_request` refuses `token: None` (`missing token`) and a wrong token
   (`invalid token`); no method is exempt — the spec defines no tokenless handshake.
+- `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`, empty inside the
+  window); `publish` holds at most 8192 events, drops the oldest and counts them.
 - Fake homes: `tests/fixtures/homes/<family>/` (6 families, one dir each); the negative
   home is an **empty temp dir** (Git cannot store an empty tree); assertions are path-scoped.
 - T-015 measured: warm max ≈ 10 ms, restart ≈ 33 ms (budgets 300/400); `orchestrate` used

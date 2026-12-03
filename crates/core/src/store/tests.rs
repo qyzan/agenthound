@@ -127,6 +127,11 @@ fn store_rejects_sealed_event_without_prev() {
     assert_eq!(store.count().unwrap(), 2, "nothing was stored");
     let next = store.append(&ev(3)).unwrap();
     let all = store.read_all().unwrap();
+    assert_eq!(
+        all[0].id.as_ref(),
+        Some(&first),
+        "the head was not replaced"
+    );
     assert_eq!(all.len(), 3);
     assert_eq!(all[1].id.as_ref(), Some(&second));
     assert_eq!(

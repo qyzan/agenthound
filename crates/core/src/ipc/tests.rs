@@ -127,6 +127,92 @@ fn ipc_request_without_token_is_rejected() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn sample_event(mono: u64) -> Event {
+    Event::new(
+        crate::event::EventKind::FileRead,
+        crate::event::Sensor::File,
+        crate::event::Fidelity::Medium,
+        "2026-12-02T09:15:00.000Z",
+        mono,
+    )
+}
+
+fn subscribe(server: &IpcServer) -> serde_json::Value {
+    let resp = handle_request(
+        server,
+        &Request {
+            method: "events.subscribe".to_string(),
+            token: Some(server.token().as_str().to_string()),
+        },
+    );
+    assert!(resp.ok, "subscribe failed: {:?}", resp.error);
+    resp.result.expect("a subscribe response carries a result")
+}
+
+#[test]
+fn ipc_subscribe_sends_one_coalesced_batch() {
+    let dir = std::env::temp_dir().join("agenthound-ipc-subscribe-batch");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.sock");
+    let _ = std::fs::remove_file(&path);
+    let server = IpcServer::bind(&path).unwrap();
+
+    server.publish(sample_event(1));
+    server.publish(sample_event(2));
+
+    // Inside the 250 ms window nothing is ready: two events are one batch, not two.
+    let early = subscribe(&server);
+    assert_eq!(early["events"].as_array().unwrap().len(), 0);
+
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let batch = subscribe(&server);
+    let events = batch["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2, "both events arrive in one batch");
+    assert_eq!(events[0]["mono"], 1);
+    assert_eq!(events[1]["mono"], 2);
+    assert_eq!(batch["dropped"], 0);
+
+    // The batch was handed over; the next window starts empty.
+    let next = subscribe(&server);
+    assert_eq!(next["events"].as_array().unwrap().len(), 0);
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ipc_publish_buffer_is_bounded() {
+    let dir = std::env::temp_dir().join("agenthound-ipc-subscribe-bounded");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.sock");
+    let _ = std::fs::remove_file(&path);
+    let server = IpcServer::bind(&path).unwrap();
+
+    // A subscriber that never drains must not grow the buffer without bound.
+    let overflow = 50u64;
+    let published = SUBSCRIBER_BACKLOG as u64 + overflow;
+    for mono in 1..=published {
+        server.publish(sample_event(mono));
+    }
+
+    assert_eq!(server.pending_events().len(), SUBSCRIBER_BACKLOG);
+    assert_eq!(server.dropped_events(), overflow);
+
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let batch = subscribe(&server);
+    let events = batch["events"].as_array().unwrap();
+    assert_eq!(events.len(), SUBSCRIBER_BACKLOG);
+    assert_eq!(batch["dropped"], overflow);
+    // Drop-oldest: the overflow took the first events, the newest ones survived.
+    assert_eq!(events[0]["mono"], overflow + 1);
+    assert_eq!(events[SUBSCRIBER_BACKLOG - 1]["mono"], published);
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn ipc_events_subscribe_coalescing() {
     let mut c = Coalescer::new(std::time::Duration::from_millis(250));
