@@ -35,6 +35,9 @@ impl AlertSink for FileAlertSink {
 
 fn main() {
     let settings = load_settings();
+    // The IPC socket is the readiness signal: it exists exactly while the daemon runs and is
+    // able to serve. `status.get` and the accept loop arrive with T-005.
+    let _ipc = bind_ipc_socket();
     let path = alert_log_path(&settings);
     let file = match FileSink::new(&path) {
         Ok(file) => file,
@@ -59,9 +62,9 @@ fn main() {
     );
 
     // Skeleton lifetime: the sensor and IPC run loop arrive with T-005, so today
-    // the daemon drives deliver-then-flush for two seconds and exits.
+    // the daemon drives deliver-then-flush for a bounded while and exits.
     let started = Instant::now();
-    let until = started + Duration::from_secs(2);
+    let until = started + run_lifetime();
     while Instant::now() < until {
         // Quiet hours need a local wall clock; it is not wired yet, so `None`
         // leaves that check off (digest batching does not depend on it).
@@ -74,6 +77,43 @@ fn main() {
         }
         std::thread::sleep(Duration::from_millis(250));
     }
+}
+
+/// How long the skeleton stays up. `AGENTHOUNDD_RUN_MS` lets a test measure a live process;
+/// the real run loop replaces this with T-005.
+fn run_lifetime() -> Duration {
+    std::env::var("AGENTHOUNDD_RUN_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_secs(2))
+}
+
+/// Bind the IPC socket if a path is available. A failure is reported but not fatal: the
+/// delivery loop is what this skeleton is for, and T-005 owns the real socket lifecycle.
+fn bind_ipc_socket() -> Option<agenthound_core::IpcServer> {
+    let path = std::env::var_os("AGENTHOUNDD_SOCKET")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(default_socket_path);
+
+    match agenthound_core::IpcServer::bind(&path) {
+        Ok(server) => Some(server),
+        Err(error) => {
+            eprintln!("agenthoundd: no ipc socket at {}: {error}", path.display());
+            None
+        }
+    }
+}
+
+/// `$XDG_RUNTIME_DIR/agenthound/daemon.sock`, else the temp dir.
+fn default_socket_path() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("agenthound")
+        .join("daemon.sock")
 }
 
 /// Effective settings, or defaults when the config is missing or invalid.
