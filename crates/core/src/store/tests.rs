@@ -93,26 +93,75 @@ fn store_cap_counts_wal_footprint() {
     let _ = std::fs::remove_file(&path);
 
     // The main file alone stays near 4 KiB here; only the WAL carries the bulk.
-    let cap = 64 * 1024;
+    let cap = 256 * 1024;
     let store = Store::open_with_capacity(&path, cap).unwrap();
     let payload = "x".repeat(400);
-    for i in 0..400u64 {
+    for i in 0..1_500u64 {
         let mut e = ev(i + 1);
         e.path = Some(payload.clone());
         store.append(&e).unwrap();
     }
 
     assert!(
-        store.count().unwrap() < 400,
+        store.count().unwrap() < 1_500,
         "footprint cap evicted nothing: count={}",
         store.count().unwrap()
     );
     assert!(
-        store.footprint_bytes() <= cap,
-        "footprint {} exceeds cap {cap} (main file {})",
-        store.footprint_bytes(),
-        store.main_file_bytes()
+        store.count().unwrap() > 0,
+        "cap drained the whole store instead of evicting down to it"
     );
+    assert!(
+        store.footprint_bytes() <= cap,
+        "footprint {} exceeds cap {cap} (main file {}, wal {})",
+        store.footprint_bytes(),
+        store.main_file_bytes(),
+        store.footprint_bytes() - store.main_file_bytes()
+    );
+    // The checkpoint folded the WAL into the main file: it is no longer the 4 KiB
+    // header it started as.
+    assert!(store.main_file_bytes() > 4096);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn store_cap_evicts_raw_reads_before_incidents() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-fifo-class");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.db");
+    let _ = std::fs::remove_file(&path);
+
+    let cap = 256 * 1024;
+    let store = Store::open_with_capacity(&path, cap).unwrap();
+    let payload = "y".repeat(400);
+
+    // The oldest row in the store, but the class that is retained longest: a plain
+    // rowid FIFO would throw it away first.
+    let mut tamper = Event::new(
+        EventKind::LogTamper,
+        Sensor::Storage,
+        Fidelity::High,
+        "2026-12-02T09:15:00.000Z",
+        1,
+    );
+    tamper.path = Some(payload.clone());
+    assert_eq!(Store::retention_class(&tamper), RetentionClass::Incident);
+    store.append(&tamper).unwrap();
+
+    for i in 0..1_500u64 {
+        let mut e = ev(i + 2);
+        e.path = Some(payload.clone());
+        store.append(&e).unwrap();
+    }
+
+    let all = store.read_all().unwrap();
+    assert!(all.len() < 1_501, "cap evicted nothing: {} rows", all.len());
+    assert!(
+        all.iter().any(|e| e.kind == EventKind::LogTamper),
+        "eviction dropped the incident row before the raw reads"
+    );
+    assert!(store.footprint_bytes() <= cap);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -110,6 +110,10 @@ impl Store {
             let _ = fs::create_dir_all(parent);
         }
         let conn = Connection::open(&path)?;
+        // A FIFO cap has to hand pages back to the filesystem without rewriting the
+        // whole file; `incremental_vacuum` does that per eviction (see enforce_cap).
+        // Set before the first write so a new file gets it without a VACUUM.
+        conn.execute_batch("PRAGMA auto_vacuum=INCREMENTAL;")?;
         conn.execute_batch("PRAGMA journal_mode=WAL;")?;
         conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
         conn.execute_batch(
@@ -118,10 +122,34 @@ impl Store {
                 prev TEXT,\
                 mono INTEGER NOT NULL,\
                 ts TEXT NOT NULL,\
-                payload TEXT NOT NULL\
+                payload TEXT NOT NULL,\
+                class_days INTEGER NOT NULL DEFAULT 0\
              );",
         )?;
         conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);")?;
+        // `class_days` arrived with T-100 so the FIFO cap can age rows per retention
+        // class; a store written before that needs the column and its values.
+        let has_class: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('events') WHERE name = 'class_days'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_class == 0 {
+            conn.execute_batch(
+                "ALTER TABLE events ADD COLUMN class_days INTEGER NOT NULL DEFAULT 0;",
+            )?;
+            backfill_class_days(&conn)?;
+        }
+        conn.execute_batch(
+            // `rowid` is implicit in every index, so this orders (class_days, rowid).
+            "CREATE INDEX IF NOT EXISTS idx_events_evict ON events(class_days);",
+        )?;
+        // The pragma above only takes effect on a new file; an existing store has to
+        // be rewritten once to switch it to incremental auto-vacuum.
+        let auto_vacuum: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?;
+        if auto_vacuum != 2 {
+            conn.execute_batch("VACUUM;")?;
+        }
 
         // resume chain from the last row only
         let mut chain = Chain::new();
@@ -188,12 +216,14 @@ impl Store {
         let payload = canonical(&to_store, true)?;
         let mono = to_store.mono as i64;
         let ts = to_store.ts.clone();
+        let class_days = Self::retention_class(&to_store).days();
         drop(chain);
 
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO events (id, prev, mono, ts, payload) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id.as_str(), prev, mono, ts, payload],
+            "INSERT INTO events (id, prev, mono, ts, payload, class_days) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id.as_str(), prev, mono, ts, payload, class_days],
         )?;
         drop(conn);
 
@@ -369,13 +399,31 @@ impl Store {
         Ok(())
     }
 
-    /// Reclaim free pages. The main file keeps its high-water mark across deletes,
-    /// so without this a cap the file has already grown past could never be met
-    /// again — the eviction loop would drain the table instead.
+    /// Return the pages freed by the deletes to the filesystem. Without this the
+    /// main file keeps its high-water mark and the footprint never falls.
     fn reclaim_space(&self) -> Result<(), StoreError> {
         let conn = self.conn.lock().unwrap();
-        conn.execute_batch("VACUUM;")?;
+        conn.execute_batch("PRAGMA incremental_vacuum;")?;
         Ok(())
+    }
+
+    /// Delete the oldest `budget_bytes` worth of payloads, spending the most
+    /// expendable retention class first (raw reads → D3/D4 → D1/D2 → incidents) and
+    /// staying FIFO inside each class. Returns the number of rows removed.
+    fn evict_bytes(&self, budget_bytes: u64) -> Result<usize, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        // `length()` on TEXT counts characters, so cast to BLOB for bytes.
+        let deleted = conn.execute(
+            concat!(
+                "DELETE FROM events WHERE rowid IN (",
+                "SELECT rowid FROM (",
+                "SELECT rowid, SUM(length(CAST(payload AS BLOB))) ",
+                "OVER (ORDER BY class_days ASC, rowid ASC) AS cum FROM events",
+                ") WHERE cum <= ?1)"
+            ),
+            params![budget_bytes as i64],
+        )?;
+        Ok(deleted)
     }
 
     pub fn enforce_cap(&self) -> Result<(), StoreError> {
@@ -383,27 +431,54 @@ impl Store {
         if self.footprint_bytes() <= cap {
             return Ok(());
         }
+        // The WAL holds data waiting to be folded into the main file, not overhead:
+        // checking the cap on it would evict every batch. Fold it in first.
+        self.checkpoint_wal()?;
+        // Evict a little past the deficit: one row per append at the boundary would
+        // mean a checkpoint per write.
+        let slack = cap / 8;
         loop {
-            let deleted = {
-                let conn = self.conn.lock().unwrap();
-                conn.execute(
-                    "DELETE FROM events WHERE rowid = (SELECT rowid FROM events ORDER BY rowid ASC LIMIT 1)",
-                    [],
-                )?
-            };
+            let footprint = self.footprint_bytes();
+            if footprint <= cap {
+                break;
+            }
+            let deleted = self.evict_bytes(footprint - cap + slack)?;
+            if deleted == 0 {
+                break;
+            }
             self.checkpoint_wal()?;
             if self.footprint_bytes() <= cap {
                 break;
             }
-            if deleted == 0 {
-                self.reclaim_space()?;
-                break;
-            }
+            // The rows are gone but their pages still sit in the file. Trimming writes
+            // through the WAL, so it needs its own checkpoint afterwards.
+            self.reclaim_space()?;
+            self.checkpoint_wal()?;
         }
         Ok(())
     }
 
     // ---- close/vacuum ----
+}
+
+/// Recompute `class_days` for rows written before the column existed.
+fn backfill_class_days(conn: &Connection) -> Result<(), StoreError> {
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = conn.prepare("SELECT rowid, payload FROM events")?;
+        let mapped = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        mapped.collect::<Result<Vec<_>, _>>()?
+    };
+    for (rowid, payload) in rows {
+        let days = match serde_json::from_str::<Event>(&payload) {
+            Ok(ev) => Store::retention_class(&ev).days(),
+            Err(_) => 7,
+        };
+        conn.execute(
+            "UPDATE events SET class_days = ?1 WHERE rowid = ?2",
+            params![days, rowid],
+        )?;
+    }
+    Ok(())
 }
 
 fn redaction_violation(event: &Event, secrets: &[String]) -> bool {

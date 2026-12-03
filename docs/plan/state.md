@@ -53,8 +53,9 @@
 - **`mono` has no single unit.** `detect` treats it as nanoseconds
   (`DEDUPE_WINDOW_MONO`, `EPISODE_IDLE_THRESHOLD` = 90e9); `alert` treats it as
   milliseconds (`get_mono`, 4 h digest = 14_400_000). Any wiring must pick one.
-- The store cap measures `Store::footprint_bytes()` (DB + `-wal` + `-shm`); eviction
-  truncate-checkpoints the WAL and `VACUUM`s a drained store, else the high-water mark stands.
+- The cap measures `footprint_bytes()` (DB + `-wal` + `-shm`) after folding the WAL in;
+  eviction is FIFO per `class_days` (raw → D3/D4 → D1/D2 → incidents), trimmed by
+  `incremental_vacuum`, so the file needs `auto_vacuum=INCREMENTAL`.
 - The cheap gate filters events whose pid is not in the lineage cache, i.e. unknown
   processes are dropped before the detector — inverted for a detector of the unknown.
 - `IpcServer::handle_request` accepts a request with `token: None`; the token is only
@@ -65,11 +66,10 @@
 - T-015 measured on the merged corpus: warm max ≈ 10 ms, restart ≈ 33 ms (budgets 300/400).
   `orchestrate` used to `tick()` the filtered change list after a resume, wiping
   `last_tick` so the next restart re-reported the whole home; fixed in `state.rs`.
-- Known gaps found while writing the fixtures: `scan_dir` pushes an `Install` for every
-  non-dot file even when no family matches (a 9-artifact corpus yields 2228 entries from
-  `/usr/bin`); `persistence::init_pool` resolves its DB from `$HOME`, not the scanned home;
-  fingerprints are `mtime` (1 s) + size + inode, so a same-size rewrite inside one second
-  is invisible.
+- Known gaps from the fixtures: `scan_dir` makes an `Install` of every non-dot file even
+  with no matching family (2228 entries from `/usr/bin`); `persistence::init_pool` resolves
+  its DB from `$HOME`, not the scanned home; fingerprints are `mtime` (1 s) + size + inode,
+  so a same-size rewrite inside one second is invisible.
 - Budgets: idle < 0.1 % CPU, ≤ 60 MB RSS, ≤ 0.2 wakeups/s, verdict p99 < 2 s. Stack fixed
   by `docs/stack.md`; changing a row needs an ADR.
 
