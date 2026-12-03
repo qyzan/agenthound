@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-054 tray/deep links landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-055 doctor landed)
 
 ## Now
 
@@ -14,7 +14,7 @@
 ## Next
 
 1. Accept ADR-0008, then replace the YAML rule engine with detectors + TOML.
-2. T-055 doctor screen, then T-124 triage; T-056 owns the PSS script vs the §7 budget.
+2. T-124 triage, then T-056 (PSS script vs the §7 budget) and the ADR-0008 acceptance.
 
 ## Blocked
 
@@ -26,7 +26,7 @@
 
 | ID | Task | Date |
 |---|---|---|
-| T-050 | ui: Tauri 2 shell (`--features desktop`), real `IpcServer` client, ts-rs types, flock guard | 2026-12-03 |
+| T-055 | ui: Doctor — capability matrix, `doctor` exit states, one copy-paste fix per gap | 2026-12-03 |
 | T-054 | ui: tray model/menu/badge, pause, notifications, hide-vs-freeze, `agenthound://` links | 2026-12-03 |
 | T-053 | ui: Timeline (metadata rows, gap markers) and Incident (five lines, evidence, remediation) | 2026-12-03 |
 | T-052 | ui: settings window for every §3 key, Protection group, privacy preview | 2026-12-03 |
@@ -37,8 +37,8 @@
 - **Decisions frozen 2026-12-01; numbers gated by spikes T-090–T-095** (T-092/094/095 all ran).
 - `core` package keeps lib name `agenthound_core` (a crate named `core` breaks derives); bins
   `agenthound`/`agenthoundd`; toolchain `1.100.1`, MSRV 1.85; `xtask check` = CI gates locally.
-- Verify filters are substring matches, so a test name must contain the prefix (`event_`, `store_`,
-  `file_`, `hooks_`, `wizard_`, …); alert adapters live in `--test headless`. `xtask check` = CI.
+- Verify filters are substring matches, so a test name must carry its prefix (`event_`, `doctor_`, …);
+  alert adapters live in `--test headless`. `xtask check` = CI.
 - **`mono` has no single unit.** `detect` uses ns (`EPISODE_IDLE_THRESHOLD` = 90e9); `alert` uses ms (4 h digest = 14_400_000).
 - The cap measures `footprint_bytes()` (DB + `-wal` + `-shm`) after folding the WAL in; a round
   evicts the oldest rows of the cheapest non-empty `class_days` class (raw → D3/D4 → D1/D2 →
@@ -59,16 +59,16 @@
 - Unmatched files are `Candidate`s (`scan_candidates`), never `Install`s; `counts.installs` is
   distinct `(family, scope)`; checkpoints in `<home>/.inventory_scan_checkpoints.db`, fingerprint =
   one `stat` of mtime + ctime (s+ns) + size + inode.
-- Tray (T-054): red for an open critical, amber for a degraded sensor/sink/pause; badge counts open
-  critical/high. Pause 15 m/1 h/4 h resumes itself; quit keeps the daemon. Hidden drops its
-  subscription and destroys its webview after 15 min; `app.tray` off closes the app (0 MB).
-- Memory (T-092): open 151.8 / hidden 149.9 / destroyed 92.1 MB vs §7 budgets 150/90/90 — resident
-  and even destroyed miss, so ADR-0006 decision 6's default stays open (T-056, `scripts/measure-pss.sh`).
+- Tray (T-054): red = open critical, amber = degraded sensor/sink/pause; badge counts open critical/high;
+  pause 15 m/1 h/4 h resumes itself; hidden destroys its webview after 15 min; tray off = quit (0 MB).
+- Memory (T-092): 151.8 open / 149.9 hidden / 92.1 destroyed vs §7's 150/90/90 — both miss, so ADR-0006 dec. 6 stays open (T-056).
 - Wizard (T-051): step 2 calls `scan.start`; only a finished scan earns "Monitoring now active"
   (cancelled says so) and skipping step 3 saves nothing — a real run stops in step 2 today.
-- Timeline/Incident (T-053): metadata rows expand to the read→socket→destination evidence ids, gaps
-  inline; the incident shows the five lines, tier/score/threshold, evidence and ordered reversible
-  remediation, export without paths unless toggled. No daemon methods yet.
+- Doctor (T-055): the static matrix says what the build can do, the daemon says what this machine
+  reached; an unreported capability is `unavailable` (never full). Each gap carries one copy-paste
+  fix and its `doctor` exit (0 full, 3 otherwise).
+- Timeline/Incident (T-053): rows expand to the read→socket→destination evidence ids, gaps inline; the
+  incident shows five lines, tier/score/threshold, evidence, reversible remediation. No daemon methods.
 - Settings (T-052): one entry per §3 key; effective value + `source` always shown; invalid windows rejected before `settings.set`; delete-all typed; secrets masked.
 - Shell (T-050): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; token `<socket>.token` `0600`; one shell per session (needs GTK/WebKit headers).
 - Watch rate (T-094): npm install 2.9k events/s (6x the 500/s trigger, peak 14.9k/s, 1.2k paths), cargo ~100/s, editor 203/s; debounce folds 67/58/95 % at depth 6 but not the aggregate.
