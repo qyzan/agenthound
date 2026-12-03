@@ -388,8 +388,23 @@ fn run_npm(sandbox: &Sandbox) -> Result<(), String> {
     Ok(())
 }
 
+/// The toolchain lives under `$RUSTUP_HOME` (default `$HOME/.rustup`). The sandbox replaces
+/// `HOME`, so without passing the real one through the shim cannot pick a toolchain at all.
+fn rustup_home() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("RUSTUP_HOME") {
+        return Some(PathBuf::from(home));
+    }
+    let real_home = PathBuf::from(std::env::var_os("HOME")?);
+    let candidate = real_home.join(".rustup");
+    candidate.is_dir().then_some(candidate)
+}
+
 fn run_cargo(sandbox: &Sandbox) -> Result<(), String> {
-    let output = Command::new("cargo")
+    let mut command = Command::new("cargo");
+    if let Some(rustup) = rustup_home() {
+        command.env("RUSTUP_HOME", rustup);
+    }
+    let output = command
         .args(["build", "--quiet"])
         .current_dir(sandbox.project.join("crate"))
         .env("HOME", &sandbox.home)
