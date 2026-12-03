@@ -7,3 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
+
+[dependencies]
+# inotify syscalls (inotify_init1/read/inotify_add_watch) have no std API.
+libc = "0.2"

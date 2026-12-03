@@ -3,6 +3,8 @@
 //! Tasks are one line each on purpose. Spikes add their subcommand when their card runs
 //! (`spike egress`, `spike hooks`, `spike inotify`); nothing is stubbed before then.
 
+mod spike_inotify;
+
 use std::env;
 use std::ffi::OsString;
 use std::process::{Command, ExitCode};
@@ -25,7 +27,42 @@ const GATES: &[(&str, &[&str])] = &[
 ];
 
 fn main() -> ExitCode {
-    match env::args().nth(1).as_deref() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("spike") => match args.get(1).map(String::as_str) {
+            Some("inotify") => {
+                let mut workloads = String::from("npm,cargo,editor");
+                let mut dump_paths = false;
+                let mut index = 2;
+                while index < args.len() {
+                    match args[index].as_str() {
+                        "--workload" => {
+                            workloads = args.get(index + 1).cloned().unwrap_or_default();
+                            index += 2;
+                        }
+                        "--paths" => {
+                            dump_paths = true;
+                            index += 1;
+                        }
+                        other => {
+                            eprintln!("xtask: unknown spike inotify argument `{other}`");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+                spike_inotify::run(&workloads, dump_paths)
+            }
+            Some(other) => {
+                eprintln!("xtask: unknown spike `{other}`");
+                usage();
+                ExitCode::FAILURE
+            }
+            None => {
+                eprintln!("xtask: spike needs a name (inotify)");
+                usage();
+                ExitCode::FAILURE
+            }
+        },
         Some("check") => check(),
         Some(other) => {
             eprintln!("xtask: unknown task `{other}`");
@@ -42,6 +79,7 @@ fn main() -> ExitCode {
 fn usage() {
     println!("usage: cargo run -p xtask -- <task>");
     println!("  check   fmt --check, clippy --all-targets -D warnings, test (same gates as CI)");
+    println!("  spike inotify --workload npm,cargo,editor   event-rate spike (T-094)");
 }
 
 /// Run every gate in order and stop at the first failure.
