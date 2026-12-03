@@ -1,9 +1,10 @@
-// Hide vs free memory (`docs/desktop.md` §7): a hidden window keeps its webview for a while, then
-// the app destroys it and recreates it on the next open. With the tray off, closing the window is
-// the whole app closing — launch on demand, 0 MB when closed (ADR-0006 decision 6).
+// Hide vs free memory (`docs/desktop.md` §7): hiding the window destroys its webview at once and the
+// tray stays; the next open recreates it. A hidden window that kept its webview measured 122.9 MB
+// against the 90 MB tray budget (T-056), so there is no grace period. With the tray off, closing the
+// window is the whole app closing — launch on demand, 0 MB when closed (ADR-0006 decision 6).
 
-/** N minutes hidden before the webview is destroyed. */
-export const FREEZE_AFTER_MS = 15 * 60_000;
+/** Milliseconds hidden before the webview is destroyed: none, the tick right after hiding. */
+export const FREEZE_AFTER_MS = 0;
 
 export type Phase = "open" | "hidden" | "destroyed" | "closed";
 
@@ -46,11 +47,12 @@ export function reduceLifecycle(
     }
 }
 
-/** Process memory in the four states, as T-092 measured this stack (PSS, MB). */
+/** Process memory in the four states, as `scripts/measure-pss.sh` measured this stack (PSS, MB,
+ * `WEBKIT_DISABLE_DMABUF_RENDERER=1`). `hidden` is the transient state before the tick freezes it. */
 export const MEASURED_MB: Record<Phase, number> = {
-    open: 151.8,
-    hidden: 149.9,
-    destroyed: 92.1,
+    open: 125.1,
+    hidden: 122.9,
+    destroyed: 80.5,
     closed: 0,
 };
 

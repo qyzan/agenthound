@@ -97,8 +97,9 @@ function EpisodeRow({
         <li style={row}>
             <button
                 onClick={onToggle}
+                data-episode={entry.id}
                 aria-expanded={expanded}
-                aria-label={`episode ${entry.id}`}
+                aria-label={`${entry.at}, ${entry.agent} read ${entry.read.class} ${entry.read.label}, ${entry.destination.bytes_out} bytes to ${entry.destination.domain}, ${entry.tier} severity, score ${entry.score}`}
                 style={rowButton}
             >
                 <span style={{ width: "4rem" }}>{entry.at}</span>

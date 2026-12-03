@@ -136,15 +136,14 @@ describe("tray", () => {
         expect(subscriptionActive("open")).toBe(true);
         expect(subscriptionActive(hidden.phase)).toBe(false);
 
-        const nearly = reduceLifecycle(hidden, { type: "tick", now: NOW + FREEZE_AFTER_MS - 1 }, true);
-        expect(nearly.phase).toBe("hidden");
-        const frozen = reduceLifecycle(hidden, { type: "tick", now: NOW + FREEZE_AFTER_MS }, true);
+        // T-056: no grace period — a hidden webview measured 122.9 MB against the 90 MB budget, so
+        // the first tick after hiding destroys it.
+        expect(FREEZE_AFTER_MS).toBe(0);
+        const frozen = reduceLifecycle(hidden, { type: "tick", now: NOW }, true);
         expect(frozen.phase).toBe("destroyed");
 
         // Showing it again rebuilds the webview and resubscribes.
-        expect(reduceLifecycle(frozen, { type: "show", now: NOW + FREEZE_AFTER_MS * 2 }, true).phase).toBe(
-            "open",
-        );
+        expect(reduceLifecycle(frozen, { type: "show", now: NOW + 1000 }, true).phase).toBe("open");
     });
 
     it("tray_launch_on_demand_closes_the_app_instead_of_hiding", () => {
@@ -157,15 +156,16 @@ describe("tray", () => {
         expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
     });
 
-    it("tray_measured_memory_misses_the_tray_budget_until_PSS_drops", () => {
-        // T-092 measured this stack; §7's budgets are what the app must show against.
-        expect(MEASURED_MB.destroyed).toBe(92.1);
-        expect(BUDGET_MB.destroyed).toBe(90);
-        expect(withinBudget("destroyed")).toBe(false);
-        expect(withinBudget("hidden")).toBe(false);
+    it("tray_measured_memory_fits_the_shipped_states_and_never_hides_the_cost", () => {
+        // `scripts/measure-pss.sh` measured this stack with the shell's WebKit setting (T-056);
+        // §7's budgets are what the app must show the number against.
+        expect(withinBudget("open")).toBe(true);
+        expect(withinBudget("destroyed")).toBe(true);
         expect(withinBudget("closed")).toBe(true);
-        // The number is never hidden: destroying the webview still saves ~58 MB.
-        expect(MEASURED_MB.hidden - MEASURED_MB.destroyed).toBeGreaterThan(50);
+        // The one state that cannot fit, and why it does not exist for long: a hidden webview.
+        expect(withinBudget("hidden")).toBe(false);
+        expect(MEASURED_MB.hidden - MEASURED_MB.destroyed).toBeGreaterThan(40);
+        expect(BUDGET_MB.destroyed).toBe(90);
     });
 
     it("tray_notifications_only_for_open_criticals_and_highs_once", () => {

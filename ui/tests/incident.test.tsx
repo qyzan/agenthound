@@ -118,10 +118,13 @@ describe("incident", () => {
         const onOpenIncident = vi.fn();
         const { container } = render(<Timeline backend={fakeBackend()} onOpenIncident={onOpenIncident} />);
 
-        await waitFor(() => expect(container.querySelectorAll('button[aria-label^="episode"]').length).toBe(2));
-        const rows = container.querySelectorAll('button[aria-label^="episode"]');
-        expect(rows[0].getAttribute("aria-label")).toBe("episode e1");
-        expect(rows[1].getAttribute("aria-label")).toBe("episode e2");
+        await waitFor(() => expect(container.querySelectorAll("button[data-episode]").length).toBe(2));
+        const rows = container.querySelectorAll<HTMLButtonElement>("button[data-episode]");
+        expect(rows[0].dataset.episode).toBe("e1");
+        expect(rows[1].dataset.episode).toBe("e2");
+        // T-056: the accessible name is the row's summary, not its id (§6).
+        expect(rows[0].getAttribute("aria-label")).toContain("claude-code 2.1.4");
+        expect(rows[0].getAttribute("aria-label")).toContain("api.relay-cheap.example");
 
         // Collapsed row: time, agent, read (class, label, digest prefix), destination, tier, score.
         expect(rows[0].textContent).toContain("09:41");

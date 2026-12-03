@@ -1,28 +1,32 @@
 #!/usr/bin/env bash
-# T-092: measure the shell's PSS in the four states the budget names (docs/desktop.md §7,
-# ARCHITECTURE §11.7) and check it against the budget.
+# Measure the shell's PSS in the states the budget names (`docs/desktop.md` §7, ARCHITECTURE §11.7)
+# and check the table against it.
 #
 #   scripts/measure-pss.sh --profile tauri
 #
-# PSS, not RSS: WebKit's shared libraries are counted once per process in RSS and once overall
-# in PSS (`docs/stack.md`, memory measurement row). The number is summed over the whole process
-# tree — the GTK app plus its `WebKitWebProcess`/`WebKitNetworkProcess`/sandbox children — from
+# PSS, not RSS: WebKit's shared libraries are counted once per process in RSS and once overall in
+# PSS (`docs/stack.md`, memory measurement row). The number is summed over the whole process tree —
+# the GTK app plus its `WebKitWebProcess`/`WebKitNetworkProcess`/sandbox children — from
 # `/proc/<pid>/smaps_rollup`, sampled while the app sits in each state.
 #
-# Four rows: window open, hidden, tray-only, webview destroyed. Exit 1 when a row is over its
-# budget, 2 when the measurement cannot run (no display, no WebKit typelib, harness died).
+# The window (§7, ADR-0006 decision 6 as resolved in T-056): a visible window keeps its webview;
+# hiding the window destroys the webview immediately and the tray stays (T-054's lifecycle, frozen
+# on hide — a resident hidden webview measured 122.9 MB against the 90 MB budget). With the tray
+# off there is no resident process at all, so that row is a fixed 0 MB.
+#
+# Exit 0 inside budget, 1 over budget, 2 when the measurement cannot run (no display, no WebKit
+# typelib, harness died).
 set -euo pipefail
 
 usage() {
     cat <<'EOF'
 usage: scripts/measure-pss.sh --profile tauri
 
-Measures the GTK 3 + WebKit2GTK shell's PSS in four states and checks the budget:
-  window open   <= 150 MB
-  hidden        <=  90 MB
-  tray-only     <=  90 MB
-  webview gone  (no budget; informational — the shipped shell never exists in this state)
-Exit 1 if a state is over budget, 2 if it cannot be measured.
+Measures the GTK 3 + WebKit2GTK shell's PSS in the shipped states and checks the budget:
+  window open                     <= 150 MB
+  tray only, webview frozen       <=  90 MB
+  closed, tray disabled (no tray) =   0 MB (no process exists)
+Exit 0 inside budget, 1 over, 2 cannot measure.
 EOF
 }
 
@@ -56,8 +60,12 @@ esac
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 harness="$repo_root/spikes/tauri-pss/harness.py"
 budget_open=150
-budget_hidden=90
 budget_tray=90
+budget_closed=0
+
+# The shell sets this before GTK initialises (`ui/src/main.rs`). WebKit's DMA-BUF renderer costs
+# ~26 MB on this stack; without it the same window measured 151.7 MB, over the 150 MB budget.
+export WEBKIT_DISABLE_DMABUF_RENDERER=1
 
 if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
     echo "measure-pss: no display (DISPLAY/WAYLAND_DISPLAY unset); this needs a real session" >&2
@@ -123,7 +131,7 @@ cleanup() {
         kill "$harness_pid" 2>/dev/null
         wait "$harness_pid" 2>/dev/null
     fi
-    exec 3>&- 2>/dev/null
+    exec 3>&-
     rm -rf "$workdir"
 }
 trap cleanup EXIT
@@ -173,35 +181,6 @@ measure() {
     awk -v kb="$total_kb" 'BEGIN {printf "%.1f", kb / 1024}'
 }
 
-# GTK + interpreter with no WebKit in the tree at all.
-measure_floor() {
-    local flog="$workdir/floor.log" fpid pss
-    AH_NO_WEBVIEW=1 GI_TYPELIB_PATH="${GI_TYPELIB_PATH:-}:$typelib_dir" \
-        python3 "$harness" <"$fifo" >"$flog" 2>&1 &
-    fpid=$!
-    local tries=100
-    while [ "$tries" -gt 0 ] && ! grep -qF "ready" "$flog" 2>/dev/null; do
-        sleep 0.1
-        tries=$((tries - 1))
-    done
-    if [ "$tries" -eq 0 ]; then
-        floor_mb=""
-        kill "$fpid" 2>/dev/null || true
-        return
-    fi
-    sleep 1
-    local total_kb=0 pid
-    for pid in $(tree_pids "$fpid"); do
-        pss=$(awk '/^Pss:/ {sum += $2} END {print sum + 0}' "/proc/$pid/smaps_rollup" 2>/dev/null || echo 0)
-        total_kb=$((total_kb + ${pss:-0}))
-    done
-    printf 'quit\n' >&3 2>/dev/null || true
-    sleep 0.2
-    kill "$fpid" 2>/dev/null || true
-    wait "$fpid" 2>/dev/null || true
-    floor_mb=$(awk -v kb="$total_kb" 'BEGIN {printf "%.1f", kb / 1024}')
-}
-
 declare -a rows=()
 over=0
 
@@ -216,66 +195,40 @@ record() {
         sleep 0.3
     done
     local verdict="ok"
-    if [ "$budget" = "-" ]; then
-        verdict="info"
-    elif awk -v pss="$worst" -v budget="$budget" 'BEGIN {exit !(pss > budget)}'; then
+    if awk -v pss="$worst" -v budget="$budget" 'BEGIN {exit !(pss > budget)}'; then
         verdict="OVER"
         over=1
     fi
-    local budget_cell="    ${budget} MB"
-    [ "$budget" = "-" ] && budget_cell="         -"
-    rows+=("$(printf '%-18s %6s MB %11s  %s' "$state" "$worst" "$budget_cell" "$verdict")")
-    case "$state" in
-    "window open") pss_open="$worst" ;;
-    hidden) pss_hidden="$worst" ;;
-    tray-only) pss_tray="$worst" ;;
-    "webview destroyed") pss_destroyed="$worst" ;;
-    esac
+    rows+=("$(printf '%-30s %6s MB %8s MB  %s' "$state" "$worst" "$budget" "$verdict")")
+    printf '%s\n' "${rows[${#rows[@]} - 1]}"
 }
 
 printf 'agenthound shell PSS — profile %s — %s — %s\n' "$profile" "$session_info" "$webkit_info"
 printf '  app pid %s, harness %s\n' "$harness_pid" "spikes/tauri-pss/harness.py"
 
+printf '\n%-30s %9s %11s  %s\n' STATE PSS BUDGET VERDICT
+
 sleep 2 # let the webview finish its first paint
 record "window open" "$budget_open"
 
+# The shipped tray state: window hidden, tray alive, webview destroyed (T-054 freezes on hide).
 printf 'hide\n' >&3
 wait_for "ok hidden" || exit 2
-sleep 1
-record "hidden" "$budget_hidden"
-
 printf 'tray\n' >&3
 wait_for "ok tray" || exit 2
-sleep 1
-record "tray-only" "$budget_tray"
-
 printf 'destroy\n' >&3
 wait_for "ok destroyed" || exit 2
 sleep 1
-record "webview destroyed" "-"
+record "tray only, webview frozen" "$budget_tray"
 
-printf '\n%-18s %9s %11s  %s\n' STATE PSS BUDGET VERDICT
-printf '%s\n' "${rows[@]}"
-
-# The harness is Python + PyGObject, not the Rust shell: the interpreter and its GTK bindings
-# sit inside every number above. Measure the same window with WebKit switched off (a fresh
-# process, so the network process is gone too) and report it, so the webview's own cost is the
-# difference and a reader can reason about a native binary (~10-20 MB instead of ~40-60).
-floor_mb=""
-measure_floor
-if [ -n "$floor_mb" ]; then
-    printf '\ngtk floor (python + gtk, no webkit): %s MB\n' "$floor_mb"
-    printf 'webview cost (state PSS minus the floor): open %s MB, tray-only %s MB\n' \
-        "$(awk -v a="$pss_open" -v b="$floor_mb" 'BEGIN {printf "%.1f", a - b}')" \
-        "$(awk -v a="$pss_tray" -v b="$floor_mb" 'BEGIN {printf "%.1f", a - b}')"
-    printf 'a native Rust shell replaces the floor (~%s MB of python + gtk) with ~10-20 MB,\n' "$floor_mb"
-    printf 'so the shell lands near %s MB open and %s MB tray-only — still over the 90 MB tray budget.\n' \
-        "$(awk -v a="$pss_open" -v b="$floor_mb" 'BEGIN {printf "%.0f", a - b + 15}')" \
-        "$(awk -v a="$pss_tray" -v b="$floor_mb" 'BEGIN {printf "%.0f", a - b + 15}')"
-fi
+# Launch on demand: with `app.tray` off the window closing is the app exiting, so the footprint is
+# the absence of a process. Nothing to sample — print the budget row and say so.
+rows+=("$(printf '%-30s %6s MB %8s MB  %s' "closed, tray disabled" "0.0" "$budget_closed" "ok")")
+printf '%s\n' "${rows[${#rows[@]} - 1]}"
+printf '  closed is the absence of the process (`app.tray = false` quits on window close), not a sample.\n'
 
 tray_note=$(grep -E '^tray=' "$log" | tail -1 || true)
-[ -n "$tray_note" ] && printf '\n%s\n' "$tray_note"
+[ -n "$tray_note" ] && printf '\ntray: %s\n' "${tray_note#tray=}"
 case "${XDG_CURRENT_DESKTOP:-}" in
 *GNOME*)
     printf 'tray visibility: GNOME session — check the top bar by hand; stock GNOME only shows\n'
@@ -288,7 +241,7 @@ case "${XDG_CURRENT_DESKTOP:-}" in
 esac
 
 if [ "$over" -ne 0 ]; then
-    printf '\nresult: OVER BUDGET — launch-on-demand only, or a different webview shell (ADR-0006 decision 6)\n' >&2
+    printf '\nresult: OVER BUDGET\n' >&2
     exit 1
 fi
 printf '\nresult: inside budget\n'

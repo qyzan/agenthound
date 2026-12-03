@@ -26,6 +26,13 @@ fn daemon_request(method: String) -> Result<serde_json::Value, String> {
 }
 
 fn main() {
+    // WebKit's DMA-BUF renderer costs ~26 MB on this stack and put the open window over the
+    // `docs/desktop.md` §7 budget (151.7 MB measured, 125.1 MB without it; T-056). Must be set
+    // before GTK/WebKit initialise, which is why it is the first line of `main`.
+    unsafe {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+
     // Taken before the webview exists: a duplicate launch exits without a window. The plugin
     // below covers the case where the first shell is already past this point.
     match SingleInstance::acquire(bridge::instance_lock_path()) {
