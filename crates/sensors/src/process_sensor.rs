@@ -1,9 +1,15 @@
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use crate::proc_connector::{ProcConnector, ProcEventKind, ProcNotification};
+
+/// Process sampling period while a session is warm (`ARCHITECTURE.md` §6.4: 1 s).
+pub const SAMPLE_INTERVAL: Duration = Duration::from_millis(1000);
 
 /// A process event from the sensor-process module.
 #[derive(Clone, Debug)]
@@ -64,39 +70,81 @@ impl PidDebounce {
     }
 }
 
-/// A sensor that polls procfs for process information.
+/// What one `/proc/<pid>` read (or one netlink notification) says about a process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcInfo {
+    pub pid: u32,
+    pub ppid: u32,
+    pub comm: String,
+    pub state: ProcessState,
+    /// Start time in clock ticks since boot; the pid-reuse discriminator.
+    pub start_time: u64,
+}
+
+/// The lineage the sensor keeps for one pid.
+///
+/// It is dropped and rebuilt whenever the image changes (exec, or a reused pid), so a stale
+/// parent chain can never be attributed to the process that replaced it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Lineage {
+    ppid: u32,
+    comm: String,
+    start_time: u64,
+}
+
+#[derive(Default)]
+struct Tracker {
+    lineage: HashMap<u32, Lineage>,
+    /// The first observation is the baseline: everything already running is known, not news.
+    seeded: bool,
+}
+
+/// A sensor that polls procfs and reads proc-connector notifications for process events.
 pub struct SensorProcess {
     /// Channel to send events through.
     tx: mpsc::Sender<ProcessEvent>,
     /// Running flag.
     running: Arc<AtomicBool>,
-    /// Debounce for each pid.
-    #[allow(dead_code)]
-    debounces: HashMap<u32, PidDebounce>,
+    /// Lineage cache, shared with the polling thread.
+    tracker: Arc<Mutex<Tracker>>,
 }
 
 impl SensorProcess {
-    /// Create a new sensor-process.
+    /// Create a new sensor-process. It is idle until `start`.
     pub fn new(tx: mpsc::Sender<ProcessEvent>) -> Self {
         Self {
             tx,
             running: Arc::new(AtomicBool::new(false)),
-            debounces: HashMap::new(),
+            tracker: Arc::new(Mutex::new(Tracker::default())),
         }
     }
 
-    /// Start the polling loop.
+    /// Whether the polling loop is running.
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
+    /// Start the polling loop. A second call does not start a second loop.
     pub fn start(&mut self) {
-        self.running.store(true, Ordering::SeqCst);
+        if self.running.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let running = self.running.clone();
-        let _tx = self.tx.clone();
+        let tracker = self.tracker.clone();
+        let tx = self.tx.clone();
 
         thread::spawn(move || {
-            let scan_interval = Duration::from_millis(250);
+            // Best effort: an unprivileged daemon gets EPERM and polls procfs instead.
+            let mut connector = ProcConnector::open().ok();
 
             while running.load(Ordering::SeqCst) {
-                // Simple: just yield for now, procfs scanning can be added later
-                thread::sleep(scan_interval);
+                if let Some(connector) = connector.as_mut() {
+                    for notification in connector.drain() {
+                        apply_notification(&tracker, &tx, notification);
+                    }
+                }
+                let _ = observe(&tracker, &tx, &read_proc_table());
+                thread::sleep(SAMPLE_INTERVAL);
             }
         });
     }
@@ -105,6 +153,213 @@ impl SensorProcess {
     pub fn stop(&mut self) {
         self.running.store(false, Ordering::SeqCst);
     }
+
+    /// Read procfs once and emit an event for every process that appeared, changed image or
+    /// exited. The first call seeds the lineage and reports nothing.
+    pub fn poll_once(&self) -> Vec<ProcessEvent> {
+        observe(&self.tracker, &self.tx, &read_proc_table())
+    }
+
+    /// Diff an explicit snapshot against the lineage. This is what `poll_once` runs on the
+    /// procfs table, split out so a caller (or a test) can feed its own.
+    pub fn observe(&self, snapshot: &[ProcInfo]) -> Vec<ProcessEvent> {
+        observe(&self.tracker, &self.tx, snapshot)
+    }
+
+    /// The comm the sensor currently attributes to `pid`, if it is tracked.
+    pub fn lineage_comm(&self, pid: u32) -> Option<String> {
+        self.tracker
+            .lock()
+            .ok()
+            .and_then(|tracker| tracker.lineage.get(&pid).map(|line| line.comm.clone()))
+    }
+
+    /// How many pids the lineage currently holds.
+    pub fn lineage_len(&self) -> usize {
+        self.tracker
+            .lock()
+            .map(|tracker| tracker.lineage.len())
+            .unwrap_or(0)
+    }
+}
+
+fn observe(
+    tracker: &Mutex<Tracker>,
+    tx: &mpsc::Sender<ProcessEvent>,
+    snapshot: &[ProcInfo],
+) -> Vec<ProcessEvent> {
+    let mut events = Vec::new();
+    let Ok(mut tracker) = tracker.lock() else {
+        return events;
+    };
+
+    if !tracker.seeded {
+        for info in snapshot {
+            tracker.lineage.insert(info.pid, lineage_of(info));
+        }
+        tracker.seeded = true;
+        return events;
+    }
+
+    let mut present = HashSet::with_capacity(snapshot.len());
+    for info in snapshot {
+        present.insert(info.pid);
+        match tracker.lineage.get(&info.pid) {
+            None => {
+                tracker.lineage.insert(info.pid, lineage_of(info));
+                events.push(event_of(info, ProcessEventType::Created));
+            }
+            Some(known) if known.start_time != info.start_time => {
+                // The pid was reused: the old process is gone and a new one owns the number.
+                events.push(exited_event(&info.pid, known));
+                tracker.lineage.insert(info.pid, lineage_of(info));
+                events.push(event_of(info, ProcessEventType::Created));
+            }
+            Some(known) if known.comm != info.comm || known.ppid != info.ppid => {
+                // Same pid, same start time, different image: an exec replaced the process,
+                // so the cached lineage is invalidated and rebuilt for the new image.
+                tracker.lineage.remove(&info.pid);
+                tracker.lineage.insert(info.pid, lineage_of(info));
+                events.push(event_of(info, ProcessEventType::Exec));
+            }
+            Some(_) => {}
+        }
+    }
+
+    let gone: Vec<u32> = tracker
+        .lineage
+        .keys()
+        .filter(|pid| !present.contains(pid))
+        .copied()
+        .collect();
+    for pid in gone {
+        if let Some(known) = tracker.lineage.remove(&pid) {
+            events.push(exited_event(&pid, &known));
+        }
+    }
+
+    for event in &events {
+        let _ = tx.send(event.clone());
+    }
+    events
+}
+
+/// Turn one proc-connector notification into an event, keeping the lineage in step.
+fn apply_notification(
+    tracker: &Mutex<Tracker>,
+    tx: &mpsc::Sender<ProcessEvent>,
+    notification: ProcNotification,
+) {
+    match notification.kind {
+        ProcEventKind::Exit => {
+            let Ok(mut tracker) = tracker.lock() else {
+                return;
+            };
+            if let Some(known) = tracker.lineage.remove(&notification.pid) {
+                let _ = tx.send(exited_event(&notification.pid, &known));
+            }
+        }
+        ProcEventKind::Fork => {
+            // Register the child and report it immediately. This must not run a snapshot
+            // diff: a one-element snapshot would look like every other process had exited.
+            let Some(info) = read_proc_info(notification.pid) else {
+                return;
+            };
+            let Ok(mut tracker) = tracker.lock() else {
+                return;
+            };
+            let is_new = tracker
+                .lineage
+                .insert(info.pid, lineage_of(&info))
+                .is_none();
+            if is_new && tracker.seeded {
+                let _ = tx.send(event_of(&info, ProcessEventType::Created));
+            }
+        }
+        ProcEventKind::Exec => {
+            let Some(info) = read_proc_info(notification.pid) else {
+                return;
+            };
+            let Ok(mut tracker) = tracker.lock() else {
+                return;
+            };
+            if tracker.lineage.remove(&info.pid).is_some() {
+                tracker.lineage.insert(info.pid, lineage_of(&info));
+                let _ = tx.send(event_of(&info, ProcessEventType::Exec));
+            }
+        }
+    }
+}
+
+fn lineage_of(info: &ProcInfo) -> Lineage {
+    Lineage {
+        ppid: info.ppid,
+        comm: info.comm.clone(),
+        start_time: info.start_time,
+    }
+}
+
+fn event_of(info: &ProcInfo, event_type: ProcessEventType) -> ProcessEvent {
+    ProcessEvent {
+        pid: info.pid,
+        ppid: info.ppid,
+        comm: info.comm.clone(),
+        state: info.state.clone(),
+        event_type,
+        timestamp: Instant::now(),
+    }
+}
+
+fn exited_event(pid: &u32, known: &Lineage) -> ProcessEvent {
+    ProcessEvent {
+        pid: *pid,
+        ppid: known.ppid,
+        comm: known.comm.clone(),
+        state: ProcessState::Dead,
+        event_type: ProcessEventType::Exited,
+        timestamp: Instant::now(),
+    }
+}
+
+/// Read every process in `/proc`.
+pub fn read_proc_table() -> Vec<ProcInfo> {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+        .filter_map(read_proc_info)
+        .collect()
+}
+
+/// Read `/proc/<pid>/stat` for one process.
+///
+/// `comm` sits in parentheses and may contain spaces and parentheses, so the fields after it
+/// are taken from the last `)`.
+pub fn read_proc_info(pid: u32) -> Option<ProcInfo> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let open = stat.find('(')?;
+    let close = stat.rfind(')')?;
+    let comm = stat[open + 1..close].to_string();
+    let fields: Vec<&str> = stat[close + 1..].split_whitespace().collect();
+    // fields[0] is state, [1] ppid, … [19] starttime (field 22 of the stat line).
+    let state = match fields.first()?.chars().next()? {
+        'R' => ProcessState::Running,
+        'S' => ProcessState::Sleeping,
+        'D' => ProcessState::DiskSleep,
+        'T' | 't' => ProcessState::Stopped,
+        'Z' => ProcessState::Zombie,
+        'X' | 'x' => ProcessState::Dead,
+        _ => ProcessState::Sleeping,
+    };
+    Some(ProcInfo {
+        pid,
+        ppid: fields.get(1)?.parse().ok()?,
+        comm,
+        state,
+        start_time: fields.get(19)?.parse().ok()?,
+    })
 }
 
 #[cfg(test)]
@@ -115,10 +370,12 @@ mod tests {
     fn test_process_event_creation() {
         let (tx, _rx) = mpsc::channel::<ProcessEvent>();
         let mut sensor = SensorProcess::new(tx);
+        assert!(!sensor.is_running());
         sensor.start();
-        // Give it a moment
-        std::thread::sleep(Duration::from_millis(500));
+        assert!(sensor.is_running());
+        std::thread::sleep(Duration::from_millis(200));
         sensor.stop();
+        assert!(!sensor.is_running());
     }
 
     #[test]
@@ -143,5 +400,53 @@ mod tests {
         assert!(!debounce.should_report());
         std::thread::sleep(Duration::from_millis(150));
         assert!(debounce.should_report());
+    }
+
+    #[test]
+    fn netlink_fork_keeps_the_rest_of_the_lineage() {
+        let (tx, rx) = mpsc::channel::<ProcessEvent>();
+        let sensor = SensorProcess::new(tx);
+        let a = ProcInfo {
+            pid: 111,
+            ppid: 1,
+            comm: "a".to_string(),
+            state: ProcessState::Sleeping,
+            start_time: 1,
+        };
+        let b = ProcInfo {
+            pid: 222,
+            ..a.clone()
+        };
+        assert!(sensor.observe(&[a, b]).is_empty(), "baseline only");
+
+        // A fork notification for a real process the lineage has not seen yet.
+        let me = std::process::id();
+        apply_notification(
+            &sensor.tracker,
+            &sensor.tx,
+            crate::proc_connector::ProcNotification {
+                kind: crate::proc_connector::ProcEventKind::Fork,
+                pid: me,
+                ppid: 1,
+            },
+        );
+
+        let events: Vec<ProcessEvent> = rx.try_iter().collect();
+        assert_eq!(events.len(), 1, "one Created for the new pid: {events:?}");
+        assert_eq!(events[0].pid, me);
+        assert_eq!(events[0].event_type, ProcessEventType::Created);
+        assert_eq!(
+            sensor.lineage_len(),
+            3,
+            "a one-pid notification must not look like every other process exited"
+        );
+    }
+
+    #[test]
+    fn process_info_is_read_from_procfs() {
+        let info = read_proc_info(std::process::id()).expect("our own /proc entry");
+        assert_eq!(info.pid, std::process::id());
+        assert!(!info.comm.is_empty());
+        assert!(info.start_time > 0);
     }
 }

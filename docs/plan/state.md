@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-109 landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-110 landed)
 
 ## Now
 
@@ -11,12 +11,12 @@
 |---|---|---|---|
 | T-092 | spike: Tauri PSS + tray on stock GNOME | M | not started — gates T-050/T-054 |
 | T-050 | ui: Tauri shell, socket client, single-instance | M | **partial** — no `tauri` dependency; `ipc_client.ts` returns mock data |
-| T-110…T-122, T-124 | 14 audit defects, cards filed in the backlog | — | not started; M0/M1 first, each card has its Verify |
+| T-111…T-122, T-124 | 13 audit defects, cards filed in the backlog | — | not started; M0/M1 first, each card has its Verify |
 | — | (idle otherwise) | — | M0–M4 cards verified green except those defects |
 
 ## Next
 
-1. Audit triage in ID order: T-110–T-122, T-124 (M2 onward).
+1. Audit triage in ID order: T-111–T-122, T-124 (M2 onward).
 2. T-092 (spike) — unblocks T-050/T-054; then T-050 with a real Tauri 2 shell.
 3. T-012 follow-up: wire `agenthound agents` to the registry.
 
@@ -31,11 +31,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-110 | sensors: `sensor-process` polls procfs + netlink | 2026-12-03 |
 | T-109 | sensors: secrets are `Secret`, generic `.json` is not `D1` | 2026-12-03 |
 | T-108 | sensors: `sensor-file` records its watch, 200 ms debounce | 2026-12-03 |
 | T-107 | sensors: `sensor-net` sets running, samples session pids | 2026-12-03 |
 | T-123 | workspace: lint test targets, clippy `--all-targets` in CI | 2026-12-03 |
-| T-106 | inventory: nanosecond mtime + ctime in the fingerprint | 2026-12-03 |
 
 ## Facts a resuming agent needs
 
@@ -58,12 +58,12 @@
   (`invalid token`); no method is exempt — the spec defines no tokenless handshake.
 - `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`, empty inside the
   window); `publish` holds at most 8192 events, drops the oldest and counts them.
-- Fake homes: `tests/fixtures/homes/<family>/` (6 families); the negative home is an **empty
-  temp dir** (Git cannot store an empty tree); assertions are path-scoped.
+- Fake homes: `tests/fixtures/homes/<family>/` (6 families); the negative home is an empty temp dir.
 - T-015: warm ≈ 10 ms, restart ≈ 33 ms (budgets 300/400); resume no longer re-ticks filtered paths.
 - Sensors: `sensor-net` samples the session's pids every 250 ms (`/proc/net/tcp` + fds) and flags
   an overrun with `net.sample_gap`; `sensor-file` reports a path once, then on a stamp change, ≤ 1
-  per 200 ms, and classes `.env`/credentials as `Secret` (30 d), agent config as `D1`, else `Raw`.
+  per 200 ms, and classes `.env`/credentials as `Secret` (30 d), agent config as `D1`, else `Raw`;
+  `sensor-process` polls `/proc` every 1 s, prefers the netlink connector, rebuilds lineage on exec.
 - `append` rejects a sealed event with no `prev` (genesis is only ours); `open` resumes a
   stored head but silently restarts at genesis if the last row has no id (`replay` flags it).
 - Unmatched files are `Candidate`s (`scan_candidates`), never `Install`s; `counts.installs` is

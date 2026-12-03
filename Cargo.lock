@@ -659,6 +659,7 @@ dependencies = [
 name = "sensors"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "toml 0.8.23",
 ]
 

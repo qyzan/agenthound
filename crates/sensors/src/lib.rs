@@ -10,6 +10,7 @@ pub mod package_sensor;
 pub mod hooks_sensor;
 
 pub mod net_sensor;
+pub mod proc_connector;
 pub mod process_sensor;
 pub mod sensor_file;
 
@@ -20,11 +21,14 @@ pub use net_sensor::NetEvent;
 pub use net_sensor::NetEventType;
 pub use net_sensor::SensorNet;
 pub use package_sensor::{PackageDebounce, PackageEvent, PackageEventType, SensorPackage};
+pub use proc_connector::{ProcConnector, ProcEventKind, ProcNotification};
 pub use process_sensor::PidDebounce;
+pub use process_sensor::ProcInfo;
 pub use process_sensor::ProcessEvent;
 pub use process_sensor::ProcessEventType;
 pub use process_sensor::ProcessState;
 pub use process_sensor::SensorProcess;
+pub use process_sensor::{read_proc_info, read_proc_table};
 pub use sensor_file::FileEvent;
 pub use sensor_file::PathDebounce;
 pub use sensor_file::SecretClass;
