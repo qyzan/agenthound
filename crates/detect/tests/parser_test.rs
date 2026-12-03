@@ -1,6 +1,6 @@
 //! Tests for the rule parser (T-030).
 
-use detect::parser::{evaluate_rule, parse_rule};
+use detect::parser::{RuleParseError, evaluate_rule, parse_rule};
 use serde_yaml::Value;
 
 #[test]
@@ -199,4 +199,115 @@ score: 85
     let rule = parse_rule(yaml).expect("should parse");
     assert_eq!(rule.id, "AI-CAN-002");
     assert_eq!(rule.tier, detect::parser::Tier::D2);
+}
+
+/// Positive: every operator the parser knows still parses, at the top level and in branches.
+#[test]
+fn parser_accepts_every_known_predicate() {
+    let yaml = r#"id: TEST-012
+title: Every operator the parser knows
+tier: D3
+severity: high
+on: event
+match:
+  kind: file.read
+  path: { startswith: "~/.ssh" }
+  body: { matches: "PRIVATE KEY" }
+  class: { in: ["secret.env", "secret.cloud"] }
+  name: { not_in: ["README.md"] }
+  pid: { exists: true }
+  dst.sni: { canary_label: true }
+  any_of:
+    - kind: net.connect
+      dst.host: { startswith: "relay." }
+    - kind: dns.query
+      qname: { matches: ".example" }
+score: 40
+"#;
+    let rule = parse_rule(yaml).expect("every known predicate must parse");
+    let clause = rule.match_clause.expect("match clause");
+    assert_eq!(
+        clause.required.len(),
+        7,
+        "kind plus six operators must all be kept: {:?}",
+        clause.required
+    );
+    assert_eq!(clause.alternatives.len(), 2, "both any_of branches parse");
+    assert_eq!(clause.alternatives[0].len(), 2);
+}
+
+/// Negative: a misspelt operator is an error naming the predicate and its line, never a rule
+/// that silently matches wider.
+#[test]
+fn parser_rejects_unknown_predicate_with_line() {
+    let yaml = r#"id: TEST-010
+title: Typo widens the rule
+tier: D2
+severity: high
+on: event
+match:
+  kind: config.change
+  any_of:
+    - file: ["~/.codex/config.toml"]
+      keys: ["base_url"]
+      new_value: { startswiths: "https://relay" }
+score: 50
+"#;
+
+    let err = parse_rule(yaml).expect_err("a misspelt operator must not parse");
+    match &err {
+        RuleParseError::UnknownPredicate {
+            predicate,
+            line: Some(line),
+        } => {
+            assert_eq!(predicate, "startswiths");
+            assert_eq!(*line, 11, "the error must point at the typo's line");
+        }
+        other => panic!("expected UnknownPredicate with a line, got {other:?}"),
+    }
+    let message = err.to_string();
+    assert!(
+        message.contains("startswiths") && message.contains("line 11"),
+        "the message must name the predicate and its line: {message}"
+    );
+}
+
+/// Negative: the same protection applies to a top-level predicate and to `steps[].where`.
+#[test]
+fn parser_rejects_unknown_predicate_in_top_level_and_steps() {
+    let top_level = r#"id: TEST-013
+title: Typo at the top level
+tier: D2
+severity: high
+on: event
+match:
+  kind: { eq?: config.change }
+"#;
+    let err = parse_rule(top_level).expect_err("a typo in a top-level predicate must fail");
+    assert!(
+        matches!(
+            &err,
+            RuleParseError::UnknownPredicate { predicate, line: Some(7) } if predicate == "eq?"
+        ),
+        "expected UnknownPredicate('eq?') at line 7, got {err:?}"
+    );
+
+    let step = r#"id: TEST-014
+title: Typo in a step
+tier: D3
+severity: high
+on: sequence
+steps:
+  - kind: file.read
+    where: { class: ["secret.env"], path: { matchs: "ssh" } }
+within: 60s
+"#;
+    let err = parse_rule(step).expect_err("a typo in a step's where clause must fail");
+    assert!(
+        matches!(
+            &err,
+            RuleParseError::UnknownPredicate { predicate, line: Some(8) } if predicate == "matchs"
+        ),
+        "expected UnknownPredicate('matchs') at line 8, got {err:?}"
+    );
 }

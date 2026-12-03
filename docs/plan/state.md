@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-112 landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-113 landed)
 
 ## Now
 
@@ -11,12 +11,11 @@
 |---|---|---|---|
 | T-092 | spike: Tauri PSS + tray on stock GNOME | M | not started — gates T-050/T-054 |
 | T-050 | ui: Tauri shell, socket client, single-instance | M | **partial** — no `tauri` dependency; `ipc_client.ts` returns mock data |
-| T-113…T-122, T-124 | 11 audit defects, cards filed in the backlog | — | not started; M0/M1 first, each card has its Verify |
-| — | (idle otherwise) | — | M0–M4 cards verified green except those defects |
+| T-114…T-122, T-124 | 10 audit defects, cards filed in the backlog | — | not started; every other M0–M4 card is verified green |
 
 ## Next
 
-1. Audit triage in ID order: T-113–T-122, T-124 (M2 onward).
+1. Audit triage in ID order: T-114–T-122, T-124 (M2 onward).
 2. T-092 (spike) — unblocks T-050/T-054; then T-050 with a real Tauri 2 shell.
 3. T-012 follow-up: wire `agenthound agents` to the registry.
 
@@ -31,10 +30,10 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-113 | detect: `parse_rule` rejects unknown predicates with their line | 2026-12-03 |
 | T-112 | daemon: `idle_budget` measures a live daemon | 2026-12-03 |
 | T-111 | sensors: config diff reports the deepest changed path | 2026-12-03 |
 | T-110 | sensors: `sensor-process` polls procfs + netlink | 2026-12-03 |
-| T-109 | sensors: secrets are `Secret`, generic `.json` is not `D1` | 2026-12-03 |
 | T-123 | workspace: lint test targets, clippy `--all-targets` in CI | 2026-12-03 |
 
 ## Facts a resuming agent needs
@@ -52,7 +51,8 @@
   D1/D2 → incidents), then trims the freelist (`auto_vacuum=INCREMENTAL`).
 - Cap eviction can drop rows between survivors, so `verify()` reports `PrevMismatch` after a
   trim; nothing polls it yet, and a future tamper reporter must not call that tampering.
-- The cheap gate drops events whose pid is not in the lineage cache — backwards for finding unknowns.
+- The cheap gate drops events whose pid is not in the lineage cache; `parse_rule` rejects unknown
+  predicates (`UnknownPredicate`, name + line), never drops them.
 - `IpcServer::handle_request` refuses `token: None` (`missing token`) and a wrong token
   (`invalid token`); no method is exempt — the spec defines no tokenless handshake.
 - `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`, empty inside the

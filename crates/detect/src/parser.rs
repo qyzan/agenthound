@@ -244,16 +244,17 @@ pub struct ParsedRule {
 impl ParsedRule {
     /// Parse a rule from a YAML string.
     pub fn from_yaml(yaml: &str) -> Result<Self, RuleParseError> {
+        let source = Source(yaml);
         let value: Value = serde_yaml::from_str(yaml).map_err(|e| RuleParseError::YamlParse {
             source: e.to_string(),
             snippet: yaml.lines().take(5).collect::<Vec<_>>().join("\n"),
         })?;
 
-        Self::from_value(value)
+        Self::from_value(value, &source)
     }
 
     /// Parse a rule from a serde_yaml Value.
-    fn from_value(value: Value) -> Result<Self, RuleParseError> {
+    fn from_value(value: Value, source: &Source<'_>) -> Result<Self, RuleParseError> {
         // Extract required fields
         let id = value
             .get("id")
@@ -334,34 +335,17 @@ impl ParsedRule {
         let match_clause = if value.get("match").is_none() && value.get("steps").is_none() {
             None
         } else if let Some(match_val) = value.get("match") {
-            Some(MatchClause::from_value(match_val)?)
+            Some(parse_match_clause(match_val, source)?)
         } else {
             // steps clause (sequence/schedule)
             None
         };
 
         // Parse steps for sequence/schedule rules
-        let steps = value.get("steps").and_then(|v| {
-            v.as_sequence().map(|seq| {
-                seq.iter()
-                    .filter_map(|item| {
-                        let map = item.as_mapping()?;
-                        let kind = map.get("kind")?.as_str()?.to_string();
-                        let where_clause = map
-                            .get("where")
-                            .and_then(|w| MatchClause::from_value(w).ok());
-                        let absent = map.get("absent").and_then(|v| v.as_bool()).unwrap_or(false);
-                        let repeat = map.get("repeat").and_then(|v| v.as_bool()).unwrap_or(false);
-                        Some(SequenceStep {
-                            kind,
-                            where_clause,
-                            absent,
-                            repeat,
-                        })
-                    })
-                    .collect()
-            })
-        });
+        let steps = match value.get("steps").and_then(|v| v.as_sequence()) {
+            Some(seq) => Some(parse_steps(seq, source)?),
+            None => None,
+        };
 
         Ok(Self {
             id,
@@ -398,6 +382,13 @@ pub enum RuleParseError {
         predicate: String,
         source: String,
     },
+    /// A predicate name the parser does not know. Reported instead of dropped: skipping it
+    /// would make the rule match wider than it was written to.
+    UnknownPredicate {
+        predicate: String,
+        /// 1-based line in the rule source, when the name could be located there.
+        line: Option<usize>,
+    },
 }
 
 impl fmt::Display for RuleParseError {
@@ -422,6 +413,10 @@ impl fmt::Display for RuleParseError {
             RuleParseError::PredicateError { predicate, source } => {
                 write!(f, "predicate error: {predicate} — {source}")
             }
+            RuleParseError::UnknownPredicate { predicate, line } => match line {
+                Some(line) => write!(f, "unknown predicate '{predicate}' at line {line}"),
+                None => write!(f, "unknown predicate '{predicate}'"),
+            },
         }
     }
 }
@@ -502,24 +497,65 @@ pub fn evaluate_match_clause(clause: &MatchClause, event: &Value) -> bool {
 }
 
 impl MatchClause {
-    /// Parse a match clause from a serde_yaml::Value.
+    /// Parse a match clause from a serde_yaml::Value, without rule text: the same parse as
+    /// `from_yaml`, but an unknown predicate can only be named, not located.
     pub fn from_value(val: &Value) -> Result<Self, RuleParseError> {
-        parse_match_clause(val)
+        parse_match_clause(val, &Source(""))
     }
+}
+
+/// The raw rule text, used to locate a predicate name so its error can name the line.
+///
+/// `serde_yaml::Value` carries no spans, so this scans the text for a mapping key with that
+/// name and reports the first match — the first typo is the one worth fixing.
+struct Source<'a>(&'a str);
+
+impl Source<'_> {
+    /// 1-based line of `predicate` as a mapping key, if it appears in the text.
+    fn line_of(&self, predicate: &str) -> Option<usize> {
+        let key = format!("{predicate}:");
+        self.0
+            .lines()
+            .position(|line| line_has_key(line, &key))
+            .map(|index| index + 1)
+    }
+
+    /// The typed error for a predicate the parser does not know.
+    fn unknown(&self, predicate: &str) -> RuleParseError {
+        RuleParseError::UnknownPredicate {
+            predicate: predicate.to_string(),
+            line: self.line_of(predicate),
+        }
+    }
+}
+
+/// Whether `line` contains `key` at the start of an entry, after `- `, `{`, `,` or whitespace.
+fn line_has_key(line: &str, key: &str) -> bool {
+    let mut rest = line;
+    while let Some(position) = rest.find(key) {
+        let before = rest[..position].chars().next_back();
+        let boundary = before.is_none_or(|c| c.is_whitespace() || c == '{' || c == ',' || c == '-');
+        if boundary {
+            return true;
+        }
+        rest = &rest[position + key.len()..];
+    }
+    false
 }
 
 /// Parse a YAML sequence of branch mappings into a list of predicate-branch groups.
 /// Each item in the sequence is a mapping whose fields are ANDed together.
-fn parse_branches(seq: &serde_yaml::Sequence) -> Vec<Vec<PredicateCondition>> {
+fn parse_branches(
+    seq: &serde_yaml::Sequence,
+    source: &Source<'_>,
+) -> Result<Vec<Vec<PredicateCondition>>, RuleParseError> {
     let mut branches = Vec::new();
     for item in seq {
         if let Some(map) = item.as_mapping() {
             let mut branch_conditions = Vec::new();
             for (k, v) in map {
                 if let Some(k_str) = k.as_str() {
-                    if let Ok(pc) = parse_single_predicate(k_str, v) {
-                        branch_conditions.push(pc);
-                    }
+                    branch_conditions.push(parse_single_predicate(k_str, v, source)?);
                 }
             }
             if !branch_conditions.is_empty() {
@@ -527,11 +563,38 @@ fn parse_branches(seq: &serde_yaml::Sequence) -> Vec<Vec<PredicateCondition>> {
             }
         }
     }
-    branches
+    Ok(branches)
+}
+
+/// Parse the `steps` sequence of a sequence/schedule rule, propagating a bad `where` clause.
+fn parse_steps(
+    seq: &serde_yaml::Sequence,
+    source: &Source<'_>,
+) -> Result<Vec<SequenceStep>, RuleParseError> {
+    let mut steps = Vec::new();
+    for item in seq {
+        let Some(map) = item.as_mapping() else {
+            continue;
+        };
+        let Some(kind) = map.get("kind").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let where_clause = match map.get("where") {
+            Some(where_value) => Some(parse_match_clause(where_value, source)?),
+            None => None,
+        };
+        steps.push(SequenceStep {
+            kind: kind.to_string(),
+            where_clause,
+            absent: map.get("absent").and_then(|v| v.as_bool()).unwrap_or(false),
+            repeat: map.get("repeat").and_then(|v| v.as_bool()).unwrap_or(false),
+        });
+    }
+    Ok(steps)
 }
 
 /// Parse a match clause from a serde_yaml::Value.
-fn parse_match_clause(val: &Value) -> Result<MatchClause, RuleParseError> {
+fn parse_match_clause(val: &Value, source: &Source<'_>) -> Result<MatchClause, RuleParseError> {
     let mut required = Vec::new();
     let mut alternatives = Vec::new(); // Vec of Vec of PredCondition (any_of/one_of branches)
     let mut all_of_branches = Vec::new(); // Vec of Vec of PredCondition (all_of branches)
@@ -542,17 +605,15 @@ fn parse_match_clause(val: &Value) -> Result<MatchClause, RuleParseError> {
 
             if key_str == "any_of" || key_str == "one_of" {
                 if let Some(seq) = value.as_sequence() {
-                    alternatives.extend(parse_branches(seq));
+                    alternatives.extend(parse_branches(seq, source)?);
                 }
             } else if key_str == "all_of" {
                 if let Some(seq) = value.as_sequence() {
-                    all_of_branches.extend(parse_branches(seq));
+                    all_of_branches.extend(parse_branches(seq, source)?);
                 }
             } else {
                 // Top-level required filter (e.g., "kind: config.change")
-                if let Ok(pc) = parse_single_predicate(key_str, value) {
-                    required.push(pc);
-                }
+                required.push(parse_single_predicate(key_str, value, source)?);
             }
         }
     }
@@ -568,6 +629,7 @@ fn parse_match_clause(val: &Value) -> Result<MatchClause, RuleParseError> {
 fn parse_single_predicate(
     field: &str,
     value: &Value,
+    source: &Source<'_>,
 ) -> Result<PredicateCondition, RuleParseError> {
     // If value is a mapping, it's a predicate operator
     if let Some(map) = value.as_mapping() {
@@ -635,7 +697,8 @@ fn parse_single_predicate(
                         field: field.to_string(),
                     });
                 }
-                _ => {}
+                // A misspelt operator used to be skipped, which quietly made the rule wider.
+                _ => return Err(source.unknown(op_key)),
             }
         }
     }
