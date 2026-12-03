@@ -117,6 +117,8 @@ score: 78
 
 #[test]
 fn sequence_within_window() {
+    // `mono` is nanoseconds, so a 10 s window is 10_000_000_000.
+    const SECOND: u64 = 1_000_000_000;
     let yaml = r#"
 id: AI-EXF-014
 title: Agent read secrets, then uploaded
@@ -131,24 +133,32 @@ group_by: session
 score: 78
 "#;
     let rule = parse_rule(yaml).expect("should parse");
-    // Within window
+    // Within window: 5 s apart.
     let events = vec![
-        make_event("file.read", 100, &[("session", Value::String("s1".into()))]),
+        make_event(
+            "file.read",
+            SECOND,
+            &[("session", Value::String("s1".into()))],
+        ),
         make_event(
             "net.egress",
-            105,
+            SECOND + 5 * SECOND,
             &[("session", Value::String("s1".into()))],
         ),
     ];
     assert!(evaluate_sequence(&rule, &events));
 
-    // Outside window
+    // Outside window: 20 s apart.
     let rule2 = parse_rule(yaml).expect("should parse");
     let events2 = vec![
-        make_event("file.read", 100, &[("session", Value::String("s1".into()))]),
+        make_event(
+            "file.read",
+            SECOND,
+            &[("session", Value::String("s1".into()))],
+        ),
         make_event(
             "net.egress",
-            200,
+            SECOND + 20 * SECOND,
             &[("session", Value::String("s1".into()))],
         ),
     ];
@@ -293,4 +303,82 @@ score: 78
     );
     let fired2 = matcher.feed(&e2);
     assert_eq!(fired2, vec!["AI-EXF-014"]);
+}
+
+/// T-117 positive: `within: 120s` is 120 seconds of `mono` (ns), so events 100 s apart are one
+/// sequence — before the unit was fixed the window was 120 ns and never matched.
+#[test]
+fn sequence_fires_inside_120_seconds() {
+    const SECOND: u64 = 1_000_000_000;
+    let yaml = r#"
+id: AI-EXF-014
+title: Agent read secrets, then uploaded
+tier: D3
+severity: high
+on: sequence
+steps:
+  - kind: file.read
+  - kind: net.egress
+within: 120s
+group_by: session
+score: 78
+"#;
+    let rule = parse_rule(yaml).expect("should parse");
+    assert_eq!(
+        rule.within,
+        Some(120 * SECOND),
+        "120s must be 120 seconds of nanoseconds"
+    );
+    let events = vec![
+        make_event(
+            "file.read",
+            60 * SECOND,
+            &[("session", Value::String("s1".into()))],
+        ),
+        make_event(
+            "net.egress",
+            60 * SECOND + 100 * SECOND,
+            &[("session", Value::String("s1".into()))],
+        ),
+    ];
+    assert!(
+        evaluate_sequence(&rule, &events),
+        "100 s is inside a 120 s window"
+    );
+}
+
+/// T-117 negative: 121 s apart is outside the window and must not fire.
+#[test]
+fn sequence_does_not_fire_outside_120_seconds() {
+    const SECOND: u64 = 1_000_000_000;
+    let yaml = r#"
+id: AI-EXF-014
+title: Agent read secrets, then uploaded
+tier: D3
+severity: high
+on: sequence
+steps:
+  - kind: file.read
+  - kind: net.egress
+within: 120s
+group_by: session
+score: 78
+"#;
+    let rule = parse_rule(yaml).expect("should parse");
+    let events = vec![
+        make_event(
+            "file.read",
+            60 * SECOND,
+            &[("session", Value::String("s1".into()))],
+        ),
+        make_event(
+            "net.egress",
+            60 * SECOND + 121 * SECOND,
+            &[("session", Value::String("s1".into()))],
+        ),
+    ];
+    assert!(
+        !evaluate_sequence(&rule, &events),
+        "121 s is outside a 120 s window"
+    );
 }

@@ -48,7 +48,11 @@ score: 78
     assert_eq!(rule.id, "AI-EXF-014");
     assert_eq!(rule.tier, detect::parser::Tier::D3);
     assert_eq!(rule.on, "sequence");
-    assert_eq!(rule.within, Some(120));
+    assert_eq!(
+        rule.within,
+        Some(120_000_000_000),
+        "within is parsed into nanoseconds, the unit mono carries"
+    );
     assert_eq!(rule.group_by, Some("session".to_string()));
 }
 
@@ -585,5 +589,32 @@ fn canary_label_is_absent_without_a_registered_marker() {
         canary_label(&plain, &event, &markers),
         None,
         "a rule without canary_label cannot carry a canary label"
+    );
+}
+
+/// `within` is normalised once, at load, into the unit events carry (ns).
+#[test]
+fn parser_parses_within_into_nanoseconds() {
+    let rule = |within: &str| {
+        let yaml = format!(
+            "id: TEST-040\ntitle: Window\ntier: D3\nseverity: high\non: sequence\nsteps:\n  - kind: file.read\nwithin: {within}\ngroup_by: session\nscore: 60\n"
+        );
+        parse_rule(&yaml)
+    };
+
+    assert_eq!(rule("120s").unwrap().within, Some(120_000_000_000));
+    assert_eq!(rule("500ms").unwrap().within, Some(500_000_000));
+    assert_eq!(rule("5m").unwrap().within, Some(300_000_000_000));
+    assert_eq!(rule("2h").unwrap().within, Some(7_200_000_000_000));
+    assert_eq!(
+        rule("120").unwrap().within,
+        Some(120_000_000_000),
+        "a bare integer is seconds, as it was before the unit was fixed"
+    );
+
+    let err = rule("\"soon\"").expect_err("an unparsable window must not parse");
+    assert!(
+        matches!(&err, RuleParseError::InvalidField { field, .. } if field == "within"),
+        "expected a typed InvalidField for within, got {err:?}"
     );
 }

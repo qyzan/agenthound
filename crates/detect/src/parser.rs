@@ -208,6 +208,39 @@ fn host_labels(value: &str) -> Vec<String> {
         .collect()
 }
 
+/// Parse a `within` duration into nanoseconds, the unit `mono` carries.
+///
+/// The spec writes `within: 120s`; a bare integer is seconds (it was read that way before the
+/// unit was fixed, so existing rules keep their meaning). An unparsable duration is an error —
+/// silently dropping the window would let a sequence match at any distance.
+fn parse_duration(value: &Value) -> Result<u64, RuleParseError> {
+    let seconds = |count: u64| count.saturating_mul(1_000_000_000);
+
+    if let Some(count) = value.as_u64() {
+        return Ok(seconds(count));
+    }
+
+    let invalid = || RuleParseError::InvalidField {
+        field: "within".into(),
+        value: describe_value(value),
+        expected: "a duration (120s, 500ms, 5m, 2h)".into(),
+    };
+
+    let text = value.as_str().ok_or_else(invalid)?.trim();
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let count: u64 = text[..split].parse().map_err(|_| invalid())?;
+
+    match text[split..].trim().to_ascii_lowercase().as_str() {
+        "" | "s" => Ok(seconds(count)),
+        "ms" => Ok(count.saturating_mul(1_000_000)),
+        "m" => Ok(seconds(count.saturating_mul(60))),
+        "h" => Ok(seconds(count.saturating_mul(3_600))),
+        _ => Err(invalid()),
+    }
+}
+
 /// A numeric event value, for the comparison predicates.
 fn numeric(value: &Value) -> Option<f64> {
     match value {
@@ -289,7 +322,8 @@ pub struct ParsedRule {
     pub match_clause: Option<MatchClause>,
     /// Ordered steps for sequence/schedule rules
     pub steps: Option<Vec<SequenceStep>>,
-    /// Optional: time window in seconds for sequence/schedule rules
+    /// Optional: time window in nanoseconds (the unit `mono` carries) for sequence rules.
+    /// Parsed at load: `within: 120s` → `120_000_000_000`.
     pub within: Option<u64>,
     /// Optional: grouping key (e.g., "session")
     pub group_by: Option<String>,
@@ -357,16 +391,10 @@ impl ParsedRule {
         })?;
 
         // Optional fields
-        let within = value.get("within").and_then(|v| {
-            if let Some(n) = v.as_u64() {
-                Some(n)
-            } else if let Some(s) = v.as_str() {
-                // Handle "120s" format
-                s.trim_end_matches('s').parse::<u64>().ok()
-            } else {
-                None
-            }
-        });
+        let within = match value.get("within") {
+            Some(raw) => Some(parse_duration(raw)?),
+            None => None,
+        };
 
         let group_by = value
             .get("group_by")

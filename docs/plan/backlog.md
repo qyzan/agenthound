@@ -97,7 +97,7 @@ adjustment. Run T-001 alongside T-090/T-093 — the workspace does not depend on
 | T-114 | S | T-030 | A `match:` that is not a mapping is a typed error; today it parses to an empty clause that matches every event | detection-spec §3.1 | `cargo test -p detect --test parser_test` | ✅ |
 | T-115 | S | T-030 | `matches` implements the semantics §3.1 documents (regex or glob); substring matching is the bug unless the spec says so, and the choice goes in the log | detection-spec §3.1 | `cargo test -p detect --test parser_test` | ✅ |
 | T-116 | S | T-030 | `canary_label` is computed from the rule and marker, not hardcoded `false` | detection-spec §3.5 | `cargo test -p detect --test parser_test` | ✅ |
-| T-117 | S | T-031 | Sequence `within: 120s` normalises to the unit events carry (ns); today `120` is compared to nanoseconds | detection-spec §3.3 | `cargo test -p detect sequence_` |
+| T-117 | S | T-031 | Sequence `within: 120s` normalises to the unit events carry (ns); today `120` is compared to nanoseconds | detection-spec §3.3 | `cargo test -p detect sequence_` | ✅ |
 | T-118 | S | T-031 | A sequence with a single `repeat` step fires after the configured count | detection-spec §3.3 | `cargo test -p detect sequence_` |
 | T-119 | M | T-035 | The cheap gate must not drop events from unknown pids before the detector, and `Gate::default()` must not filter every classified event | ARCHITECTURE §6.6 | `cargo test -p detect gate_` |
 
