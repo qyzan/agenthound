@@ -76,7 +76,7 @@ adjustment. Run T-001 alongside T-090/T-093 — the workspace does not depend on
 | T-026 | M | T-025 | `sensor-package`: lifecycle detection, postinstall child tracking, `pkg.install`/`pkg.script` | ARCHITECTURE §6.5 | `cargo test -p sensors package_` |
 | T-027 | S | T-022 | Idle budget test: < 0.1 % CPU, ≤ 0.2 wakeups/s, ≤ 60 MB RSS with no session | ARCHITECTURE §6.9 | `cargo test -p daemon --test idle_budget -- --nocapture` |
 | T-107 | S | T-022 | `SensorNet::start` sets `running` and produces samples; today it reports started and emits nothing | ARCHITECTURE §6.4 | `cargo test -p sensors net_` | ✅ |
-| T-108 | S | T-020 | `SensorFile` records each watch in `watched` after its first event (audit: one file was re-reported 11× in 0.9 s) | ARCHITECTURE §6.3 | `cargo test -p sensors file_` |
+| T-108 | S | T-020 | `SensorFile` records each watch in `watched` after its first event (audit: one file was re-reported 11× in 0.9 s) | ARCHITECTURE §6.3 | `cargo test -p sensors file_` | ✅ |
 | T-109 | S | T-020 | Secret-class classification: `.env` is `Secret` with its retention, and a generic `.json` is not promoted to `D1` | detection-spec §1.2, ARCHITECTURE §6.3 | `cargo test -p sensors file_` |
 | T-110 | M | T-021 | `SensorProcess` polls procfs and the netlink connector instead of only sleeping; exec still invalidates lineage | ARCHITECTURE §6.4 | `cargo test -p sensors process_` |
 | T-111 | S | T-023 | `compute_diff` reports nested changes (`server.host`, not `server`) | ARCHITECTURE §3.1 | `cargo test -p sensors config_` |

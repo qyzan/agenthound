@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-107 landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-108 landed)
 
 ## Now
 
@@ -11,12 +11,12 @@
 |---|---|---|---|
 | T-092 | spike: Tauri PSS + tray on stock GNOME | M | not started — gates T-050/T-054 |
 | T-050 | ui: Tauri shell, socket client, single-instance | M | **partial** — no `tauri` dependency; `ipc_client.ts` returns mock data |
-| T-108…T-122, T-124 | 16 audit defects, cards filed in the backlog | — | not started; M0/M1 first, each card has its Verify |
+| T-109…T-122, T-124 | 15 audit defects, cards filed in the backlog | — | not started; M0/M1 first, each card has its Verify |
 | — | (idle otherwise) | — | M0–M4 cards verified green except those defects |
 
 ## Next
 
-1. Audit triage in ID order: T-108–T-122, T-124 (M2 onward).
+1. Audit triage in ID order: T-109–T-122, T-124 (M2 onward).
 2. T-092 (spike) — unblocks T-050/T-054; then T-050 with a real Tauri 2 shell.
 3. T-012 follow-up: wire `agenthound agents` to the registry.
 
@@ -31,11 +31,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-108 | sensors: `sensor-file` records its watch, 200 ms debounce | 2026-12-03 |
 | T-107 | sensors: `sensor-net` sets running, samples session pids | 2026-12-03 |
 | T-123 | workspace: lint test targets, clippy `--all-targets` in CI | 2026-12-03 |
 | T-106 | inventory: nanosecond mtime + ctime in the fingerprint | 2026-12-03 |
 | T-105 | inventory: checkpoint DB lives in the scanned home | 2026-12-03 |
-| T-104 | inventory: candidates vs installs, counts are pairs | 2026-12-03 |
 
 ## Facts a resuming agent needs
 
@@ -45,8 +45,7 @@
   `agenthound`/`agenthoundd`; toolchain `1.100.1`, MSRV 1.85; `xtask check` = CI gates locally.
 - Verify filters are substring matches, so a test name must contain the prefix (`event_`,
   `store_`, `file_`, `hooks_`, …); the alert adapters live in `--test headless` (no `sinks_`).
-- CI and `xtask check` run `cargo clippy --workspace --all-targets -- -D warnings`, so test
-  targets are linted too; no `#[allow]` was needed to get there (T-123).
+- CI and `xtask check` lint with `--all-targets`; no `#[allow]` was needed to get there (T-123).
 - **`mono` has no single unit.** `detect` treats it as ns (`DEDUPE_WINDOW_MONO`,
   `EPISODE_IDLE_THRESHOLD` = 90e9); `alert` as ms (`get_mono`, 4 h digest = 14_400_000).
 - The cap measures `footprint_bytes()` (DB + `-wal` + `-shm`) after folding the WAL in; a
@@ -64,6 +63,7 @@
 - T-015: warm ≈ 10 ms, restart ≈ 33 ms (budgets 300/400); resume no longer re-ticks filtered paths.
 - `sensor-net` samples only the session's pid set: one `/proc/net/tcp` + `/proc/<pid>/fd` snapshot
   every 250 ms, each connection reported once; an overrunning tick emits `net.sample_gap`.
+- `sensor-file` reports a path once on first sight, then only on a stamp change, ≤ 1 per 200 ms.
 - `append` rejects a sealed event with no `prev` (genesis is only ours); `open` resumes a
   stored head but silently restarts at genesis if the last row has no id (`replay` flags it).
 - Unmatched files are `Candidate`s (`scan_candidates`), never `Install`s; `counts.installs` is
