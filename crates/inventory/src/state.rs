@@ -227,6 +227,11 @@ pub fn orchestrate(
         state.set_refresh();
     }
 
+    // A resume already records the full tick + fingerprints through `reconcile`.
+    // Ticking again with the filtered (changed-only) list would forget every unchanged
+    // path, so the next restart would report the whole home as changed.
+    let mut reconciled = false;
+
     let installed = if state.refresh_requested || (cold && state.last_cold.is_none()) {
         // forced full or first-ever scan
         scan::scan_home(home)
@@ -238,6 +243,7 @@ pub fn orchestrate(
         let current_installs = scan::scan_home(home);
         let (new_state, changed) = state.reconcile(&current_installs);
         state = new_state;
+        reconciled = true;
         // Rebuild the Install list from only the changed paths
         let changed_set: std::collections::HashSet<_> = changed.iter().collect();
         current_installs
@@ -251,9 +257,11 @@ pub fn orchestrate(
         return Ok((installed, state));
     };
 
-    // run integrity tick after the scan
+    // run integrity tick after the scan (a resume has already ticked the full set)
     let mut final_state = state;
-    final_state.tick(&installed);
+    if !reconciled {
+        final_state.tick(&installed);
+    }
     final_state.mark_cold();
     persist_state(&state_path, &final_state)?;
 
@@ -340,7 +348,10 @@ mod tests {
     fn orchestrate_cold_and_resume() {
         let home = std::env::temp_dir().join("agenthound-cold-test");
         let _ = fs::remove_dir_all(&home);
-        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(home.join("bin")).unwrap();
+        // One artifact of our own: scanning no longer invents an install per file in
+        // `/usr/bin`, so an empty home would make this test machine-dependent.
+        fs::write(home.join("bin/claude"), b"#!/bin/sh\n").unwrap();
 
         // cold scan
         let (installed, state) = orchestrate(&home, false, true, false).unwrap();

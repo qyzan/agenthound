@@ -126,6 +126,9 @@ fn rank(status: &str) -> u8 {
 
 fn count(entries: &[RegistryEntry]) -> RegistryCounts {
     let mut families = BTreeSet::new();
+    // `installs` is `(family, scope)` pairs (`docs/inventory.md` §6); an entry with no
+    // family is a scan candidate, not an install.
+    let mut install_pairs = BTreeSet::new();
     let mut running_families = BTreeSet::new();
     let mut shell_families = BTreeSet::new();
     let mut cred_families = BTreeSet::new();
@@ -133,8 +136,9 @@ fn count(entries: &[RegistryEntry]) -> RegistryCounts {
     let mut unapproved = 0usize;
     for e in entries {
         let is_remnant = e.status == "remnant" || e.status == "candidate";
-        if !is_remnant {
-            if let Some(f) = &e.family {
+        if let Some(f) = &e.family {
+            install_pairs.insert((f.clone(), e.scope.clone()));
+            if !is_remnant {
                 families.insert(f.clone());
             }
         }
@@ -166,7 +170,7 @@ fn count(entries: &[RegistryEntry]) -> RegistryCounts {
     }
     RegistryCounts {
         families: families.len(),
-        installs: entries.len(),
+        installs: install_pairs.len(),
         running: running_families.len(),
         shell_capable: shell_families.len(),
         credentialed: cred_families.len(),

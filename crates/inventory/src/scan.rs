@@ -32,11 +32,23 @@ fn fingerprint(path: &Path) -> Option<Fingerprint> {
     })
 }
 
-/// Scan a single directory, adding Install entries for files whose binary name matches a known family.
-fn scan_dir(dir: &Path, scope: &str, sigs: &[Signature]) -> Vec<Install> {
+/// A file that was examined but matched no family signature. Diagnostics only: it never
+/// becomes an `Install` and never counts in the registry (`docs/inventory.md` §6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub path: PathBuf,
+    pub scope: String,
+    pub binary: String,
+}
+
+/// Scan a single directory: files matching a family become `Install`s, the rest are
+/// returned as candidates. A directory such as `/usr/bin` must not turn every file it
+/// holds into a claimed install.
+fn scan_dir_split(dir: &Path, scope: &str, sigs: &[Signature]) -> (Vec<Install>, Vec<Candidate>) {
     let mut out = Vec::new();
+    let mut candidates = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
-        return out;
+        return (out, candidates);
     };
     for e in entries.flatten() {
         let path = e.path();
@@ -52,10 +64,17 @@ fn scan_dir(dir: &Path, scope: &str, sigs: &[Signature]) -> Vec<Install> {
         if name.starts_with('.') && name != "." {
             continue;
         }
-        let fam = family_for_binary(&name, sigs);
+        let Some(fam) = family_for_binary(&name, sigs) else {
+            candidates.push(Candidate {
+                path: path.clone(),
+                scope: scope.to_string(),
+                binary: name,
+            });
+            continue;
+        };
         let fp = fingerprint(&path).unwrap_or_default();
         out.push(Install {
-            family: fam,
+            family: Some(fam),
             path: path.clone(),
             scope: scope.to_string(),
             status: "installed".to_string(),
@@ -64,7 +83,12 @@ fn scan_dir(dir: &Path, scope: &str, sigs: &[Signature]) -> Vec<Install> {
             fingerprint: fp,
         });
     }
-    out
+    (out, candidates)
+}
+
+/// Family-bearing installs from one directory; see [`scan_dir_split`].
+fn scan_dir(dir: &Path, scope: &str, sigs: &[Signature]) -> Vec<Install> {
+    scan_dir_split(dir, scope, sigs).0
 }
 
 /// Resolve a binary name to a family using the seeded signatures.
@@ -136,9 +160,11 @@ pub fn scan_npm_global(home: &Path) -> Vec<Install> {
                         .and_then(|s| s.to_str())
                         .unwrap_or("")
                         .to_string();
-                    let fam = family_for_binary(&name, &sigs);
+                    let Some(fam) = family_for_binary(&name, &sigs) else {
+                        continue;
+                    };
                     out.push(Install {
-                        family: fam,
+                        family: Some(fam),
                         path: p.clone(),
                         scope: "npm".to_string(),
                         status: "installed".to_string(),
@@ -252,6 +278,41 @@ pub fn scan_config_dirs(home: &Path) -> Vec<Install> {
     out
 }
 
+/// Files the scanners looked at and could not attribute to a family, over the same
+/// directories `scan_home` walks. Kept for diagnosis only — never counted (§6).
+pub fn scan_candidates(home: &Path) -> Vec<Candidate> {
+    let sigs = default_signatures();
+    let mut dirs: Vec<(PathBuf, String)> = [
+        ("bin", "user"),
+        (".local/bin", "user"),
+        (".cargo/bin", "cargo"),
+        (".npm-global/bin", "npm"),
+        (".npm/bin", "npm"),
+        ("homebrew/bin", "brew"),
+        (".linuxbrew/bin", "brew"),
+    ]
+    .into_iter()
+    .map(|(dir, scope)| (home.join(dir), scope.to_string()))
+    .collect();
+    if let Ok(entries) = fs::read_dir(home.join(".local/pipx/venvs")) {
+        for e in entries.flatten() {
+            let bin_dir = e.path().join("bin");
+            if bin_dir.is_dir() {
+                dirs.push((bin_dir, "pipx".to_string()));
+            }
+        }
+    }
+    for dir in ["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"] {
+        dirs.push((PathBuf::from(dir), "system".to_string()));
+    }
+
+    let mut out = Vec::new();
+    for (dir, scope) in dirs {
+        out.extend(scan_dir_split(&dir, &scope, &sigs).1);
+    }
+    out
+}
+
 /// Scan the whole home directory: PATH, npm, cargo, brew, pipx, editor extensions, config dirs.
 pub fn scan_home(home: &Path) -> Vec<Install> {
     let sigs = default_signatures();
@@ -277,4 +338,7 @@ pub fn scan(home: &Path) -> Vec<Install> {
 }
 pub fn scan_all(home: &Path) -> Vec<Install> {
     scan_home(home)
+}
+pub fn candidates(home: &Path) -> Vec<Candidate> {
+    scan_candidates(home)
 }
