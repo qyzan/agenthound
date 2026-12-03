@@ -37,3 +37,8 @@ unused_dependencies = "allow"
 [features]
 default = []
 desktop = ["dep:tauri", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-deep-link"]
+
+[package.metadata.dist]
+# Not a release artifact: the shell is bundled by the Tauri job (it needs GTK/WebKit to build),
+# and xtask is dev tooling.
+dist = false

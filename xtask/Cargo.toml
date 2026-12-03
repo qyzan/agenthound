@@ -11,3 +11,8 @@ publish = false
 [dependencies]
 # inotify syscalls (inotify_init1/read/inotify_add_watch) have no std API.
 libc = "0.2"
+
+[package.metadata.dist]
+# Not a release artifact: the shell is bundled by the Tauri job (it needs GTK/WebKit to build),
+# and xtask is dev tooling.
+dist = false

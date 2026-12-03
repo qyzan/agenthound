@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-056 a11y + PSS budget landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-060 release pipeline landed)
 
 ## Now
 
@@ -13,8 +13,8 @@
 
 ## Next
 
-1. Accept ADR-0008, then replace the YAML rule engine with detectors + TOML.
-2. T-124 triage, then the ADR-0008 acceptance (detectors + TOML).
+1. T-061 supply-chain gates (`cargo deny`, `cargo audit`, SBOM), then T-124 triage.
+2. Accept ADR-0008, then replace the YAML rule engine with detectors + TOML.
 
 ## Blocked
 
@@ -24,11 +24,11 @@ None — T-056 closed the §7 memory question by measurement (see the Memory bul
 
 | ID | Task | Date |
 |---|---|---|
+| T-060 | release: `dist` archives on every OS + Tauri bundles (deb/rpm/AppImage/dmg/msi), cosign | 2026-12-03 |
 | T-056 | ui: a11y pass (`?` sheet, row summaries, relative sizes) + `scripts/measure-pss.sh` inside §7 | 2026-12-03 |
 | T-055 | ui: Doctor — capability matrix, `doctor` exit states, one copy-paste fix per gap | 2026-12-03 |
 | T-054 | ui: tray model/menu/badge, pause, notifications, hide-vs-freeze, `agenthound://` links | 2026-12-03 |
 | T-053 | ui: Timeline (metadata rows, gap markers) and Incident (five lines, evidence, remediation) | 2026-12-03 |
-| T-052 | ui: settings window for every §3 key, Protection group, privacy preview | 2026-12-03 |
 
 ## Facts a resuming agent needs
 
@@ -59,14 +59,14 @@ None — T-056 closed the §7 memory question by measurement (see the Memory bul
   one `stat` of mtime + ctime (s+ns) + size + inode.
 - Tray (T-054): red = open critical, amber = degraded sensor/sink/pause; badge counts open critical/high;
   pause 15 m/1 h/4 h resumes itself; hidden freezes the webview on the next tick; tray off = quit (0 MB).
-- Memory (T-056): 125.1 open / 80.5 tray / 0 closed vs §7's 150/90/0 — all inside. Hiding destroys the
-  webview at once (`FREEZE_AFTER_MS = 0`) and the shell sets `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
+- Memory (T-056): 125.1 open / 80.5 tray / 0 closed vs 150/90/0; hidden freezes the webview at once and
+  the shell sets `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
 - Wizard (T-051): step 2 calls `scan.start`; only a finished scan earns "Monitoring now active"
   (cancelled says so) and skipping step 3 saves nothing — a real run stops in step 2 today.
-- A11y (T-056): `?` opens the shortcut sheet, Escape closes and focus returns; every control has a name;
-  rows announce their summary; no px font sizes or fixed px widths (200 % zoom / 320 px scale).
-- Doctor (T-055): the static matrix says what the build can do, the daemon what this machine reached;
-  an unreported capability is `unavailable` (never full); each gap carries one copy-paste fix.
+- Release (T-060): `dist-workspace.toml` targets the host only (`--artifacts local` builds configured
+  targets; CI passes `--target`); app bundles + other OSes + cosign live in `release-app.yml`.
+- A11y (T-056): `?` sheet, Escape + focus return, named controls, row summaries, no px sizes (zoom-safe).
+- Doctor (T-055): static matrix + daemon report; unreported = `unavailable`; one copy-paste fix per gap.
 - Timeline/Incident (T-053): rows expand to the read→socket→destination evidence ids, gaps inline; the
   incident shows five lines, tier/score/threshold, evidence, reversible remediation. No daemon methods.
 - Settings (T-052): one entry per §3 key; effective value + `source` always shown; invalid windows rejected before `settings.set`; delete-all typed; secrets masked.
