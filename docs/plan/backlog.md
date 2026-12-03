@@ -112,7 +112,7 @@ adjustment. Run T-001 alongside T-090/T-093 — the workspace does not depend on
 | T-044 | S | T-041 | Golden payloads per sink (`insta`) + redaction scan for planted values | `docs/alerting.md` §11 | `cargo test -p alert --test golden` |
 | T-120 | S | T-042 | Cooldown is scoped to the rule (or rule+sink) that set it; a cooled-down rule must not block another rule's alert in `try_deliver` | `docs/alerting.md` §8 | `cargo test -p alert --test headless` | ✅ |
 | T-121 | S | T-041 | Slack adapter emits valid JSON for quotes, backslashes and control characters in the subject | `docs/alerting.md` §3 | `cargo test -p alert --test headless` | ✅ |
-| T-122 | S | T-040 | The five-line renderer stays five lines when a value contains a newline — escape or fold it, do not append a sixth line | `docs/alerting.md` §4 | `cargo test -p alert --test headless` |
+| T-122 | S | T-040 | The five-line renderer stays five lines when a value contains a newline — escape or fold it, do not append a sixth line | `docs/alerting.md` §4 | `cargo test -p alert --test headless` | ✅ |
 
 ## M5 — desktop app
 

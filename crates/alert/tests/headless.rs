@@ -573,3 +573,71 @@ fn headless_slack_payload_escapes_the_subject() {
         "a raw control character must not reach the payload"
     );
 }
+
+/// T-122 positive: a multi-line value is folded into its own line, so the contract stays five
+/// lines instead of growing a sixth.
+#[test]
+fn headless_five_lines_fold_multiline_values() {
+    let contract = FiveLineContract {
+        what_happened: "relay endpoint changed\nsecond line".to_string(),
+        who: "claude-code\r\n2.1.4".to_string(),
+        r#where: "api.example.com".to_string(),
+        why: "AI-REL-001".to_string(),
+        do_next: "rotate_key\n".to_string(),
+    };
+    let rendered = render_five_lines(&contract);
+    assert_eq!(
+        rendered.lines().count(),
+        5,
+        "the contract is five lines: {rendered:?}"
+    );
+    assert!(
+        rendered.contains("relay endpoint changed \u{23ce} second line"),
+        "the break is folded, not dropped: {rendered}"
+    );
+    assert!(rendered.contains("claude-code \u{23ce} 2.1.4"));
+    assert!(rendered.contains("rotate_key \u{23ce}"));
+}
+
+/// T-122 negative: an ordinary value renders exactly as before.
+#[test]
+fn headless_five_lines_leave_ordinary_values_alone() {
+    let contract = FiveLineContract {
+        what_happened: "relay endpoint changed".to_string(),
+        who: "claude-code 2.1.4".to_string(),
+        r#where: "api.example.com".to_string(),
+        why: "AI-REL-001".to_string(),
+        do_next: "rotate_key".to_string(),
+    };
+    assert_eq!(
+        render_five_lines(&contract),
+        "relay endpoint changed\nclaude-code 2.1.4\napi.example.com\nAI-REL-001\nrotate_key"
+    );
+}
+
+/// The sink bodies use the same folding: a multi-line subject cannot add lines to Slack's four
+/// body lines or to Telegram's message.
+#[test]
+fn headless_sink_bodies_keep_their_line_count() {
+    let mut envelope = make_synthetic_critical();
+    envelope.subject.value = "relay.example\nsee also: other.example".to_string();
+    envelope.title = "Endpoint moved\nand again".to_string();
+
+    let slack = SlackSink::new("https://hooks.slack.com/test").payload(&envelope);
+    let section = slack["blocks"][1]["text"]["text"]
+        .as_str()
+        .expect("section text");
+    assert_eq!(
+        section.lines().count(),
+        4,
+        "Slack keeps who/where/why/next: {section:?}"
+    );
+    assert!(section.contains("relay.example \u{23ce} see also: other.example"));
+
+    let telegram = TelegramSink::new("token", "chat").render(&envelope);
+    assert!(
+        !telegram.contains("relay.example\nsee also"),
+        "the subject must not start a new line: {telegram:?}"
+    );
+    assert!(telegram.contains("relay.example \u{23ce} see also: other.example"));
+}

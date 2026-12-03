@@ -145,10 +145,28 @@ pub struct FiveLineContract {
     pub do_next: String,
 }
 
+/// Fold the line breaks inside one field, keeping the text.
+///
+/// The five-line contract (§4) is five lines: a value carrying `\n` used to add a sixth, so the
+/// alert no longer looked like the format the user learned. The break becomes a visible `⏎`
+/// marker instead of being dropped.
+pub fn single_line(value: &str) -> String {
+    value.replace("\r\n", " \u{23ce} ").replace(
+        [
+            '\r', '\n', '\u{0b}', '\u{0c}', '\u{85}', '\u{2028}', '\u{2029}',
+        ],
+        " \u{23ce} ",
+    )
+}
+
 pub fn render_five_lines(contract: &FiveLineContract) -> String {
     format!(
         "{}\n{}\n{}\n{}\n{}",
-        contract.what_happened, contract.who, contract.r#where, contract.why, contract.do_next
+        single_line(&contract.what_happened),
+        single_line(&contract.who),
+        single_line(&contract.r#where),
+        single_line(&contract.why),
+        single_line(&contract.do_next)
     )
 }
 
@@ -263,25 +281,25 @@ impl SlackSink {
         };
         let five_line = format!(
             "who:    {} {} ({})\nwhere:  {} (first seen {})\nwhy:    {} · evidence {}\nnext:   {}",
-            envelope.agent.family,
-            envelope.agent.version,
-            install,
-            envelope.subject.value,
-            envelope.subject.first_seen,
-            envelope.rule.id,
+            single_line(&envelope.agent.family),
+            single_line(&envelope.agent.version),
+            single_line(&install),
+            single_line(&envelope.subject.value),
+            single_line(&envelope.subject.first_seen),
+            single_line(&envelope.rule.id),
             envelope.evidence.len(),
-            envelope.actions.join(", ")
+            single_line(&envelope.actions.join(", "))
         );
-        let title = format!(
+        let title = single_line(&format!(
             "{} · {}",
             envelope.severity.as_str().to_uppercase(),
             envelope.rule.id
-        );
+        ));
         let context = format!(
             "evidence {} events · host {} · agenthound {}",
             envelope.evidence.len(),
-            envelope.machine.host,
-            envelope.machine.ah_version
+            single_line(&envelope.machine.host),
+            single_line(&envelope.machine.ah_version)
         );
 
         serde_json::json!({
@@ -326,21 +344,21 @@ impl TelegramSink {
         };
         let five_line = format!(
             "who:    {} {} ({})\nwhere:  {} (first seen {} ago)\nwhy:    {} · {}\nnext:   {}",
-            envelope.agent.family,
-            envelope.agent.version,
-            install,
-            envelope.subject.value,
-            envelope.subject.first_seen,
-            envelope.rule.id,
+            single_line(&envelope.agent.family),
+            single_line(&envelope.agent.version),
+            single_line(&install),
+            single_line(&envelope.subject.value),
+            single_line(&envelope.subject.first_seen),
+            single_line(&envelope.rule.id),
             envelope.evidence.len(),
-            envelope.actions.join(", ")
+            single_line(&envelope.actions.join(", "))
         );
         format!(
             "{} {} · {}\n{}\n\n{}",
             severity_emoji,
             envelope.severity.as_str().to_uppercase(),
-            envelope.rule.id,
-            envelope.title,
+            single_line(&envelope.rule.id),
+            single_line(&envelope.title),
             five_line
         )
     }
