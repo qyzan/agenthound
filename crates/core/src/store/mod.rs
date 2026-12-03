@@ -238,8 +238,28 @@ impl Store {
         Ok(n as usize)
     }
 
-    pub fn size_bytes(&self) -> u64 {
+    /// Main DB file, without the WAL companions.
+    pub fn main_file_bytes(&self) -> u64 {
         fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0)
+    }
+
+    /// Real on-disk footprint: the main DB plus the `-wal` and `-shm` companions.
+    ///
+    /// In WAL mode the main file does not grow until a checkpoint, so measuring it
+    /// alone lets a long-lived `-wal` carry the store far past its cap.
+    pub fn footprint_bytes(&self) -> u64 {
+        let mut total = self.main_file_bytes();
+        for suffix in ["-wal", "-shm"] {
+            let mut p = self.path.clone().into_os_string();
+            p.push(suffix);
+            total += fs::metadata(PathBuf::from(p)).map(|m| m.len()).unwrap_or(0);
+        }
+        total
+    }
+
+    /// The figure the FIFO cap is measured against (see [`Self::footprint_bytes`]).
+    pub fn size_bytes(&self) -> u64 {
+        self.footprint_bytes()
     }
 
     // ---- chain verification / replay ----
@@ -340,20 +360,43 @@ impl Store {
     }
 
     // ---- fifo cap ----
+
+    /// Fold the WAL back into the main file so the bytes we just freed stop
+    /// counting against the footprint.
+    fn checkpoint_wal(&self) -> Result<(), StoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
+
+    /// Reclaim free pages. The main file keeps its high-water mark across deletes,
+    /// so without this a cap the file has already grown past could never be met
+    /// again — the eviction loop would drain the table instead.
+    fn reclaim_space(&self) -> Result<(), StoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch("VACUUM;")?;
+        Ok(())
+    }
+
     pub fn enforce_cap(&self) -> Result<(), StoreError> {
+        let cap = *self.max_bytes.lock().unwrap();
+        if self.footprint_bytes() <= cap {
+            return Ok(());
+        }
         loop {
-            let size = self.size_bytes();
-            let cap = *self.max_bytes.lock().unwrap();
-            if size <= cap {
+            let deleted = {
+                let conn = self.conn.lock().unwrap();
+                conn.execute(
+                    "DELETE FROM events WHERE rowid = (SELECT rowid FROM events ORDER BY rowid ASC LIMIT 1)",
+                    [],
+                )?
+            };
+            self.checkpoint_wal()?;
+            if self.footprint_bytes() <= cap {
                 break;
             }
-            let conn = self.conn.lock().unwrap();
-            let deleted = conn.execute(
-                "DELETE FROM events WHERE rowid = (SELECT rowid FROM events ORDER BY rowid ASC LIMIT 1)",
-                [],
-            )?;
-            drop(conn);
             if deleted == 0 {
+                self.reclaim_space()?;
                 break;
             }
         }

@@ -85,6 +85,57 @@ fn store_fifo_cap() {
 }
 
 #[test]
+fn store_cap_counts_wal_footprint() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-fifo-footprint");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.db");
+    let _ = std::fs::remove_file(&path);
+
+    // The main file alone stays near 4 KiB here; only the WAL carries the bulk.
+    let cap = 64 * 1024;
+    let store = Store::open_with_capacity(&path, cap).unwrap();
+    let payload = "x".repeat(400);
+    for i in 0..400u64 {
+        let mut e = ev(i + 1);
+        e.path = Some(payload.clone());
+        store.append(&e).unwrap();
+    }
+
+    assert!(
+        store.count().unwrap() < 400,
+        "footprint cap evicted nothing: count={}",
+        store.count().unwrap()
+    );
+    assert!(
+        store.footprint_bytes() <= cap,
+        "footprint {} exceeds cap {cap} (main file {})",
+        store.footprint_bytes(),
+        store.main_file_bytes()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn store_cap_keeps_rows_under_cap() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-fifo-under");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.db");
+    let _ = std::fs::remove_file(&path);
+
+    let cap = 8 * 1024 * 1024;
+    let store = Store::open_with_capacity(&path, cap).unwrap();
+    for i in 0..50u64 {
+        store.append(&ev(i + 1)).unwrap();
+    }
+
+    assert_eq!(store.count().unwrap(), 50);
+    assert!(store.footprint_bytes() <= cap);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn store_prune_removes_old() {
     let dir = std::env::temp_dir().join("agenthound-store-test-prune");
     let _ = std::fs::remove_dir_all(&dir);
