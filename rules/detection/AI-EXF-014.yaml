@@ -1,0 +1,21 @@
+id: AI-EXF-014
+title: An agent read a secret, then uploaded to a destination it had not used before
+tier: D3
+severity: high
+on: sequence
+steps:
+  - kind: file.read
+    where:
+      class: { startswith: "secret." }
+  - kind: net.egress
+    where:
+      bytes_out: { gte: 4096 }
+      dst_first_seen: true
+within: 120s
+group_by: session
+score: 78
+why: |
+  A secret read is normal; a secret read followed by a first-seen upload is not.
+  Both halves are required, so a backup job that uploads to an endpoint it has
+  used before stays quiet.
+references: [detection-spec §3.3]

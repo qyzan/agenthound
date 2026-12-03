@@ -293,6 +293,7 @@ never blocks the others.
 | delivery | local HTTP fixture server: 5xx → retry ladder, 4xx → no retry, offline → spool → flush |
 | ordering | escalation beats cooldown; digest contains every suppressed id |
 | headless | full detonation scenario with no UI, assert the chat fixture received the alert |
+| detonation | `cargo test --test detonation -- --nocapture`: relay, npm stealer, MCP exfil and read-then-POST replay through `rules/detection/*.yaml`; the benign control emits nothing |
 | signing | receiver-side HMAC verification, bad signature rejected |
 | Dead-man | heartbeat stops → external fixture observes the miss |
 

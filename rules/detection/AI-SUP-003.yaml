@@ -1,0 +1,21 @@
+id: AI-SUP-003
+title: A freshly installed package read agent credentials and sent them out
+tier: D3
+severity: high
+on: sequence
+steps:
+  - kind: pkg.install
+  - kind: credential.access
+    where:
+      class: ["agent.credentials"]
+  - kind: net.egress
+    where:
+      bytes_out: { gte: 4096 }
+      dst_first_seen: true
+within: 300s
+group_by: session
+score: 70
+why: |
+  The postinstall harvester shape: install, read the agent's credential file, then
+  a first-seen upload. The three steps have to be in order and inside five minutes.
+references: [ARCHITECTURE §9.1, detection-spec §3.3]

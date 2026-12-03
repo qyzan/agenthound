@@ -8,7 +8,8 @@ match:
   any_of:
     - file: ["~/.codex/config.toml", "~/.claude/settings.json", "~/.cursor/*.json"]
       keys: ["base_url", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "OPENAI_API_BASE"]
-      new_value_not_in: allowlist.vendor_endpoints
+      new_value:
+        not_in: ["https://api.anthropic.com", "https://api.openai.com"]
     - file: ["~/.codex/config.toml"]
       key: sandbox_mode
       new_value: "danger-full-access"

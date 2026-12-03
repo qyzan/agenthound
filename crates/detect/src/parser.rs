@@ -136,20 +136,18 @@ impl PredicateCondition {
                 Value::String(text) => pattern.is_match(text),
                 _ => false,
             },
-            Predicate::In(vals) => {
-                if let Value::String(s) = &value {
-                    vals.contains(s)
-                } else {
-                    false
-                }
-            }
-            Predicate::NotIn(vals) => {
-                if let Value::String(s) = &value {
-                    !vals.contains(s)
-                } else {
-                    false
-                }
-            }
+            // A scalar matches when it is in the list; an array field (`keys:`, `argv:`) matches
+            // when any of its elements is, which is how a config.change names the keys it wrote.
+            Predicate::In(vals) => match &value {
+                Value::String(s) => vals.contains(s),
+                Value::Sequence(items) => items.iter().any(|item| item_in(item, vals)),
+                _ => false,
+            },
+            Predicate::NotIn(vals) => match &value {
+                Value::String(s) => !vals.contains(s),
+                Value::Sequence(items) => !items.iter().any(|item| item_in(item, vals)),
+                _ => false,
+            },
             Predicate::Gt(limit) => numeric(&value).is_some_and(|n| n > *limit),
             Predicate::Lt(limit) => numeric(&value).is_some_and(|n| n < *limit),
             Predicate::Gte(limit) => numeric(&value).is_some_and(|n| n >= *limit),
@@ -173,6 +171,16 @@ impl PredicateCondition {
         }
 
         current.clone()
+    }
+}
+
+/// Whether one element of an array field is named by a predicate list.
+fn item_in(item: &Value, vals: &[String]) -> bool {
+    match item {
+        Value::String(s) => vals.contains(s),
+        Value::Number(n) => vals.contains(&n.to_string()),
+        Value::Bool(b) => vals.contains(&b.to_string()),
+        _ => false,
     }
 }
 

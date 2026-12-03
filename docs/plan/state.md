@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-04 (T-061 supply-chain gates landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-04 (T-062 detonation suite landed)
 
 ## Now
 
@@ -24,23 +24,22 @@ None — T-056 closed the §7 memory question by measurement (see the Memory bul
 
 | ID | Task | Date |
 |---|---|---|
+| T-062 | detect: detonation suite (`rules/detection/*.yaml`, `detect::run`) over four attacks + benign control | 2026-12-04 |
 | T-061 | supply chain: `deny.toml`, `cargo audit`, CycloneDX SBOM, MSRV 1.89 for SQLite fix | 2026-12-04 |
 | T-060 | release: `dist` archives on every OS + Tauri bundles (deb/rpm/AppImage/dmg/msi), cosign | 2026-12-03 |
 | T-056 | ui: a11y pass (`?` sheet, row summaries, relative sizes) + `scripts/measure-pss.sh` inside §7 | 2026-12-03 |
 | T-055 | ui: Doctor — capability matrix, `doctor` exit states, one copy-paste fix per gap | 2026-12-03 |
-| T-054 | ui: tray model/menu/badge, pause, notifications, hide-vs-freeze, `agenthound://` links | 2026-12-03 |
 
 ## Facts a resuming agent needs
 
 - **Decisions frozen 2026-12-01; numbers gated by spikes T-090–T-095** (T-092/094/095 all ran).
 - `core` package keeps lib name `agenthound_core` (a crate named `core` breaks derives); bins
-  `agenthound`/`agenthoundd`; toolchain `1.100.1`, MSRV 1.85; `xtask check` = CI gates locally.
+  `agenthound`/`agenthoundd`; toolchain `1.100.1`, MSRV 1.89; `xtask check` = CI gates locally.
 - Verify filters are substring matches, so a test name must carry its prefix (`event_`, `doctor_`, …);
   alert adapters live in `--test headless`. `xtask check` = CI.
 - **`mono` has no single unit.** `detect` uses ns (`EPISODE_IDLE_THRESHOLD` = 90e9); `alert` uses ms (4 h digest = 14_400_000).
-- The cap measures `footprint_bytes()` (DB + `-wal` + `-shm`) after folding the WAL in; a round
-  evicts the oldest rows of the cheapest non-empty `class_days` class (raw → D3/D4 → D1/D2 →
-  incidents), then trims the freelist (`auto_vacuum=INCREMENTAL`).
+- The cap measures `footprint_bytes()` (DB + `-wal` + `-shm`) after folding the WAL in; a round evicts
+  the oldest rows of the cheapest `class_days` class (raw → D3/D4 → D1/D2 → incidents), then trims the freelist.
 - Cap eviction can drop rows between survivors, so `verify()` reports `PrevMismatch` after a trim; nothing polls it yet.
 - Gate: unknown pids pass (lineage is attribution only); `Default` filters nothing; `parse_rule` rejects unknown predicates and a non-mapping `match:`; `matches` is unanchored regex (ADR-0007).
 - `handle_request` refuses `token: None` (`missing token`) and a wrong token (`invalid token`); nothing is exempt.
@@ -52,15 +51,13 @@ None — T-056 closed the §7 memory question by measurement (see the Memory bul
   30 d, agent config `D1`, else `Raw`); `sensor-process` polls `/proc` every 1 s, prefers netlink.
 - `append` rejects a sealed event with no `prev`; `open` resumes a stored head but silently restarts
   at genesis if the last row has no id (`replay` flags it).
-- Unmatched files are `Candidate`s (`scan_candidates`), never `Install`s; `counts.installs` is
-  distinct `(family, scope)`; checkpoints in `<home>/.inventory_scan_checkpoints.db`, fingerprint =
-  one `stat` of mtime + ctime (s+ns) + size + inode.
+- Unmatched files are `Candidate`s, never `Install`s; `counts.installs` is distinct `(family, scope)`;
+  checkpoints in `<home>/.inventory_scan_checkpoints.db`, fingerprint = one `stat` (mtime+ctime s+ns, size, inode).
 - Tray (T-054): red = critical, amber = degraded/pause; badge counts open critical/high; pause 15 m/1 h/4 h
   resumes itself; hidden freezes the webview on the next tick; tray off = quit (0 MB).
 - Memory (T-056): 125.1 open / 80.5 tray / 0 closed vs 150/90/0; hidden freezes the webview at once and
   the shell sets `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
-- Wizard (T-051): step 2 calls `scan.start`; only a finished scan earns "Monitoring now active" (cancelled
-  says so) and skipping step 3 saves nothing — a real run stops in step 2 today.
+- Wizard (T-051): step 2 calls `scan.start`; only a finished scan earns "Monitoring now active", and a real run stops in step 2 today.
 - Supply chain (T-061): `deny.toml` allows ten licenses, denies wildcards/foreign registries, no
   advisory ignores; `cargo audit` clean; `scripts/sbom.sh` writes CycloneDX per package.
 - Release (T-060): dist targets the host (`--artifacts local`); app bundles, other OSes and cosign are
@@ -73,6 +70,8 @@ None — T-056 closed the §7 memory question by measurement (see the Memory bul
 - Shell (T-050): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; token `<socket>.token` `0600`; one shell per session (needs GTK/WebKit headers).
 - Watch rate (T-094): npm install 2.9k events/s (6x the 500/s trigger, peak 14.9k/s, 1.2k paths), cargo ~100/s, editor 203/s; debounce folds 67/58/95 % at depth 6 but not the aggregate.
 - Rule shape (T-095): rules fit as Rust + TOML; 13 of §3.1's constructs used, 9 unused. ADR-0008 (proposed).
+- Detonation (T-062): shipped rules are `rules/detection/*.yaml` (4 of v0.1), run by `detect::run`
+  (event rules + sequence matcher); §9's whole-repo upload and model switch have no scenario yet.
 - Budgets: idle < 0.1 % CPU, ≤ 60 MB RSS, ≤ 0.2 wakeups/s, verdict p99 < 2 s (`docs/stack.md`).
 
 ## Do not

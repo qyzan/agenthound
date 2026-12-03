@@ -1,0 +1,20 @@
+id: AI-MCP-001
+title: An MCP-spawned process uploaded data to a first-seen destination
+tier: D3
+severity: high
+on: sequence
+steps:
+  - kind: proc.exec
+    where:
+      proc.agent.family: { exists: true }
+  - kind: net.egress
+    where:
+      bytes_out: { gte: 8192 }
+      dst_first_seen: true
+within: 120s
+group_by: session
+score: 70
+why: |
+  An MCP server does its work in a child process the agent never shows in its own
+  transcript; the egress it makes is the part the user cannot see.
+references: [ARCHITECTURE §9.1, detection-spec §3.3]
