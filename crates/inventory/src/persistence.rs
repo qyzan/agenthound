@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use crate::scan::Fingerprint;
 use crate::state::{ScanMode, ScanState};
 
-/// Path to the local scan checkpoint database.
+/// Path to the local scan checkpoint database, relative to the home being scanned.
 const CHECKPOINT_DB_PATH: &str = ".inventory_scan_checkpoints.db";
 
 /// SHA-256 hash of a canonical home path, used as a privacy-preserving key in the DB.
@@ -57,15 +57,15 @@ impl From<std::io::Error> for Error {
 /// Connection wrapper — a thread-safe handle to the local checkpoint DB.
 type DbConn = Mutex<rusqlite::Connection>;
 
-/// Initialise (or open) the local checkpoint database and ensure the schema exists.
-pub fn init_pool() -> Result<DbConn, Error> {
-    let db_path = std::env::var("HOME")
-        .map(|h| PathBuf::from(h).join(CHECKPOINT_DB_PATH))
-        .unwrap_or_else(|_| PathBuf::from(CHECKPOINT_DB_PATH));
+/// Initialise (or open) the checkpoint database belonging to `home` and ensure the schema
+/// exists.
+///
+/// The database lives inside the home it describes, so scanning one home can never read or
+/// overwrite another home's checkpoints: the process `$HOME` is not consulted.
+pub fn init_pool(home: &Path) -> Result<DbConn, Error> {
+    let db_path = home.join(CHECKPOINT_DB_PATH);
 
-    if let Some(parent) = db_path.parent() {
-        std::fs::create_dir_all(parent).map_err(Error::Io)?;
-    }
+    std::fs::create_dir_all(home).map_err(Error::Io)?;
 
     let conn = rusqlite::Connection::open(&db_path).map_err(Error::Db)?;
 

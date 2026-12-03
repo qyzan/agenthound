@@ -153,11 +153,12 @@ impl ScanState {
     }
 }
 
-/// Persist state to local D1 checkpoint for cross-session survival.
-/// Falls back to JSON under the home dir if D1 is not available.
+/// Persist state to the home's checkpoint DB for cross-session survival.
+/// Falls back to JSON under the home dir if the DB is not available.
 pub fn persist_state(path: &Path, state: &ScanState) -> Result<(), String> {
-    // Try D1-backed persistence first.
-    if let Ok(pool) = persistence::init_pool() {
+    // The checkpoint DB lives in the scanned home, taken from the state path's directory.
+    let home = path.parent().unwrap_or(path);
+    if let Ok(pool) = persistence::init_pool(home) {
         let mut conn = pool;
         let changed: Vec<PathBuf> = Vec::new();
         let added: Vec<PathBuf> = Vec::new();
@@ -165,7 +166,7 @@ pub fn persist_state(path: &Path, state: &ScanState) -> Result<(), String> {
         // We'll use scan_mode=resume as a generic store key
         persistence::save_checkpoint(
             &mut conn,
-            path.parent().unwrap_or(path),
+            home,
             ScanMode::Resume,
             state,
             &changed,
@@ -187,16 +188,14 @@ pub fn persist_state(path: &Path, state: &ScanState) -> Result<(), String> {
 }
 
 pub fn load_state(path: &Path) -> Result<ScanState, String> {
-    // Try D1-backed persistence first.
-    if let Ok(pool) = persistence::init_pool() {
+    // The checkpoint DB lives in the scanned home, taken from the state path's directory.
+    let home = path.parent().unwrap_or(path);
+    if let Ok(pool) = persistence::init_pool(home) {
         let mut conn = pool;
-        // Try to load with a generic home hash from the path's parent
-        if let Some(parent) = path.parent() {
-            if let Ok(Some(state)) =
-                persistence::load_latest_checkpoint(&mut conn, parent, ScanMode::Resume)
-            {
-                return Ok(state);
-            }
+        if let Ok(Some(state)) =
+            persistence::load_latest_checkpoint(&mut conn, home, ScanMode::Resume)
+        {
+            return Ok(state);
         }
     }
     // Fall back to JSON under the home directory

@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-104 landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-105 landed)
 
 ## Now
 
@@ -11,12 +11,12 @@
 |---|---|---|---|
 | T-092 | spike: Tauri PSS + tray on stock GNOME | M | not started — gates T-050/T-054 |
 | T-050 | ui: Tauri shell, socket client, single-instance | M | **partial** — no `tauri` dependency; `ipc_client.ts` returns mock data |
-| T-105…T-124 | 20 audit defects, cards filed in the backlog | — | not started; M0/M1 first, each card has its Verify |
+| T-106…T-124 | 19 audit defects, cards filed in the backlog | — | not started; M0/M1 first, each card has its Verify |
 | — | (idle otherwise) | — | M0–M4 cards verified green except those defects |
 
 ## Next
 
-1. Audit triage in ID order: T-105–T-106 (M1), then T-107–T-124.
+1. Audit triage in ID order: T-106 (M1), then T-107–T-124.
 2. T-092 (spike) — unblocks T-050/T-054; then T-050 with a real Tauri 2 shell.
 3. T-012 follow-up: wire `agenthound agents` to the registry.
 
@@ -31,11 +31,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-105 | inventory: checkpoint DB lives in the scanned home | 2026-12-03 |
 | T-104 | inventory: candidates vs installs, counts are pairs | 2026-12-03 |
 | T-103 | core: `events.subscribe` batches; publish is bounded | 2026-12-03 |
 | T-102 | core: every IPC request needs the session token | 2026-12-03 |
 | T-101 | core: reject a sealed event with no `prev` | 2026-12-03 |
-| T-100 | core: store cap counts the WAL footprint | 2026-12-03 |
 
 ## Facts a resuming agent needs
 
@@ -45,8 +45,7 @@
   `agenthound`/`agenthoundd`; toolchain `1.100.1`, MSRV 1.85; `xtask check` = CI gates locally.
 - Verify filters are substring matches, so a test name must contain the prefix (`event_`,
   `store_`, `file_`, `hooks_`, …); the alert adapters live in `--test headless` (no `sinks_`).
-- **CI runs `cargo clippy --workspace`, not `--all-targets`**, so 32 test-target lints are
-  invisible to CI (`idle_budget` and `fixtures` also fail under `--all-targets`).
+- **CI runs `cargo clippy --workspace`, not `--all-targets`**, hiding 32 test-target lints.
 - **`mono` has no single unit.** `detect` treats it as ns (`DEDUPE_WINDOW_MONO`,
   `EPISODE_IDLE_THRESHOLD` = 90e9); `alert` as ms (`get_mono`, 4 h digest = 14_400_000).
 - The cap measures `footprint_bytes()` (DB + `-wal` + `-shm`) after folding the WAL in; a
@@ -67,9 +66,10 @@
 - `append` rejects a sealed event with no `prev` (genesis is only ours); `open` resumes a
   stored head but silently restarts at genesis if the last row has no id (`replay` flags it).
 - Unmatched files are `Candidate`s (`scan_candidates`), never `Install`s; `counts.installs` is
-  distinct `(family, scope)` pairs, so one binary on two PATH dirs counts once.
-- Known gaps: `init_pool` resolves its DB from `$HOME`, not the scanned home; fingerprints are
-  `mtime` (1 s)+size+inode, so a 1 s rewrite hides; `scan_home` walks `bin`/`.local/bin` twice.
+  distinct `(family, scope)` pairs, so one binary on two PATH dirs counts once; the checkpoint
+  DB is `<home>/.inventory_scan_checkpoints.db`, opened per scan, never from `$HOME`.
+- Known gaps: fingerprints are `mtime` (1 s)+size+inode, so a 1 s rewrite hides; `scan_home`
+  walks `bin`/`.local/bin` twice.
 - Budgets: idle < 0.1 % CPU, ≤ 60 MB RSS, ≤ 0.2 wakeups/s, verdict p99 < 2 s. Stack fixed
   by `docs/stack.md`; changing a row needs an ADR.
 
