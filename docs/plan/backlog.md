@@ -10,7 +10,8 @@ big: split it in the log instead of reading more.
 Status lives in [`state.md`](state.md); this file is edited on planning only.
 
 **Updated:** 2026-12-03 — the 21 defects confirmed by the audit are filed as T-100–T-123;
-cards keep their milestone, IDs are assigned in one batch and stay fixed.
+T-124 files the T-100 review finding (a cap trim reads as a chain break). IDs are assigned
+in one batch and stay fixed.
 
 ---
 
@@ -29,6 +30,7 @@ cards keep their milestone, IDs are assigned in one batch and stay fixed.
 | T-102 | S | T-005 | IPC rejects any request with `token: None`; the `SO_PEERCRED` uid check is a precondition, not authentication (audit: the token is only checked when present) | ARCHITECTURE §4/§11.1 | `cargo test -p core ipc_` |
 | T-103 | M | T-005 | `events.subscribe` streams coalesced events instead of answering an empty `{"subscribed":true}`; `publish` uses a bounded buffer with a drop counter | ARCHITECTURE §4/§15, `docs/desktop.md` §5 | `cargo test -p core ipc_` |
 | T-123 | S | T-001 | Clean the 32 test-target clippy lints, then add `--all-targets` to `xtask check`/CI — clean first, flag second | `crates/*/tests/`, the CI workflow | `cargo clippy --workspace --all-targets -- -D warnings` |
+| T-124 | M | T-100 | Cap eviction must not read as tampering: evicting a whole class leaves gaps *between* survivors, so `verify()` reports `PrevMismatch` after a trim. Record what eviction removed (ids, or a per-class watermark) so replay calls that a trim, and a future `record_tamper` caller never files it as a break — a genuine `PrevMismatch` must still be reported | ARCHITECTURE §8, detection-spec §1; `crates/core/src/store/mod.rs`, `crates/core/src/event/jsonl.rs` | `cargo test -p core store_evict_` |
 
 ## M0.5 — spikes (before the cards they gate)
 

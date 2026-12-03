@@ -11,12 +11,12 @@
 |---|---|---|---|
 | T-092 | spike: Tauri PSS + tray on stock GNOME | M | not started — gates T-050/T-054 |
 | T-050 | ui: Tauri shell, socket client, single-instance | M | **partial** — no `tauri` dependency; `ipc_client.ts` returns mock data |
-| T-102…T-123 | 19 audit defects, cards filed in the backlog | — | not started; M0/M1 first, each card has its Verify |
+| T-102…T-124 | 23 audit defects, cards filed in the backlog | — | not started; M0/M1 first, each card has its Verify |
 | — | (idle otherwise) | — | M0–M4 cards verified green except those defects |
 
 ## Next
 
-1. Audit triage in ID order: T-102–T-106 (M0/M1), then T-107–T-119.
+1. Audit triage in ID order: T-102–T-106 (M0/M1), then T-107–T-124.
 2. T-092 (spike) — unblocks T-050/T-054; then T-050 with a real Tauri 2 shell.
 3. T-012 follow-up: wire `agenthound agents` to the registry.
 
