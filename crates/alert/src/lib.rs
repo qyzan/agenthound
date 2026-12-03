@@ -247,6 +247,15 @@ impl SlackSink {
     }
 
     pub fn render(&self, envelope: &AlertEnvelope) -> String {
+        self.payload(envelope).to_string()
+    }
+
+    /// The Block Kit payload as data.
+    ///
+    /// Built as `Value` so the serializer escapes the subject and every other field: a subject
+    /// containing `"`, `\` or a control character used to produce invalid JSON when it was
+    /// formatted into a JSON string by hand.
+    pub fn payload(&self, envelope: &AlertEnvelope) -> serde_json::Value {
         let install = if envelope.privacy == PrivacyLevel::Minimal {
             "user".to_string()
         } else {
@@ -268,14 +277,23 @@ impl SlackSink {
             envelope.severity.as_str().to_uppercase(),
             envelope.rule.id
         );
-        format!(
-            r#"{{"blocks":[{{"type":"header","text":{{"type":"plain_text","text":"{}"}}}},{{"type":"section","text":{{"type":"mrkdwn","text":"{}"}}}},{{"type":"context","elements":[{{"type":"mrkdwn","text":"evidence {} events · host {} · agenthound {}"}}]}}]}}"#,
-            title,
-            five_line,
+        let context = format!(
+            "evidence {} events · host {} · agenthound {}",
             envelope.evidence.len(),
             envelope.machine.host,
             envelope.machine.ah_version
-        )
+        );
+
+        serde_json::json!({
+            "blocks": [
+                {"type": "header", "text": {"type": "plain_text", "text": title}},
+                {"type": "section", "text": {"type": "mrkdwn", "text": five_line}},
+                {
+                    "type": "context",
+                    "elements": [{"type": "mrkdwn", "text": context}]
+                }
+            ]
+        })
     }
 }
 

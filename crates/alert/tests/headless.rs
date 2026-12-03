@@ -531,3 +531,45 @@ fn headless_cooldown_blocks_the_same_rule() {
         "the alert is delivered once the cooldown elapses"
     );
 }
+
+/// T-121: a subject with a quote, a backslash and control characters must still produce valid
+/// JSON — the payload is built as a value, not formatted into a JSON string.
+#[test]
+fn headless_slack_payload_escapes_the_subject() {
+    let sink = SlackSink::new("https://hooks.slack.com/test");
+    let mut envelope = make_synthetic_critical();
+    let subject = "he said \"hi\" \\ line";
+    envelope.subject.value = subject.to_string();
+
+    let payload = sink.payload(&envelope);
+    let section = payload["blocks"][1]["text"]["text"]
+        .as_str()
+        .expect("section text");
+    assert!(
+        section.contains(subject),
+        "the subject survives intact: {section}"
+    );
+    assert_eq!(payload["blocks"][0]["type"], "header");
+    assert_eq!(payload["blocks"][2]["elements"][0]["type"], "mrkdwn");
+
+    let rendered = sink.render(&envelope);
+    assert!(
+        !rendered.contains(subject),
+        "the raw subject must not appear unescaped in the JSON: {rendered}"
+    );
+
+    // Control characters are escaped by the serializer too.
+    envelope.subject.value = "tab\there\u{7}".to_string();
+    let payload = sink.payload(&envelope);
+    let section = payload["blocks"][1]["text"]["text"]
+        .as_str()
+        .expect("section text");
+    assert!(
+        section.contains("tab\there\u{7}"),
+        "control characters are preserved in the value"
+    );
+    assert!(
+        !sink.render(&envelope).contains('\u{7}'),
+        "a raw control character must not reach the payload"
+    );
+}
