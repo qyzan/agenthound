@@ -218,11 +218,15 @@ fn fingerprints_hash(
     fingerprints: &HashMap<PathBuf, Fingerprint>,
 ) -> Result<String, serde_json::Error> {
     use sha2::{Digest, Sha256};
-    let fp_data: Vec<(String, i64, Option<u64>)> = fingerprints
+    // Every field of the fingerprint, so the hash moves when any part of the token does.
+    let fp_data: Vec<(i64, i64, i64, i64, i64, Option<u64>)> = fingerprints
         .values()
         .map(|fp| {
             (
-                fp.mtime.unwrap_or(0).to_string(),
+                fp.mtime.unwrap_or(0),
+                fp.mtime_nsec.unwrap_or(0),
+                fp.ctime.unwrap_or(0),
+                fp.ctime_nsec.unwrap_or(0),
                 fp.size.unwrap_or(0) as i64,
                 fp.inode,
             )

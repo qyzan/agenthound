@@ -11,6 +11,7 @@
 //! restart < 400 ms).
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -234,6 +235,72 @@ fn each_home_owns_its_checkpoint() {
         resume_a.is_empty(),
         "A's resume must not re-report unchanged artifacts: {resume_a:?}"
     );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Positive: a same-length rewrite inside the same second is still a change (T-106).
+#[test]
+fn same_size_rewrite_within_one_second_is_detected() {
+    let root = temp_root();
+    let home = small_home(&root, "home", "codex");
+    let artifact = home.join(".cargo/bin/codex");
+    fs::write(&artifact, b"#!/bin/sh\nexit 0\n").unwrap();
+
+    let (cold, _) = orchestrate(&home, false, true, false).unwrap();
+    assert_eq!(cold.len(), 1, "{cold:?}");
+
+    let before = fs::metadata(&artifact).unwrap();
+
+    // Same length, different bytes, then the exact original mtime is put back, so the
+    // seconds of mtime, the size and the inode all still match: only the nanosecond part of
+    // mtime and the ctime can reveal this write.
+    fs::write(&artifact, b"#!/bin/sh\nexit 1\n").unwrap();
+    let file = fs::File::options().write(true).open(&artifact).unwrap();
+    file.set_times(fs::FileTimes::new().set_modified(before.modified().unwrap()))
+        .unwrap();
+    drop(file);
+
+    let after = fs::metadata(&artifact).unwrap();
+    assert_eq!(before.len(), after.len(), "the rewrite keeps the size");
+    assert_eq!(
+        (before.mtime(), before.mtime_nsec()),
+        (after.mtime(), after.mtime_nsec()),
+        "the fixture restores the exact mtime, so a seconds-only token sees no change"
+    );
+    assert_ne!(
+        (before.ctime(), before.ctime_nsec()),
+        (after.ctime(), after.ctime_nsec()),
+        "the write bumps the ctime"
+    );
+
+    let (resume, _) = orchestrate(&home, false, false, true).unwrap();
+    assert_eq!(
+        resume.len(),
+        1,
+        "a same-length, same-second rewrite must be reported: {resume:?}"
+    );
+    assert_eq!(resume[0].path, artifact);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Negative: an artifact nobody touched is not reported as changed.
+#[test]
+fn untouched_artifacts_are_not_reported_as_changed() {
+    let root = temp_root();
+    let home = small_home(&root, "home", "claude");
+
+    let (cold, _) = orchestrate(&home, false, true, false).unwrap();
+    assert_eq!(cold.len(), 1, "{cold:?}");
+
+    for run in 0..2 {
+        let (resume, _) = orchestrate(&home, false, false, true).unwrap();
+        assert!(
+            resume.is_empty(),
+            "resume {run} must not report an untouched artifact: {resume:?}"
+        );
+    }
 
     let _ = fs::remove_dir_all(&root);
 }

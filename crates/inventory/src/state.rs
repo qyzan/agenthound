@@ -46,7 +46,8 @@ pub struct ScanState {
     pub changed_since_tick: HashSet<PathBuf>,
     /// Whether a forced full scan was requested (--refresh).
     pub refresh_requested: bool,
-    /// Fingerprints (mtime/size/inode) of paths from the last scan, for cross-process incremental scanning.
+    /// Fingerprints (mtime at ns + ctime + size + inode) of paths from the last scan, for
+    /// cross-process incremental scanning.
     pub fingerprints: HashMap<PathBuf, Fingerprint>,
 }
 
@@ -84,7 +85,8 @@ impl ScanState {
     }
 
     /// Detect paths that changed since the last tick / cold scan.
-    /// Only marks paths as changed when the fingerprint (mtime/size/inode) actually differs,
+    /// Only marks paths as changed when the fingerprint (mtime at ns + ctime + size + inode)
+    /// actually differs,
     /// or when a path is new/removed.
     pub fn reconcile(&self, current: &[Install]) -> (Self, Vec<PathBuf>) {
         let mut state = self.clone();
@@ -100,7 +102,7 @@ impl ScanState {
             }
         }
 
-        // Paths that are new or have different mtime/size/inode
+        // Paths that are new or whose fingerprint differs
         for inst in current {
             if !known.contains(&inst.path) {
                 // completely new
@@ -112,19 +114,11 @@ impl ScanState {
             } else {
                 // existing path: check if fingerprint actually changed
                 let prev_fp = state.fingerprints.get(&inst.path);
-                let fp_changed = {
-                    let new_mtime = inst.fingerprint.mtime;
-                    let new_size = inst.fingerprint.size;
-                    let new_inode = inst.fingerprint.inode;
-                    match prev_fp {
-                        Some(old_fp) => {
-                            // Compare each field; missing fields count as changed
-                            (old_fp.mtime != new_mtime)
-                                || (old_fp.size != new_size)
-                                || (old_fp.inode != new_inode)
-                        }
-                        None => true, // no previous fingerprint = changed
-                    }
+                // Every field is part of the token (mtime at ns + ctime + size + inode), so a
+                // same-size rewrite inside one second still reads as changed.
+                let fp_changed = match prev_fp {
+                    Some(old_fp) => old_fp != &inst.fingerprint,
+                    None => true, // no previous fingerprint = changed
                 };
                 if fp_changed {
                     changed.push(inst.path.clone());
@@ -212,7 +206,7 @@ pub fn load_state(path: &Path) -> Result<ScanState, String> {
 /// * `refresh` — if true, forces a full scan (clears incremental state).
 /// * `cold` — if true and no prior scan, do a cold scan.
 /// * `resume` — resume from previous state, only scan what changed.
-/// * `tick` — run integrity tick (mtime+size), update state.
+/// * `tick` — run integrity tick (mtime at ns + ctime + size), update state.
 pub fn orchestrate(
     home: &Path,
     refresh: bool,

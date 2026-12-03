@@ -4,9 +4,16 @@ use std::path::{Path, PathBuf};
 
 use crate::signature::{Signature, default_signatures};
 
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+/// Cheap change token for one path: one `stat`, no hashing.
+///
+/// Seconds alone are blind to a same-size rewrite inside a second, so the nanosecond part of
+/// `mtime` and the ctime (which any write or metadata change bumps) are recorded too.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Fingerprint {
     pub mtime: Option<i64>,
+    pub mtime_nsec: Option<i64>,
+    pub ctime: Option<i64>,
+    pub ctime_nsec: Option<i64>,
     pub size: Option<u64>,
     pub inode: Option<u64>,
 }
@@ -22,11 +29,15 @@ pub struct Install {
     pub fingerprint: Fingerprint,
 }
 
-/// Read mtime/size/inode fingerprint for a path.
+/// Read the mtime (seconds + nanoseconds), ctime and size/inode fingerprint for a path.
+/// All of it comes from the one `metadata` call already made here.
 fn fingerprint(path: &Path) -> Option<Fingerprint> {
     let meta = fs::metadata(path).ok()?;
     Some(Fingerprint {
-        mtime: meta.mtime().into(),
+        mtime: Some(meta.mtime()),
+        mtime_nsec: Some(meta.mtime_nsec()),
+        ctime: Some(meta.ctime()),
+        ctime_nsec: Some(meta.ctime_nsec()),
         size: Some(meta.len()),
         inode: Some(meta.ino()),
     })

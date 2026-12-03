@@ -61,7 +61,7 @@ adjustment. Run T-001 alongside T-090/T-093 — the workspace does not depend on
 | T-015 | S | T-013 | Budget test: warm scan < 300 ms, restart < 400 ms on the fake corpus | ARCHITECTURE §6.9 | `cargo test -p inventory --test budget -- --nocapture` | ✅ |
 | T-104 | S | T-011 | `scan_dir` must not turn every non-dot file into a family-less `Install`; registry `counts.installs` counts resolved installs (audit: a 9-artifact corpus reported 2228) | `docs/inventory.md` §5 | `cargo test -p inventory --test fake_homes` | ✅ |
 | T-105 | S | T-013 | The checkpoint DB resolves from the **scanned home** (`<home>/.inventory_scan_checkpoints.db`), not the process `$HOME`; the budget test then drops its HOME override | `docs/inventory.md` §8 | `cargo test -p inventory --test budget -- --nocapture` | ✅
-| T-106 | S | T-013 | Fingerprint uses nanosecond `mtime` plus ctime, so a same-size rewrite inside one second is detected (audit: the current 1 s granularity is blind to it) | `docs/inventory.md` §4 | `cargo test -p inventory --test budget -- --nocapture` |
+| T-106 | S | T-013 | Fingerprint uses nanosecond `mtime` plus ctime, so a same-size rewrite inside one second is detected (audit: the current 1 s granularity is blind to it) | `docs/inventory.md` §4 | `cargo test -p inventory --test budget -- --nocapture` | ✅ |
 
 ## M2 — sensors
 

@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-105 landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-106 landed)
 
 ## Now
 
@@ -11,12 +11,12 @@
 |---|---|---|---|
 | T-092 | spike: Tauri PSS + tray on stock GNOME | M | not started — gates T-050/T-054 |
 | T-050 | ui: Tauri shell, socket client, single-instance | M | **partial** — no `tauri` dependency; `ipc_client.ts` returns mock data |
-| T-106…T-124 | 19 audit defects, cards filed in the backlog | — | not started; M0/M1 first, each card has its Verify |
+| T-107…T-124 | 18 audit defects, cards filed in the backlog | — | not started; M0/M1 first, each card has its Verify |
 | — | (idle otherwise) | — | M0–M4 cards verified green except those defects |
 
 ## Next
 
-1. Audit triage in ID order: T-106 (M1), then T-107–T-124.
+1. Audit triage in ID order: T-107–T-124 (M2 onward).
 2. T-092 (spike) — unblocks T-050/T-054; then T-050 with a real Tauri 2 shell.
 3. T-012 follow-up: wire `agenthound agents` to the registry.
 
@@ -31,11 +31,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-106 | inventory: nanosecond mtime + ctime in the fingerprint | 2026-12-03 |
 | T-105 | inventory: checkpoint DB lives in the scanned home | 2026-12-03 |
 | T-104 | inventory: candidates vs installs, counts are pairs | 2026-12-03 |
 | T-103 | core: `events.subscribe` batches; publish is bounded | 2026-12-03 |
 | T-102 | core: every IPC request needs the session token | 2026-12-03 |
-| T-101 | core: reject a sealed event with no `prev` | 2026-12-03 |
 
 ## Facts a resuming agent needs
 
@@ -66,10 +66,9 @@
 - `append` rejects a sealed event with no `prev` (genesis is only ours); `open` resumes a
   stored head but silently restarts at genesis if the last row has no id (`replay` flags it).
 - Unmatched files are `Candidate`s (`scan_candidates`), never `Install`s; `counts.installs` is
-  distinct `(family, scope)` pairs, so one binary on two PATH dirs counts once; the checkpoint
-  DB is `<home>/.inventory_scan_checkpoints.db`, opened per scan, never from `$HOME`.
-- Known gaps: fingerprints are `mtime` (1 s)+size+inode, so a 1 s rewrite hides; `scan_home`
-  walks `bin`/`.local/bin` twice.
+  distinct `(family, scope)` pairs; the checkpoint DB is `<home>/.inventory_scan_checkpoints.db`,
+  never `$HOME`; a fingerprint is one `stat` of mtime (s+ns) + ctime (s+ns) + size + inode.
+- Known gaps: `scan_home` walks `bin` and `.local/bin` twice (then `scan_cargo_bin` again).
 - Budgets: idle < 0.1 % CPU, ≤ 60 MB RSS, ≤ 0.2 wakeups/s, verdict p99 < 2 s. Stack fixed
   by `docs/stack.md`; changing a row needs an ADR.
 

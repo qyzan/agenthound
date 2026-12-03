@@ -76,6 +76,7 @@ mod tests {
             mtime: Some(1700000000),
             size: Some(42),
             inode: Some(12345),
+            ..Fingerprint::default()
         };
         let s = format_fingerprint(&fp);
         assert!(s.contains("mtime="));
@@ -96,6 +97,7 @@ mod tests {
                 mtime: Some(1700000000),
                 size: Some(1048576),
                 inode: Some(99),
+                ..Fingerprint::default()
             },
         };
         let s = format_install(&inst);
@@ -141,6 +143,7 @@ mod tests {
                 mtime: Some(1700000000),
                 size: Some(1048576),
                 inode: Some(99),
+                ..Fingerprint::default()
             },
         }];
 

@@ -220,7 +220,7 @@ Bands: 0–20 `ok`, 21–45 `review`, 46–70 `risky`, 71+ `critical`.
 | exec of an unknown binary | targeted inspect of one path |
 | fs change under a known config root | re-hash that family only |
 | resume from suspend | reconciliation scan over fingerprints |
-| every 30 min (jittered) | integrity tick: mtime + size, no hashing |
+| every 30 min (jittered) | integrity tick: mtime (ns) + ctime + size, no hashing |
 | `agenthound inventory --refresh` | forced full scan |
 
 Nothing here runs on a fast timer: between triggers the inventory costs zero. See
