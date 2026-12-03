@@ -153,9 +153,9 @@ fn gate_passes_non_allowlisted_destination() {
     assert!(gate.passes(&event));
 }
 
-/// Cheap gate: unknown process is filtered.
+/// Cheap gate: an unknown process passes — an unrecognised pid is what detection is for.
 #[test]
-fn gate_filters_unknown_process() {
+fn gate_passes_unknown_process() {
     let gate = CheapGate::new(&["secret.env", "secret.key"], &["api.anthropic.com"], 0.01);
     // Don't register any session
 
@@ -164,7 +164,46 @@ fn gate_filters_unknown_process() {
         "class": "secret.env",
         "proc": { "pid": 999 },
     });
-    assert!(!gate.passes(&event));
+    assert!(
+        gate.passes(&event),
+        "an unknown pid must reach the detector"
+    );
+    assert_eq!(
+        gate.session_for(999),
+        None,
+        "the cache still has no session"
+    );
+}
+
+/// `CheapGate::default()` filters nothing: no class set, no allowlist, and an unknown pid is
+/// still an event the detector should see.
+#[test]
+fn gate_default_does_not_filter() {
+    assert!(
+        !PathClassSet::default().is_active(),
+        "the default class set is not a filter"
+    );
+
+    let gate = CheapGate::default();
+    let events = [
+        json!({
+            "kind": "file.read",
+            "class": "agent.transcript",
+            "proc": { "pid": 999 },
+        }),
+        json!({
+            "kind": "net.egress",
+            "class": "secret.env",
+            "dst": { "sni": "api.anthropic.com" },
+            "proc": { "pid": 1000 },
+        }),
+    ];
+    for event in &events {
+        assert!(
+            gate.passes(event),
+            "a default gate must not filter: {event}"
+        );
+    }
 }
 
 /// Cheap gate: event without class passes through (not a path event).
@@ -199,19 +238,24 @@ fn gate_invalidate_session() {
     let mut gate = CheapGate::new(&["secret.env", "secret.key"], &["api.anthropic.com"], 0.01);
     gate.register_session(100, "session-1");
 
-    // Before invalidation: passes
+    // Before invalidation: the session is known and the event passes
     let event = json!({
         "kind": "file.read",
         "class": "secret.env",
         "proc": { "pid": 100 },
     });
     assert!(gate.passes(&event));
+    assert_eq!(gate.session_for(100), Some("session-1"));
 
     // Invalidate (simulating exec/exit)
     gate.invalidate(100);
 
-    // After invalidation: filtered
-    assert!(!gate.passes(&event));
+    // After invalidation the pid is unknown, which is not a reason to hide the event
+    assert_eq!(gate.session_for(100), None);
+    assert!(
+        gate.passes(&event),
+        "losing a session must not drop the event"
+    );
 }
 
 /// Cheap gate: runtime insertion of path class and destination.

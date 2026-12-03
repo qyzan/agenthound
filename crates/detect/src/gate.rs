@@ -4,10 +4,12 @@
 //! (gate "hit") are stored as cheap rows but never evaluated. Events that pass
 //! (gate "miss") proceed to the detector.
 //!
-//! Three checks, in order:
-//!   1. Path class set — only known secret-class paths proceed.
+//! Two filters, in order:
+//!   1. Path class set — only known secret-class paths proceed (when configured).
 //!   2. Destination allowlist — bloom filter (fast negative) + exact set.
-//!   3. Lineage cache — pid → session memoisation.
+//!
+//! The lineage cache resolves a pid to its session for attribution; it is not a filter: an
+//! unknown pid is exactly what detection is for, so it always proceeds.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -85,34 +87,36 @@ impl Default for BloomFilter {
 
 /// A precomputed set of known secret path classes.
 ///
-/// An event passes the gate only if its `class` field is in this set (or the
-/// event has no class field, meaning it is not a path event).
+/// When active, an event passes the gate only if its `class` field is in this set (or the event
+/// has no class field, meaning it is not a path event). `new` always activates the check;
+/// `Default` leaves it off, so an unconfigured gate filters nothing.
+#[derive(Default)]
 pub struct PathClassSet {
     classes: HashSet<String>,
+    /// `false` by default: a set nobody configured does not filter.
+    active: bool,
 }
 
 impl PathClassSet {
     pub fn new(classes: &[&str]) -> Self {
         Self {
             classes: classes.iter().map(|s| s.to_string()).collect(),
+            active: true,
         }
     }
 
     pub fn insert(&mut self, class: &str) {
         self.classes.insert(class.to_string());
+        self.active = true;
     }
 
     pub fn contains(&self, class: &str) -> bool {
         self.classes.contains(class)
     }
-}
 
-#[allow(clippy::derivable_impls)]
-impl Default for PathClassSet {
-    fn default() -> Self {
-        Self {
-            classes: HashSet::new(),
-        }
+    /// Whether an unlisted class is filtered. Off for the default set.
+    pub fn is_active(&self) -> bool {
+        self.active
     }
 }
 
@@ -205,14 +209,18 @@ impl Default for LineageCache {
 
 /// The cheap gate: O(1) filter before any rule sees an event.
 ///
-/// Combines three checks:
-///   1. Path class set — known secret classes pass; unknown classes are filtered.
+/// Combines two filters:
+///   1. Path class set — known secret classes pass; other classes are filtered when the set is
+///      active (a `Default` gate has it off).
 ///   2. Destination allowlist — allowlisted destinations are filtered (safe);
 ///      non-allowlisted destinations pass (suspicious).
-///   3. Lineage cache — known session pids pass; unknown pids are filtered.
+///
+/// The lineage cache is kept for attribution only (`session_for`). An unknown pid is not a
+/// reason to skip an event: an unrecognised process is precisely what the rules are looking for.
 ///
 /// An event passes the gate (returns `true`) if it is NOT filtered by any check.
 /// Events that pass proceed to the detector; filtered events are stored as cheap rows.
+#[derive(Default)]
 pub struct CheapGate {
     path_classes: PathClassSet,
     allowlist: DestinationAllowlist,
@@ -257,14 +265,20 @@ impl CheapGate {
         self.path_classes.insert(class);
     }
 
+    /// The session a pid belongs to, when the lineage cache knows it. The gate never filters on
+    /// this: the detector needs unknown pids too.
+    pub fn session_for(&self, pid: u32) -> Option<&str> {
+        self.lineage.lookup(pid)
+    }
+
     /// Check if an event passes the cheap gate.
     ///
     /// Returns `true` if the event should proceed to the detector.
     /// Returns `false` if the event is filtered (stored as cheap row only).
     pub fn passes(&self, event: &serde_json::Value) -> bool {
-        // 1. Path class check
+        // 1. Path class check (only when the set is configured)
         if let Some(class) = event.get("class").and_then(|v| v.as_str()) {
-            if !self.path_classes.contains(class) {
+            if self.path_classes.is_active() && !self.path_classes.contains(class) {
                 return false; // filtered: not a known secret class
             }
         }
@@ -276,29 +290,9 @@ impl CheapGate {
             }
         }
 
-        // 3. Lineage cache check
-        if let Some(pid) = event
-            .get("proc")
-            .and_then(|p| p.get("pid"))
-            .and_then(|v| v.as_u64())
-        {
-            if self.lineage.lookup(pid as u32).is_none() {
-                return false; // filtered: unknown process
-            }
-        }
-
+        // A pid the lineage cache does not know is not filtered: the unknown process is the
+        // interesting one. The cache only answers `session_for`.
         true
-    }
-}
-
-#[allow(clippy::derivable_impls)]
-impl Default for CheapGate {
-    fn default() -> Self {
-        Self {
-            path_classes: PathClassSet::default(),
-            allowlist: DestinationAllowlist::default(),
-            lineage: LineageCache::default(),
-        }
     }
 }
 
