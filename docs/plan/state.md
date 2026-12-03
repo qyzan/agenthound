@@ -3,36 +3,35 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-012 landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-092 spike landed)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-092 | spike: Tauri PSS + tray on stock GNOME | M | not started — gates T-050/T-054 |
-| T-050 | ui: Tauri shell, socket client, single-instance | M | **partial** — no `tauri` dependency; `ipc_client.ts` returns mock data |
+| T-050 | ui: Tauri shell, socket client, single-instance | M | **partial** — no `tauri` dependency; `ipc_client.ts` returns mock data; T-092 says launch-on-demand (tray is ~140 MB vs 90) |
 | T-124 | 1 audit defect, cards filed in the backlog | — | not started; every other M0–M4 card is verified green |
 
 ## Next
 
 1. Audit triage in ID order: T-124 (the eviction-gap finding), then M2 onward.
-2. T-092 (spike) — unblocks T-050/T-054; then T-050 with a real Tauri 2 shell.
+2. T-050/T-054: adopt launch-on-demand per T-092; update `docs/desktop.md` §7 and ADR-0006 dec. 6.
 
 ## Blocked
 
 | ID | Blocker | Since |
 |---|---|---|
-| T-050 | depends on spike T-092, which has not run | 2026-12-03 |
+| T-050 | T-092 measured tray-only at ~140 MB vs the 90 MB budget; the spec still assumes a tray | 2026-12-03 |
 
 ## Done (last 5)
 
 | ID | Task | Date |
 |---|---|---|
+| T-092 | spike: shell PSS (open 152 / hidden 150 / tray 151 MB) — tray misses 90 MB | 2026-12-03 |
 | T-012 | cli: `agenthound agents` prints the registry (family, path, version, shadow) | 2026-12-03 |
 | T-122 | alert: multi-line values are folded, the contract stays five lines | 2026-12-03 |
 | T-121 | alert: the Slack payload is built as JSON data, so it always escapes | 2026-12-03 |
 | T-114 | detect: a non-mapping `match:` is an error, not match-all | 2026-12-03 |
-| T-112 | daemon: `idle_budget` measures a live daemon | 2026-12-03 |
 
 ## Facts a resuming agent needs
 
@@ -69,7 +68,9 @@
 - Unmatched files are `Candidate`s (`scan_candidates`), never `Install`s; `counts.installs` is
   distinct `(family, scope)` pairs; the checkpoint DB is `<home>/.inventory_scan_checkpoints.db`,
   never `$HOME`; a fingerprint is one `stat` of mtime (s+ns) + ctime (s+ns) + size + inode.
-- Known gaps: `scan_home` walks `bin` and `.local/bin` twice (then `scan_cargo_bin` again).
+- Shell PSS (T-092, floor 25.9 MB python+gtk): open 151.8, hidden 149.9, tray 150.6, destroyed
+  92.1 MB — webview ~126 MB, so a native shell is ~141 open / ~140 tray (budget 90); GNOME tray
+  unmeasured (KDE host). `scripts/measure-pss.sh --profile tauri`; `scan_home` walks `bin` twice.
 - Budgets: idle < 0.1 % CPU, ≤ 60 MB RSS, ≤ 0.2 wakeups/s, verdict p99 < 2 s. Stack fixed
   by `docs/stack.md`; changing a row needs an ADR.
 
