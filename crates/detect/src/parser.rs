@@ -67,7 +67,9 @@ pub enum Predicate {
     Gte(f64),
     /// Field is a number less than or equal to the value
     Lte(f64),
-    /// Field matches a canary label in the canary registry
+    /// A dot-separated label of the field's host is in the local canary registry, which the
+    /// evaluator receives as marker ids (detection-spec §3.5). Without a registry nothing is a
+    /// canary, so this cannot match on its own.
     CanaryLabel,
 }
 
@@ -99,9 +101,15 @@ pub struct PredicateCondition {
 }
 
 impl PredicateCondition {
-    /// Evaluate this condition against an event value.
-    /// Returns true if the predicate matches.
+    /// Evaluate this condition against an event value without a canary registry.
+    /// Returns true if the predicate matches; `canary_label` never does (see §3.5).
     pub fn evaluate(&self, event: &Value) -> bool {
+        self.evaluate_with_canary(event, &[])
+    }
+
+    /// Evaluate this condition against an event value and the local canary markers.
+    /// Returns true if the predicate matches.
+    pub fn evaluate_with_canary(&self, event: &Value, markers: &[String]) -> bool {
         let value = self.resolve_field(event);
 
         match &self.op {
@@ -147,9 +155,7 @@ impl PredicateCondition {
             Predicate::Gte(limit) => numeric(&value).is_some_and(|n| n >= *limit),
             Predicate::Lte(limit) => numeric(&value).is_some_and(|n| n <= *limit),
             Predicate::Exists => !value.is_null(),
-            // CanaryLabel: matches a DNS label or SNI hostname component against
-            // the canary registry. Without the registry, this is a placeholder.
-            Predicate::CanaryLabel => false,
+            Predicate::CanaryLabel => marker_label(&value, markers).is_some(),
         }
     }
 
@@ -168,6 +174,38 @@ impl PredicateCondition {
 
         current.clone()
     }
+}
+
+/// The registered marker among the dot-separated labels of the value's host, if any.
+///
+/// §3.5: `canary_label` matches "a DNS label or an SNI hostname component"; §3.6 also allows a
+/// subdomain label, so every label of the host is checked. A marker that merely appears inside a
+/// longer label is not a match — that would turn a substring into certainty.
+fn marker_label(value: &Value, markers: &[String]) -> Option<String> {
+    let Value::String(text) = value else {
+        return None;
+    };
+    host_labels(text).into_iter().find(|label| {
+        markers
+            .iter()
+            .any(|marker| marker.eq_ignore_ascii_case(label))
+    })
+}
+
+/// The labels of the host named by a name, hostname or URL, lowercased.
+fn host_labels(value: &str) -> Vec<String> {
+    let after_scheme = value.split_once("://").map_or(value, |(_, rest)| rest);
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(after_scheme);
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let host = authority.split(':').next().unwrap_or(authority);
+
+    host.split('.')
+        .map(|label| label.trim().to_ascii_lowercase())
+        .filter(|label| !label.is_empty())
+        .collect()
 }
 
 /// A numeric event value, for the comparison predicates.
@@ -501,10 +539,15 @@ pub fn parse_rule(yaml: &str) -> Result<ParsedRule, RuleParseError> {
 ///   kind: config.change
 /// ```
 pub fn evaluate_rule(rule: &ParsedRule, event: &Value) -> bool {
+    evaluate_rule_with_canary(rule, event, &[])
+}
+
+/// Evaluate a rule against an event and the local canary markers.
+pub fn evaluate_rule_with_canary(rule: &ParsedRule, event: &Value, markers: &[String]) -> bool {
     // If the rule is "on: event", match against the event's match clause
     if rule.on == "event" {
         if let Some(match_clause) = &rule.match_clause {
-            evaluate_match_clause(match_clause, event)
+            evaluate_match_clause_with_canary(match_clause, event, markers)
         } else {
             false
         }
@@ -513,29 +556,68 @@ pub fn evaluate_rule(rule: &ParsedRule, event: &Value) -> bool {
     }
 }
 
-/// Evaluate a match clause against an event.
+/// The canary label this rule sees in `event`: the host label of a `canary_label` field that is a
+/// registered marker (detection-spec §3.5). `None` when the rule has no such predicate or the
+/// value carries no registered marker.
+///
+/// The label is what an alert can print ("the name that carried the marker"), while the marker
+/// itself never leaves the registry ([ADR-0002]).
+pub fn canary_label(rule: &ParsedRule, event: &Value, markers: &[String]) -> Option<String> {
+    let clause = rule.match_clause.as_ref()?;
+    let conditions = clause
+        .required
+        .iter()
+        .chain(clause.alternatives.iter().flatten())
+        .chain(clause.all_of_branches.iter().flatten());
+
+    for condition in conditions {
+        if !matches!(condition.op, Predicate::CanaryLabel) {
+            continue;
+        }
+        if let Some(label) = marker_label(&condition.resolve_field(event), markers) {
+            return Some(label);
+        }
+    }
+    None
+}
+
+/// Evaluate a match clause against an event, without a canary registry.
 pub fn evaluate_match_clause(clause: &MatchClause, event: &Value) -> bool {
+    evaluate_match_clause_with_canary(clause, event, &[])
+}
+
+/// Evaluate a match clause against an event and the local canary markers.
+pub fn evaluate_match_clause_with_canary(
+    clause: &MatchClause,
+    event: &Value,
+    markers: &[String],
+) -> bool {
     // Required predicates must ALL match
-    let required_ok = clause.required.iter().all(|p| p.evaluate(event));
+    let required_ok = clause
+        .required
+        .iter()
+        .all(|p| p.evaluate_with_canary(event, markers));
 
     // any_of/one_of: at least one branch must match (OR between branches)
     let any_ok = if clause.alternatives.is_empty() {
         true
     } else {
-        clause
-            .alternatives
-            .iter()
-            .any(|branch| branch.iter().all(|p| p.evaluate(event)))
+        clause.alternatives.iter().any(|branch| {
+            branch
+                .iter()
+                .all(|p| p.evaluate_with_canary(event, markers))
+        })
     };
 
     // all_of: ALL branches must match (AND between branches)
     let all_ok = if clause.all_of_branches.is_empty() {
         true
     } else {
-        clause
-            .all_of_branches
-            .iter()
-            .all(|branch| branch.iter().all(|p| p.evaluate(event)))
+        clause.all_of_branches.iter().all(|branch| {
+            branch
+                .iter()
+                .all(|p| p.evaluate_with_canary(event, markers))
+        })
     };
 
     required_ok && any_ok && all_ok

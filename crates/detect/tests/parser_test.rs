@@ -1,6 +1,8 @@
 //! Tests for the rule parser (T-030).
 
-use detect::parser::{RuleParseError, evaluate_rule, parse_rule};
+use detect::parser::{
+    RuleParseError, canary_label, evaluate_rule, evaluate_rule_with_canary, parse_rule,
+};
 use serde_yaml::Value;
 
 #[test]
@@ -479,5 +481,109 @@ fn parser_rejects_invalid_matches_pattern() {
                 if predicate == "matches" && source.contains("invalid pattern")
         ),
         "expected a typed PredicateError for matches, got {err:?}"
+    );
+}
+
+/// An event from `field: value` pairs, where a dotted field becomes one level of nesting.
+fn event_with(fields: &[(&str, &str)]) -> Value {
+    let mut map = serde_yaml::Mapping::new();
+    for (key, value) in fields {
+        match key.split_once('.') {
+            Some((outer, inner)) => {
+                let mut nested = serde_yaml::Mapping::new();
+                nested.insert((*inner).into(), Value::String((*value).into()));
+                map.insert((*outer).into(), Value::Mapping(nested));
+            }
+            None => {
+                map.insert((*key).into(), Value::String((*value).into()));
+            }
+        }
+    }
+    Value::Mapping(map)
+}
+
+const CANARY_RULE: &str = "id: TEST-030\ntitle: Canary left the machine\ntier: D1\nseverity: critical\non: event\nmatch:\n  kind: net.connect\n  dst.sni: { canary_label: true }\nscore: 100\n";
+
+/// Positive: a registered marker as an SNI label, a DNS label or a URL host label is the canary
+/// label — §3.5's "a DNS label or an SNI hostname component".
+#[test]
+fn canary_label_matches_a_registered_marker() {
+    let markers = vec!["m4rk3r7c1e".to_string()];
+    let rule = parse_rule(CANARY_RULE).expect("a canary rule must parse");
+
+    let sni = event_with(&[
+        ("kind", "net.connect"),
+        ("dst.sni", "tls.m4rk3r7c1e.t.example"),
+    ]);
+    assert!(
+        evaluate_rule_with_canary(&rule, &sni, &markers),
+        "a registered marker in the SNI must match"
+    );
+    assert_eq!(
+        canary_label(&rule, &sni, &markers).as_deref(),
+        Some("m4rk3r7c1e"),
+        "the verdict must carry the label that held the marker"
+    );
+
+    let dns_rule = "id: TEST-031\ntitle: Canary DNS\ntier: D1\nseverity: critical\non: event\nmatch:\n  kind: dns.query\n  name: { canary_label: true }\nscore: 100\n";
+    let dns = parse_rule(dns_rule).expect("a DNS canary rule must parse");
+    let query = event_with(&[("kind", "dns.query"), ("name", "m4rk3r7c1e.exfil.example")]);
+    assert!(evaluate_rule_with_canary(&dns, &query, &markers));
+    assert_eq!(
+        canary_label(&dns, &query, &markers).as_deref(),
+        Some("m4rk3r7c1e")
+    );
+
+    let url_rule = "id: TEST-032\ntitle: Canary URL\ntier: D2\nseverity: high\non: event\nmatch:\n  kind: hook.tool_use\n  urls: { canary_label: true }\nscore: 85\n";
+    let url = parse_rule(url_rule).expect("a URL canary rule must parse");
+    let tool_use = event_with(&[
+        ("kind", "hook.tool_use"),
+        ("urls", "https://m4rk3r7c1e.exfil.example/collect?x=1"),
+    ]);
+    assert!(evaluate_rule_with_canary(&url, &tool_use, &markers));
+    assert_eq!(
+        canary_label(&url, &tool_use, &markers).as_deref(),
+        Some("m4rk3r7c1e"),
+        "a URL's host labels count, not its path"
+    );
+}
+
+/// Negative: without a registered marker there is no canary and no label — a lookalike label, an
+/// empty registry or a rule without the predicate must not invent one.
+#[test]
+fn canary_label_is_absent_without_a_registered_marker() {
+    let rule = parse_rule(CANARY_RULE).expect("a canary rule must parse");
+    let markers = vec!["m4rk3r7c1e".to_string()];
+    let event = event_with(&[
+        ("kind", "net.connect"),
+        ("dst.sni", "tls.m4rk3r7c1e.t.example"),
+    ]);
+
+    let other_registry = vec!["0thermarker".to_string()];
+    assert!(!evaluate_rule_with_canary(&rule, &event, &other_registry));
+    assert_eq!(canary_label(&rule, &event, &other_registry), None);
+
+    let lookalike = event_with(&[
+        ("kind", "net.connect"),
+        ("dst.sni", "tls.m4rk3r7c1e0.t.example"),
+    ]);
+    assert!(
+        !evaluate_rule_with_canary(&rule, &lookalike, &markers),
+        "a marker inside a longer label is not a label of its own"
+    );
+    assert_eq!(canary_label(&rule, &lookalike, &markers), None);
+
+    assert!(
+        !evaluate_rule(&rule, &event),
+        "with no registry nothing is a canary (§3.5: the registry is local)"
+    );
+    assert_eq!(canary_label(&rule, &event, &[]), None);
+
+    let plain_rule = "id: TEST-033\ntitle: No canary\ntier: D3\nseverity: high\non: event\nmatch:\n  kind: net.connect\nscore: 50\n";
+    let plain = parse_rule(plain_rule).expect("a plain rule must parse");
+    assert_eq!(
+        canary_label(&plain, &event, &markers),
+        None,
+        "a rule without canary_label cannot carry a canary label"
     );
 }
