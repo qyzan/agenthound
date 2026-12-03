@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-04 (T-064 public repo prep)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-04 (backlog verify sweep T-001–T-044)
 
 ## Now
 
@@ -56,8 +56,7 @@ Going public waits on a rename: `agenthound` is taken on PyPI and by 12 GitHub r
   checkpoints in `<home>/.inventory_scan_checkpoints.db`, fingerprint = one `stat` (mtime+ctime s+ns, size, inode).
 - Tray (T-054): red = critical, amber = degraded/pause; badge counts open critical/high; pause 15 m/1 h/4 h
   resumes itself; hidden freezes the webview on the next tick; tray off = quit (0 MB).
-- Memory (T-056): 125.1 open / 80.5 tray / 0 closed vs 150/90/0; hidden freezes the webview at once and
-  the shell sets `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
+- Memory (T-056): 125.1 open / 80.5 tray / 0 closed vs 150/90/0; hidden freezes the webview at once and the shell sets `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
 - Wizard (T-051): step 2 calls `scan.start`; only a finished scan earns "Monitoring now active", and a real run stops in step 2 today.
 - Supply chain (T-061): `deny.toml` allows ten licenses, denies wildcards/foreign registries, no
   advisory ignores; `cargo audit` clean; `scripts/sbom.sh` writes CycloneDX per package.
@@ -72,6 +71,7 @@ Going public waits on a rename: `agenthound` is taken on PyPI and by 12 GitHub r
 - Rule shape (T-095): rules fit as Rust + TOML; 13 of §3.1's constructs used, 9 unused. ADR-0008 (proposed).
 - Detonation (T-062): shipped rules are `rules/detection/*.yaml` (4 of v0.1), run by `detect::run`
   (event rules + sequence matcher); §9's whole-repo upload and model switch have no scenario yet.
+- Backlog audit (2026-12-04): each Verify of T-001–T-044 ran once, all exit 0; 21 rows gained ✅ (T-012 had one), no new card.
 - Budgets: idle < 0.1 % CPU, ≤ 60 MB RSS, ≤ 0.2 wakeups/s, verdict p99 < 2 s (`docs/stack.md`).
 
 ## Do not

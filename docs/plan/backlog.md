@@ -19,12 +19,12 @@ in one batch and stay fixed.
 
 | ID | S | Dep | Deliverable | Read | Verify |
 |---|---|---|---|---|---|
-| T-001 | S | — | Cargo workspace (`crates/{core,inventory,sensors,detect,alert,actions,daemon,cli}`), `rust-toolchain.toml`, `xtask`, CI running fmt + clippy + test | ARCHITECTURE §17, `docs/stack.md` | `cargo fmt --check && cargo clippy --workspace -- -D warnings && cargo test --workspace` |
-| T-002 | M | T-001 | `core`: event envelope structs, serde, `id`/`prev` hash chain, monotonic ordering, JSONL encode + replay | detection-spec §1 | `cargo test -p core event_` |
-| T-003 | M | T-001 | `core`: settings schema (serde + `schemars`), TOML load/validate, JSON Schema export, `agenthound config get/set/show` | ARCHITECTURE §11.4, `docs/desktop.md` §3 | `cargo test -p core settings_ && cargo run -p cli -- config show` |
-| T-004 | M | T-002 | `core`: SQLite WAL store, single writer thread, retention classes, 512 MB FIFO, redaction assertion, `log.tamper` | ARCHITECTURE §8, detection-spec §1.2 | `cargo test -p core store_` |
-| T-005 | M | T-003 | `core`: unix socket `0600`, `SO_PEERCRED` uid check, session token, `status.get`, `events.subscribe` with 250 ms coalescing | ARCHITECTURE §4/§11.1/§15, `docs/desktop.md` §5 | `cargo test -p core ipc_` |
-| T-006 | S | T-002 | Fixture harness: loads `tests/fixtures/rules/*`, validates schema, honours `skip_in`, `must_not_emit`, `negative_for`; rule execution wired in T-033 | detection-spec §8, `tests/fixtures/rules/AI-CAN-001/` | `cargo test -p detect --test fixtures_schema` |
+| T-001 | S | — | Cargo workspace (`crates/{core,inventory,sensors,detect,alert,actions,daemon,cli}`), `rust-toolchain.toml`, `xtask`, CI running fmt + clippy + test | ARCHITECTURE §17, `docs/stack.md` | `cargo fmt --check && cargo clippy --workspace -- -D warnings && cargo test --workspace` ✅ |
+| T-002 | M | T-001 | `core`: event envelope structs, serde, `id`/`prev` hash chain, monotonic ordering, JSONL encode + replay | detection-spec §1 | `cargo test -p core event_` ✅ |
+| T-003 | M | T-001 | `core`: settings schema (serde + `schemars`), TOML load/validate, JSON Schema export, `agenthound config get/set/show` | ARCHITECTURE §11.4, `docs/desktop.md` §3 | `cargo test -p core settings_ && cargo run -p cli -- config show` ✅ |
+| T-004 | M | T-002 | `core`: SQLite WAL store, single writer thread, retention classes, 512 MB FIFO, redaction assertion, `log.tamper` | ARCHITECTURE §8, detection-spec §1.2 | `cargo test -p core store_` ✅ |
+| T-005 | M | T-003 | `core`: unix socket `0600`, `SO_PEERCRED` uid check, session token, `status.get`, `events.subscribe` with 250 ms coalescing | ARCHITECTURE §4/§11.1/§15, `docs/desktop.md` §5 | `cargo test -p core ipc_` ✅ |
+| T-006 | S | T-002 | Fixture harness: loads `tests/fixtures/rules/*`, validates schema, honours `skip_in`, `must_not_emit`, `negative_for`; rule execution wired in T-033 | detection-spec §8, `tests/fixtures/rules/AI-CAN-001/` | `cargo test -p detect --test fixtures_schema` ✅ |
 | T-100 | M | T-004 | Store cap counts the real footprint — main DB plus `-wal`/`-shm` — so an unchecked WAL cannot exceed the 512 MB FIFO (audit: a 64 KiB cap held on a 2.8 MB footprint because the main file was 4096 B) | ARCHITECTURE §8 | `cargo test -p core store_` | ✅ |
 | T-101 | S | T-002 | Chain head only from a sealed event: one carrying `prev: None` that is already sealed must be rejected, not adopted as head | detection-spec §1.2 | `cargo test -p core store_` | ✅ |
 | T-102 | S | T-005 | IPC rejects any request with `token: None`; the `SO_PEERCRED` uid check is a precondition, not authentication (audit: the token is only checked when present) | ARCHITECTURE §4/§11.1 | `cargo test -p core ipc_` | ✅ |
@@ -53,10 +53,10 @@ adjustment. Run T-001 alongside T-090/T-093 — the workspace does not depend on
 
 | ID | S | Dep | Deliverable | Read | Verify |
 |---|---|---|---|---|---|
-| T-010 | M | T-003 | Signature loader: TOML schema validation, `endpoints`, `credential_files`, `config_dirs`; six families seeded | `docs/inventory.md` §2–3 | `cargo test -p inventory signature_` |
-| T-011 | M | T-010 | Install scanners: PATH, npm global, brew, pipx, cargo bin, editor extensions; fingerprint (`mtime`, size, inode) | `docs/inventory.md` §4 | `cargo test -p inventory scan_` |
+| T-010 | M | T-003 | Signature loader: TOML schema validation, `endpoints`, `credential_files`, `config_dirs`; six families seeded | `docs/inventory.md` §2–3 | `cargo test -p inventory signature_` ✅ |
+| T-011 | M | T-010 | Install scanners: PATH, npm global, brew, pipx, cargo bin, editor extensions; fingerprint (`mtime`, size, inode) | `docs/inventory.md` §4 | `cargo test -p inventory scan_` ✅ |
 | T-012 | M | T-011 | Registry: resolve + dedupe, counting semantics, shadow-agent flag, `agenthound agents` output | `docs/inventory.md` §5–6 | `cargo run -p cli -- agents` on a fake home | ✅ |
-| T-013 | M | T-012 | COLD scan state machine + progress events + fingerprint fast path (restart ≈ 300 ms) + `--full` | ARCHITECTURE §6.2, `docs/inventory.md` §8 | `cargo test -p inventory cold_` |
+| T-013 | M | T-012 | COLD scan state machine + progress events + fingerprint fast path (restart ≈ 300 ms) + `--full` | ARCHITECTURE §6.2, `docs/inventory.md` §8 | `cargo test -p inventory cold_` ✅ |
 | T-014 | M | T-013 | Fixtures: one fake home per family + a negative home; zero installs on the negative | detection-spec §8, `tests/fixtures/` | `cargo test -p inventory --test fake_homes` | ✅ |
 | T-015 | S | T-013 | Budget test: warm scan < 300 ms, restart < 400 ms on the fake corpus | ARCHITECTURE §6.9 | `cargo test -p inventory --test budget -- --nocapture` | ✅ |
 | T-104 | S | T-011 | `scan_dir` must not turn every non-dot file into a family-less `Install`; registry `counts.installs` counts resolved installs (audit: a 9-artifact corpus reported 2228) | `docs/inventory.md` §5 | `cargo test -p inventory --test fake_homes` | ✅ |
@@ -67,14 +67,14 @@ adjustment. Run T-001 alongside T-090/T-093 — the workspace does not depend on
 
 | ID | S | Dep | Deliverable | Read | Verify |
 |---|---|---|---|---|---|
-| T-020 | M | T-005 | `sensor-file`: directory watches, 200 ms debounce, secret-class classification from inventory | ARCHITECTURE §6.3 | `cargo test -p sensors file_` |
-| T-021 | M | T-005 | `sensor-process`: procfs polling + netlink connector, exec/exit, lineage cache invalidated on exec | ARCHITECTURE §6.4 | `cargo test -p sensors process_` |
-| T-022 | M | T-021, T-090 | `sensor-net`: socket inode → pid map, 250 ms sampling over the **session's pid set** only (lineage from `sensor-process`, no per-tick `/proc` walk), `ip:port` only; `sni` stays `null`; emits `net.sample_gap` when a tick overruns | detection-spec §2 (sampling coverage), ARCHITECTURE §6.4 | `cargo test -p sensors net_` |
-| T-023 | M | T-020 | `sensor-config`: hash + semantic diff of agent config, emits `config.change` deltas | ARCHITECTURE §3.1 | `cargo test -p sensors config_` |
-| T-024 | M | T-020 | `sensor-canary`: registry, `canary.touch`, marker matching only where visibility allows; refuses name matching in polling profile | detection-spec §3.5 | `cargo test -p sensors canary_` |
-| T-025 | M | T-021 | Hook integrations: Claude Code + Codex, `hook.tool_use` with URL extraction (structured `tool_input.url`, plus command-text extraction), hook health (`hook.health`: age of last event, `hook.unavailable` state — a dead hook is no detection, not a clean bill), install/repair writes only our own settings entry | detection-spec §3.6 "What actually arrives", `docs/desktop.md` §5 | `cargo test -p sensors hooks_` |
-| T-026 | M | T-025 | `sensor-package`: lifecycle detection, postinstall child tracking, `pkg.install`/`pkg.script` | ARCHITECTURE §6.5 | `cargo test -p sensors package_` |
-| T-027 | S | T-022 | Idle budget test: < 0.1 % CPU, ≤ 0.2 wakeups/s, ≤ 60 MB RSS with no session | ARCHITECTURE §6.9 | `cargo test -p daemon --test idle_budget -- --nocapture` |
+| T-020 | M | T-005 | `sensor-file`: directory watches, 200 ms debounce, secret-class classification from inventory | ARCHITECTURE §6.3 | `cargo test -p sensors file_` ✅ |
+| T-021 | M | T-005 | `sensor-process`: procfs polling + netlink connector, exec/exit, lineage cache invalidated on exec | ARCHITECTURE §6.4 | `cargo test -p sensors process_` ✅ |
+| T-022 | M | T-021, T-090 | `sensor-net`: socket inode → pid map, 250 ms sampling over the **session's pid set** only (lineage from `sensor-process`, no per-tick `/proc` walk), `ip:port` only; `sni` stays `null`; emits `net.sample_gap` when a tick overruns | detection-spec §2 (sampling coverage), ARCHITECTURE §6.4 | `cargo test -p sensors net_` ✅ |
+| T-023 | M | T-020 | `sensor-config`: hash + semantic diff of agent config, emits `config.change` deltas | ARCHITECTURE §3.1 | `cargo test -p sensors config_` ✅ |
+| T-024 | M | T-020 | `sensor-canary`: registry, `canary.touch`, marker matching only where visibility allows; refuses name matching in polling profile | detection-spec §3.5 | `cargo test -p sensors canary_` ✅ |
+| T-025 | M | T-021 | Hook integrations: Claude Code + Codex, `hook.tool_use` with URL extraction (structured `tool_input.url`, plus command-text extraction), hook health (`hook.health`: age of last event, `hook.unavailable` state — a dead hook is no detection, not a clean bill), install/repair writes only our own settings entry | detection-spec §3.6 "What actually arrives", `docs/desktop.md` §5 | `cargo test -p sensors hooks_` ✅ |
+| T-026 | M | T-025 | `sensor-package`: lifecycle detection, postinstall child tracking, `pkg.install`/`pkg.script` | ARCHITECTURE §6.5 | `cargo test -p sensors package_` ✅ |
+| T-027 | S | T-022 | Idle budget test: < 0.1 % CPU, ≤ 0.2 wakeups/s, ≤ 60 MB RSS with no session | ARCHITECTURE §6.9 | `cargo test -p daemon --test idle_budget -- --nocapture` ✅ |
 | T-107 | S | T-022 | `SensorNet::start` sets `running` and produces samples; today it reports started and emits nothing | ARCHITECTURE §6.4 | `cargo test -p sensors net_` | ✅ |
 | T-108 | S | T-020 | `SensorFile` records each watch in `watched` after its first event (audit: one file was re-reported 11× in 0.9 s) | ARCHITECTURE §6.3 | `cargo test -p sensors file_` | ✅ |
 | T-109 | S | T-020 | Secret-class classification: `.env` is `Secret` with its retention, and a generic `.json` is not promoted to `D1` | detection-spec §1.2, ARCHITECTURE §6.3 | `cargo test -p sensors file_` | ✅ |
@@ -86,8 +86,8 @@ adjustment. Run T-001 alongside T-090/T-093 — the workspace does not depend on
 
 | ID | S | Dep | Deliverable | Read | Verify |
 |---|---|---|---|---|---|
-| T-030 | M | T-006 | Rule parser + event matcher (the §3.1 grammar, all predicates), typed rule errors | detection-spec §3 | `cargo test -p detect --test parser_test` |
-| T-031 | M | T-030 | Sequences inside the correlator: ordering, `repeat`, `absent`, `within`, `group_by` | detection-spec §3.3 | `cargo test -p detect sequence_` |
+| T-030 | M | T-006 | Rule parser + event matcher (the §3.1 grammar, all predicates), typed rule errors | detection-spec §3 | `cargo test -p detect --test parser_test` ✅ |
+| T-031 | M | T-030 | Sequences inside the correlator: ordering, `repeat`, `absent`, `within`, `group_by` | detection-spec §3.3 | `cargo test -p detect sequence_` ✅ |
 | T-032 | M | T-031 | Scoring, dedupe key, verdict merge, episode materialisation | detection-spec §2/§4/§6 | `cargo test -p detect score_ verdict_` | ✅ |
 | T-033 | M | T-032 | Every rule marked v0.1 in detection-spec §3.7 authored; **all fixtures in `tests/fixtures/rules/` green in their declared profiles** | detection-spec §3.2–§3.5, §3.7 | `cargo test -p detect --test fixtures` | ✅ |
 | T-034 | S | T-033 | AI-CAN-002 (hook URL carries a marker → D2) + positive/negative fixtures | detection-spec §3.5 | `cargo test -p detect --test fixtures AI_CAN_002` | ✅ |
@@ -108,8 +108,8 @@ adjustment. Run T-001 alongside T-090/T-093 — the workspace does not depend on
 | T-040 | M | T-032 | Envelope `agenthound.alert/v1`, renderer, five-line contract, `file` sink | `docs/alerting.md` §4–5 | `cargo test -p alert envelope_` | ✅ |
 | T-041 | M | T-040 | `webhook`, `slack`, `telegram` adapters, data-driven templates, HMAC header | `docs/alerting.md` §3/§9 | `cargo test -p alert --test headless headless_sink_rendering` | ✅ |
 | T-042 | M | T-041 | Bounded spool (32 MB), retry ladder, per-sink backoff, dead-man heartbeat | `docs/alerting.md` §8 | `cargo test -p alert delivery_` | ✅ |
-| T-043 | S | T-042 | `up --headless` + systemd/launchd units in `contrib/`, `alerts test` | `docs/alerting.md` §2 | `cargo test -p alert --test headless` |
-| T-044 | S | T-041 | Golden payloads per sink (`insta`) + redaction scan for planted values | `docs/alerting.md` §11 | `cargo test -p alert --test golden` |
+| T-043 | S | T-042 | `up --headless` + systemd/launchd units in `contrib/`, `alerts test` | `docs/alerting.md` §2 | `cargo test -p alert --test headless` ✅ |
+| T-044 | S | T-041 | Golden payloads per sink (`insta`) + redaction scan for planted values | `docs/alerting.md` §11 | `cargo test -p alert --test golden` ✅ |
 | T-120 | S | T-042 | Cooldown is scoped to the rule (or rule+sink) that set it; a cooled-down rule must not block another rule's alert in `try_deliver` | `docs/alerting.md` §8 | `cargo test -p alert --test headless` | ✅ |
 | T-121 | S | T-041 | Slack adapter emits valid JSON for quotes, backslashes and control characters in the subject | `docs/alerting.md` §3 | `cargo test -p alert --test headless` | ✅ |
 | T-122 | S | T-040 | The five-line renderer stays five lines when a value contains a newline — escape or fold it, do not append a sixth line | `docs/alerting.md` §4 | `cargo test -p alert --test headless` | ✅ |
