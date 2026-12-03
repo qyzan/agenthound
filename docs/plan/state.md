@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-04 (T-062 detonation suite landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-04 (T-063 licence + name clearance)
 
 ## Now
 
@@ -18,17 +18,17 @@
 
 ## Blocked
 
-None — T-056 closed the §7 memory question by measurement (see the Memory bullet).
+T-064 (public repo) waits on a rename: `agenthound` is taken on PyPI and by 12 GitHub repos, one with 468★ in the same space — the T-063 log has the checklist.
 
 ## Done (last 5)
 
 | ID | Task | Date |
 |---|---|---|
+| T-063 | licence: `LICENSE` Apache-2.0; name clearance failed (`agenthound` is taken, T-064 waits) | 2026-12-04 |
 | T-062 | detect: detonation suite (`rules/detection/*.yaml`, `detect::run`) over four attacks + benign control | 2026-12-04 |
 | T-061 | supply chain: `deny.toml`, `cargo audit`, CycloneDX SBOM, MSRV 1.89 for SQLite fix | 2026-12-04 |
 | T-060 | release: `dist` archives on every OS + Tauri bundles (deb/rpm/AppImage/dmg/msi), cosign | 2026-12-03 |
 | T-056 | ui: a11y pass (`?` sheet, row summaries, relative sizes) + `scripts/measure-pss.sh` inside §7 | 2026-12-03 |
-| T-055 | ui: Doctor — capability matrix, `doctor` exit states, one copy-paste fix per gap | 2026-12-03 |
 
 ## Facts a resuming agent needs
 

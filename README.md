@@ -110,4 +110,4 @@ positive fixture, a negative fixture, and a false-positive estimate. See
 
 ## License
 
-Apache-2.0 (to be added as `LICENSE` before the first public commit).
+Apache-2.0 — see [`LICENSE`](LICENSE).
