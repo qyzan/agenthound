@@ -1,0 +1,16 @@
+[package]
+name = "daemon"
+description = "agenthoundd: the background monitor process."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "agenthoundd"
+path = "src/main.rs"
+
+[dependencies]
+alert = { path = "../alert" }
+core = { path = "../core" }

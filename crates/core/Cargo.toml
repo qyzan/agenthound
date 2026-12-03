@@ -1,0 +1,26 @@
+[package]
+name = "core"
+description = "Event model, bus, storage, config, crypto, and IPC contracts."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Package stays `core` (cards say `-p core`), but the crate must not be named `core`:
+# derive macros emit `::core::…` paths, and a crate called `core` shadows the sysroot
+# crate for them — which broke `Doc-tests core`.
+[lib]
+name = "agenthound_core"
+path = "src/lib.rs"
+
+[dependencies]
+alert = { path = "../alert" }
+libc = "0.2"
+time = { version = "0.3", default-features = false, features = ["std", "parsing", "formatting"] }
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.0"
+toml = "1.2.3"

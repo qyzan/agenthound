@@ -1,0 +1,11 @@
+---
+source: crates/alert/tests/golden.rs
+expression: payload
+---
+🟠 HIGH · AI-REL-001
+Test alert repointed to unknown relay
+
+who:    claude-code 2.1.4 (user)
+where:  api.anthropic.com (first seen 2026-12-02T00:00:00Z ago)
+why:    AI-REL-001 · 3
+next:   rotate_anthropic_key

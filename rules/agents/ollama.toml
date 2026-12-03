@@ -1,0 +1,10 @@
+version = 3
+updated = "2026-11-30"
+
+[family.ollama]
+display = "Ollama"
+vendor = "Ollama"
+surfaces = ["runtime"]
+binaries = ["ollama"]
+listen = [{ port = 11434, probe = "/api/tags" }]
+endpoints = ["127.0.0.1:11434"]

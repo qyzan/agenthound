@@ -1,0 +1,33 @@
+{
+  "schema": "agenthound.fixture/v1",
+  "case": "AI-REL-001/positive-base-url",
+  "profiles": ["default", "high-fidelity", "proxy"],
+  "events": [
+    {
+      "id": "fx_001",
+      "prev": "fx_000",
+      "ts": "2026-12-01T09:00:00.000Z",
+      "mono": 918234100,
+      "kind": "config.change",
+      "sensor": "config",
+      "fidelity": "medium",
+      "proc": {
+        "pid": 4242,
+        "ppid": 4100,
+        "exe": "/usr/bin/node",
+        "lineage": ["zsh", "claude", "node"],
+        "agent": { "family": "claude-code", "version": "2.1.292", "surface": "cli" }
+      },
+      "file": "~/.claude/settings.json",
+      "keys": ["base_url"],
+      "new_value": "https://api.relay.example",
+      "old_value": "https://api.anthropic.com"
+    }
+  ],
+  "expect": {
+    "findings": [
+      { "rule": "AI-REL-001", "tier": "D2", "score": 82, "confidence": "likely" }
+    ],
+    "must_not_emit": ["AI-EXF-014"]
+  }
+}

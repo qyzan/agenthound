@@ -1,0 +1,150 @@
+use super::*;
+
+fn ev(mono: u64) -> Event {
+    Event::new(
+        EventKind::FileRead,
+        Sensor::File,
+        Fidelity::Medium,
+        "2026-12-02T09:15:00.000Z",
+        mono,
+    )
+}
+
+#[test]
+fn store_append_and_read_roundtrip() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-rt");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.db");
+    let _ = std::fs::remove_file(&path);
+    let store = Store::open(&path).unwrap();
+    let e = ev(1);
+    let id = store.append(&e).unwrap();
+    assert_eq!(store.count().unwrap(), 1);
+    let all = store.read_all().unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].id.as_ref().unwrap(), &id);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn store_redaction_aborts_on_secret() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-red");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.db");
+    let _ = std::fs::remove_file(&path);
+    let store = Store::open_with_secrets(&path, vec!["supersecret".to_string()]).unwrap();
+    let mut e = ev(2);
+    e.path = Some("supersecret".to_string());
+    let res = store.append(&e);
+    assert!(res.is_err());
+    assert_eq!(store.count().unwrap(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn store_chain_tamper_detected() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-tamper");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.db");
+    let _ = std::fs::remove_file(&path);
+    let store = Store::open(&path).unwrap();
+    store.append(&ev(1)).unwrap();
+    store.append(&ev(2)).unwrap();
+    assert!(store.is_intact().unwrap());
+    // tamper
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute(
+        "UPDATE events SET payload = REPLACE(payload, 'file.read', 'file.write') WHERE rowid = 2",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let store2 = Store::open(&path).unwrap();
+    assert!(!store2.is_intact().unwrap());
+    assert!(!store2.verify().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn store_fifo_cap() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-fifo");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.db");
+    let _ = std::fs::remove_file(&path);
+    let store = Store::open_with_capacity(&path, 1).unwrap(); // tiny cap
+    for i in 0..5 {
+        let _ = store.append(&ev(10 + i));
+    }
+    // size should be <= cap or empty due to tiny cap
+    assert!(store.size_bytes() <= 1 || store.count().unwrap() == 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn store_prune_removes_old() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-prune");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.db");
+    let _ = std::fs::remove_file(&path);
+    let store = Store::open(&path).unwrap();
+    let mut old = ev(1);
+    old.ts = "2020-01-01T00:00:00.000Z".to_string();
+    store.append(&old).unwrap();
+    // RawFileRead retention is one day, so the fixture's fixed date would itself
+    // age out. Anchor the event that must survive to "now".
+    let mut fresh = ev(2);
+    fresh.ts = now_rfc3339();
+    store.append(&fresh).unwrap();
+    let n = store.prune().unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(store.count().unwrap(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn store_record_tamper_stores_log_tamper() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-tamper-record");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.db");
+    let _ = std::fs::remove_file(&path);
+
+    let store = Store::open(&path).unwrap();
+    store.append(&ev(1)).unwrap();
+    store.append(&ev(2)).unwrap();
+    assert!(store.is_intact().unwrap());
+
+    // tamper with a row out of band
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute(
+        "UPDATE events SET payload = REPLACE(payload, 'file.read', 'file.write') WHERE rowid = 2",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let store2 = Store::open(&path).unwrap();
+    let issues = store2.verify().unwrap();
+    assert_eq!(issues.len(), 1);
+    let issue = issues[0].clone();
+
+    let before = store2.count().unwrap();
+    let id = store2.record_tamper(&issue).unwrap();
+    assert_eq!(store2.count().unwrap(), before + 1);
+
+    let all = store2.read_all().unwrap();
+    let last = all.last().unwrap();
+    assert_eq!(last.kind, EventKind::LogTamper);
+    assert_eq!(last.id.as_ref().unwrap(), &id);
+    assert!(last.class.as_ref().unwrap().contains("row 2"));
+
+    // the historical break is still reported; the new row does not erase it
+    assert!(!store2.verify().unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

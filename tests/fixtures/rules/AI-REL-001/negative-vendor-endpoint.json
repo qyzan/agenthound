@@ -1,0 +1,31 @@
+{
+  "schema": "agenthound.fixture/v1",
+  "case": "AI-REL-001/negative-vendor-endpoint",
+  "profiles": ["default", "high-fidelity", "proxy"],
+  "events": [
+    {
+      "id": "fx_002",
+      "prev": "fx_001",
+      "ts": "2026-12-01T09:01:00.000Z",
+      "mono": 918294100,
+      "kind": "config.change",
+      "sensor": "config",
+      "fidelity": "medium",
+      "proc": {
+        "pid": 4242,
+        "ppid": 4100,
+        "exe": "/usr/bin/node",
+        "lineage": ["zsh", "claude", "node"],
+        "agent": { "family": "claude-code", "version": "2.1.292", "surface": "cli" }
+      },
+      "file": "~/.claude/settings.json",
+      "keys": ["base_url"],
+      "new_value": "https://api.anthropic.com",
+      "old_value": "https://api.anthropic.com"
+    }
+  ],
+  "expect": {
+    "findings": [],
+    "must_not_emit": ["AI-REL-001"]
+  }
+}

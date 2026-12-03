@@ -1,0 +1,29 @@
+{
+  "schema": "agenthound.fixture/v1",
+  "case": "AI-CRED-002/negative-agent-cred-access",
+  "profiles": ["default", "high-fidelity", "proxy"],
+  "events": [
+    {
+      "id": "fx_502",
+      "prev": "fx_501",
+      "ts": "2026-12-01T09:11:00.000Z",
+      "mono": 918894100,
+      "kind": "credential.access",
+      "sensor": "credential",
+      "fidelity": "medium",
+      "proc": {
+        "pid": 4242,
+        "ppid": 4100,
+        "exe": "/usr/bin/node",
+        "lineage": ["zsh", "claude", "node"],
+        "agent": { "family": "claude-code", "version": "2.1.292", "surface": "cli" }
+      },
+      "path": "/home/u/.claude/.credentials.json",
+      "class": "agent.credentials"
+    }
+  ],
+  "expect": {
+    "findings": [],
+    "must_not_emit": ["AI-CRED-002"]
+  }
+}

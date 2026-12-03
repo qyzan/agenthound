@@ -1,0 +1,16 @@
+version = 3
+updated = "2026-11-30"
+
+[family.claude-code]
+display = "Claude Code"
+vendor = "Anthropic"
+surfaces = ["cli"]
+binaries = ["claude"]
+process_patterns = ["(^|/)claude$", "node .*@anthropic-ai/claude-code"]
+config_dirs = ["~/.claude"]
+config_files = ["~/.claude/settings.json", "~/.claude.json", "~/.claude/.credentials.json"]
+credential_files = ["~/.claude/.credentials.json"]
+env_markers = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"]
+endpoints = ["api.anthropic.com"]
+auth_kinds = ["oauth", "api-key"]
+version_cmd = ["claude", "--version"]

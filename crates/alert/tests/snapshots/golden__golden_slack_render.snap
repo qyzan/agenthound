@@ -1,0 +1,8 @@
+---
+source: crates/alert/tests/golden.rs
+expression: payload
+---
+{"blocks":[{"type":"header","text":{"type":"plain_text","text":"HIGH · AI-REL-001"}},{"type":"section","text":{"type":"mrkdwn","text":"who:    claude-code 2.1.4 (user)
+where:  api.anthropic.com (first seen 2026-12-02T00:00:00Z)
+why:    AI-REL-001 · evidence 3
+next:   rotate_anthropic_key"}},{"type":"context","elements":[{"type":"mrkdwn","text":"evidence 3 events · host laptop-7 · agenthound 0.1.3"}]}]}

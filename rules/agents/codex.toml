@@ -1,0 +1,13 @@
+version = 3
+updated = "2026-11-30"
+
+[family.codex]
+display = "Codex CLI"
+vendor = "OpenAI"
+surfaces = ["cli"]
+binaries = ["codex"]
+config_dirs = ["~/.codex"]
+config_files = ["~/.codex/config.toml", "~/.codex/auth.json"]
+credential_files = ["~/.codex/auth.json"]
+env_markers = ["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY"]
+endpoints = ["api.openai.com", "chatgpt.com"]

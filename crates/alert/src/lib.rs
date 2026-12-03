@@ -1,0 +1,1395 @@
+//! Alert envelope, sink adapters, spool, and dead-man switch.
+
+use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
+use std::time::Instant;
+
+// ---------------------------------------------------------------------------
+// Core types
+// ---------------------------------------------------------------------------
+
+pub const ENVELOPE_SCHEMA: &str = "agenthound.alert/v1";
+
+static MONO_START: OnceLock<Instant> = OnceLock::new();
+
+#[allow(clippy::cast_possible_truncation)]
+fn get_mono() -> u64 {
+    let start = MONO_START.get_or_init(Instant::now);
+    start.elapsed().as_millis() as u64
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum Severity {
+    #[default]
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl Severity {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Severity::Low => "low",
+            Severity::Medium => "medium",
+            Severity::High => "high",
+            Severity::Critical => "critical",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Confidence {
+    #[default]
+    Possible,
+    Likely,
+    Certain,
+}
+
+impl Confidence {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Confidence::Possible => "possible",
+            Confidence::Likely => "likely",
+            Confidence::Certain => "certain",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PrivacyLevel {
+    #[default]
+    Minimal,
+    Standard,
+    Verbose,
+}
+
+/// Failure status for a sink delivery attempt (§8 reliability).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeliveryStatus {
+    /// 5xx or timeout — retry the backoff ladder (1s, 5s, 30s, 2min, 10min).
+    Retryable,
+    /// 4xx — misconfigured sink, no retry; mark and surface locally once.
+    Misconfigured,
+}
+
+impl PrivacyLevel {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PrivacyLevel::Minimal => "minimal",
+            PrivacyLevel::Standard => "standard",
+            PrivacyLevel::Verbose => "verbose",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuleRef {
+    pub id: String,
+    pub version: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentInfo {
+    pub family: String,
+    pub version: String,
+    pub install: String,
+    pub binary_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubjectInfo {
+    pub kind: String,
+    pub value: String,
+    pub first_seen: String,
+    pub allowlisted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MachineInfo {
+    pub host: String,
+    pub os: String,
+    pub ah_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlertEnvelope {
+    pub schema: String,
+    pub alert_id: String,
+    pub incident_id: String,
+    pub created_at: String,
+    pub severity: Severity,
+    pub score: u32,
+    pub tier: String,
+    pub confidence: Confidence,
+    pub rule: RuleRef,
+    pub title: String,
+    pub agent: AgentInfo,
+    pub subject: SubjectInfo,
+    pub evidence: Vec<String>,
+    pub actions: Vec<String>,
+    pub privacy: PrivacyLevel,
+    pub machine: MachineInfo,
+}
+
+// ---------------------------------------------------------------------------
+// FiveLineContract
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct FiveLineContract {
+    pub what_happened: String,
+    pub who: String,
+    pub r#where: String,
+    pub why: String,
+    pub do_next: String,
+}
+
+pub fn render_five_lines(contract: &FiveLineContract) -> String {
+    format!(
+        "{}\n{}\n{}\n{}\n{}",
+        contract.what_happened, contract.who, contract.r#where, contract.why, contract.do_next
+    )
+}
+
+// ---------------------------------------------------------------------------
+// FileSink
+// ---------------------------------------------------------------------------
+
+use std::io::Write;
+use std::path::Path;
+
+pub struct FileSink {
+    path: std::path::PathBuf,
+}
+
+impl FileSink {
+    pub fn new(path: &Path) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        Ok(Self {
+            path: path.to_path_buf(),
+        })
+    }
+
+    pub fn write_alert(&mut self, envelope: &AlertEnvelope) -> Result<(), String> {
+        let json = serde_json::to_string(envelope).map_err(|e| e.to_string())?;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .map_err(|e| e.to_string())?;
+        writeln!(file, "{}", json).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sink adapters
+// ---------------------------------------------------------------------------
+
+pub struct WebhookSink {
+    pub url: String,
+    pub secret: Option<String>,
+    pub format: String,
+    pub privacy: PrivacyLevel,
+}
+
+impl WebhookSink {
+    pub fn new(url: &str) -> Self {
+        Self {
+            url: url.to_string(),
+            secret: None,
+            format: "json".to_string(),
+            privacy: PrivacyLevel::Minimal,
+        }
+    }
+
+    pub fn render(&self, envelope: &AlertEnvelope) -> String {
+        if envelope.privacy == PrivacyLevel::Minimal {
+            // Filtered envelope at minimal privacy
+            let filtered = serde_json::json!({
+                "schema": envelope.schema,
+                "alert_id": envelope.alert_id,
+                "incident_id": envelope.incident_id,
+                "created_at": envelope.created_at,
+                "severity": envelope.severity,
+                "score": envelope.score,
+                "tier": envelope.tier,
+                "confidence": envelope.confidence,
+                "rule": { "id": envelope.rule.id, "version": envelope.rule.version },
+                "title": envelope.title,
+                "agent": { "family": envelope.agent.family, "version": envelope.agent.version },
+                "subject": { "kind": envelope.subject.kind, "value": envelope.subject.value, "first_seen": envelope.subject.first_seen, "allowlisted": envelope.subject.allowlisted },
+                "evidence_count": envelope.evidence.len(),
+                "privacy": envelope.privacy,
+                "machine": { "host": envelope.machine.host, "os": envelope.machine.os, "ah_version": envelope.machine.ah_version },
+            });
+            serde_json::to_string_pretty(&filtered).unwrap_or_default()
+        } else {
+            serde_json::to_string_pretty(envelope).unwrap_or_default()
+        }
+    }
+}
+
+pub struct SlackSink {
+    pub webhook: String,
+    pub privacy: PrivacyLevel,
+}
+
+impl SlackSink {
+    pub fn new(url: &str) -> Self {
+        Self {
+            webhook: url.to_string(),
+            privacy: PrivacyLevel::Minimal,
+        }
+    }
+
+    pub fn render(&self, envelope: &AlertEnvelope) -> String {
+        let install = if envelope.privacy == PrivacyLevel::Minimal {
+            "user".to_string()
+        } else {
+            envelope.agent.install.clone()
+        };
+        let five_line = format!(
+            "who:    {} {} ({})\nwhere:  {} (first seen {})\nwhy:    {} · evidence {}\nnext:   {}",
+            envelope.agent.family,
+            envelope.agent.version,
+            install,
+            envelope.subject.value,
+            envelope.subject.first_seen,
+            envelope.rule.id,
+            envelope.evidence.len(),
+            envelope.actions.join(", ")
+        );
+        let title = format!(
+            "{} · {}",
+            envelope.severity.as_str().to_uppercase(),
+            envelope.rule.id
+        );
+        format!(
+            r#"{{"blocks":[{{"type":"header","text":{{"type":"plain_text","text":"{}"}}}},{{"type":"section","text":{{"type":"mrkdwn","text":"{}"}}}},{{"type":"context","elements":[{{"type":"mrkdwn","text":"evidence {} events · host {} · agenthound {}"}}]}}]}}"#,
+            title,
+            five_line,
+            envelope.evidence.len(),
+            envelope.machine.host,
+            envelope.machine.ah_version
+        )
+    }
+}
+
+pub struct TelegramSink {
+    pub token: String,
+    pub chat_id: String,
+    pub privacy: PrivacyLevel,
+}
+
+impl TelegramSink {
+    pub fn new(token: &str, chat_id: &str) -> Self {
+        Self {
+            token: token.to_string(),
+            chat_id: chat_id.to_string(),
+            privacy: PrivacyLevel::Minimal,
+        }
+    }
+
+    pub fn render(&self, envelope: &AlertEnvelope) -> String {
+        let severity_emoji = match envelope.severity {
+            Severity::Critical => "🔴",
+            Severity::High => "🟠",
+            Severity::Medium => "🟡",
+            Severity::Low => "🟢",
+        };
+        let install = if envelope.privacy == PrivacyLevel::Minimal {
+            "user".to_string()
+        } else {
+            envelope.agent.install.clone()
+        };
+        let five_line = format!(
+            "who:    {} {} ({})\nwhere:  {} (first seen {} ago)\nwhy:    {} · {}\nnext:   {}",
+            envelope.agent.family,
+            envelope.agent.version,
+            install,
+            envelope.subject.value,
+            envelope.subject.first_seen,
+            envelope.rule.id,
+            envelope.evidence.len(),
+            envelope.actions.join(", ")
+        );
+        format!(
+            "{} {} · {}\n{}\n\n{}",
+            severity_emoji,
+            envelope.severity.as_str().to_uppercase(),
+            envelope.rule.id,
+            envelope.title,
+            five_line
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// render_template
+// ---------------------------------------------------------------------------
+
+pub fn render_template(template: &str, envelope: &AlertEnvelope) -> String {
+    let mut result = template.to_string();
+    result = result.replace("{{schema}}", &envelope.schema);
+    result = result.replace("{{alert_id}}", &envelope.alert_id);
+    result = result.replace("{{incident_id}}", &envelope.incident_id);
+    result = result.replace("{{created_at}}", &envelope.created_at);
+    result = result.replace("{{severity}}", envelope.severity.as_str());
+    result = result.replace("{{score}}", &envelope.score.to_string());
+    result = result.replace("{{tier}}", &envelope.tier);
+    result = result.replace("{{confidence}}", envelope.confidence.as_str());
+    result = result.replace("{{rule_id}}", &envelope.rule.id);
+    result = result.replace("{{title}}", &envelope.title);
+    result = result.replace("{{agent_family}}", &envelope.agent.family);
+    result = result.replace("{{agent_version}}", &envelope.agent.version);
+    result = result.replace("{{agent_install}}", &envelope.agent.install);
+    result = result.replace("{{subject_value}}", &envelope.subject.value);
+    result = result.replace("{{subject_first_seen}}", &envelope.subject.first_seen);
+    result = result.replace("{{evidence_count}}", &envelope.evidence.len().to_string());
+    result = result.replace("{{actions}}", &envelope.actions.join(", "));
+    result = result.replace("{{machine_host}}", &envelope.machine.host);
+    result = result.replace("{{machine_os}}", &envelope.machine.os);
+    result = result.replace("{{machine_ah_version}}", &envelope.machine.ah_version);
+    result = result.replace("{{privacy}}", envelope.privacy.as_str());
+    result
+}
+
+// ---------------------------------------------------------------------------
+// HMAC
+// ---------------------------------------------------------------------------
+
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+
+pub fn hmac_sign(secret: &str, timestamp: &str, body: &str) -> String {
+    type HmacSha256 = Hmac<Sha256>;
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC init failed");
+    // Per docs/alerting.md §9: HMAC-SHA256(secret, ts + "." + body)
+    mac.update(timestamp.as_bytes());
+    mac.update(b".");
+    mac.update(body.as_bytes());
+    hex::encode(mac.finalize().into_bytes())
+}
+
+pub fn hmac_headers(secret: &str, timestamp: &str, body: &str) -> Vec<(String, String)> {
+    let sig = hmac_sign(secret, timestamp, body);
+    vec![
+        ("X-AgentHound-Timestamp".to_string(), timestamp.to_string()),
+        (
+            "X-AgentHound-Signature".to_string(),
+            format!("sha256={}", sig),
+        ),
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// Spool
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct SpoolConfig {
+    pub max_total_bytes: u64,
+    /// Per-sink exponential-backoff ladder: 1s, 5s, 30s, 2min, 10min (5 attempts),
+    /// then parked (visible state, not hidden). Defaults used if fewer entries provided.
+    pub retry_ladder: Vec<u64>,
+    pub dead_man_interval_mono: Option<u64>,
+    pub dead_man_url: Option<String>,
+    pub dead_man_secret: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SpoolEntry {
+    pub envelope: AlertEnvelope,
+    pub attempts: u32,
+    pub next_retry_mono: u64,
+    pub last_failure_mono: Option<u64>,
+    pub delivery_status: DeliveryStatus,
+}
+
+#[derive(Debug)]
+pub struct BoundedSpool {
+    pub config: SpoolConfig,
+    pub entries: Vec<SpoolEntry>,
+    pub total_bytes: u64,
+    pub dead_man_last_heartbeat: u64,
+    /// Set when the spool cap (32 MB) was exceeded and a critical could not be
+    /// dropped; logged as `delivery_incomplete` and sent later (§8).
+    pub delivery_incomplete: bool,
+}
+
+impl BoundedSpool {
+    pub fn new(config: SpoolConfig) -> Self {
+        Self {
+            config,
+            entries: Vec::new(),
+            total_bytes: 0,
+            dead_man_last_heartbeat: 0,
+            delivery_incomplete: false,
+        }
+    }
+
+    pub fn enqueue(&mut self, envelope: AlertEnvelope) -> Result<(), String> {
+        // Estimate entry size for spool cap tracking (docs §8: 32 MB cap)
+        let entry_size = serde_json::to_string(&envelope)
+            .map(|s| s.len() as u64)
+            .unwrap_or(0);
+
+        let is_critical = envelope.severity == Severity::Critical;
+
+        // Enforce 32 MB cap: drop oldest low/medium entries first.
+        // Criticals are never silently dropped.
+        while self.total_bytes + entry_size > self.config.max_total_bytes && self.total_bytes > 0 {
+            // Find the oldest low/medium entry (lowest index = oldest).
+            let drop_idx = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| matches!(e.envelope.severity, Severity::Low | Severity::Medium))
+                .map(|(i, _)| i)
+                .next();
+
+            if let Some(idx) = drop_idx {
+                let dropped_size = serde_json::to_string(&self.entries[idx].envelope)
+                    .map(|s| s.len() as u64)
+                    .unwrap_or(0);
+                self.entries.remove(idx);
+                self.total_bytes = self.total_bytes.saturating_sub(dropped_size);
+            } else {
+                // No low/medium entries to drop — criticals are never dropped silently.
+                // If the incoming entry is critical, enqueue it anyway (over cap)
+                // and mark delivery_incomplete for later retry.
+                if is_critical {
+                    self.delivery_incomplete = true;
+                } else {
+                    // Non-critical and no room — reject.
+                    return Err("spool cap exceeded".to_string());
+                }
+                break;
+            }
+        }
+
+        let entry = SpoolEntry {
+            envelope,
+            attempts: 0,
+            next_retry_mono: 0,
+            last_failure_mono: None,
+            delivery_status: DeliveryStatus::Retryable,
+        };
+        self.entries.push(entry);
+        self.total_bytes += entry_size;
+        Ok(())
+    }
+
+    pub fn next_entry(&mut self, mono: u64) -> Option<SpoolEntry> {
+        // Peek: return a clone of the first ready entry
+        self.entries
+            .iter()
+            .find(|e| e.next_retry_mono <= mono)
+            .cloned()
+    }
+
+    pub fn record_failure(&mut self, idx: usize, mono: u64, status: DeliveryStatus) {
+        if idx < self.entries.len() {
+            let entry = &mut self.entries[idx];
+            entry.attempts += 1;
+            entry.last_failure_mono = Some(mono);
+
+            match status {
+                DeliveryStatus::Misconfigured => {
+                    // 4xx — misconfigured sink, no retry; mark and surface locally once.
+                    entry.delivery_status = DeliveryStatus::Misconfigured;
+                    entry.next_retry_mono = mono;
+                }
+                DeliveryStatus::Retryable => {
+                    // 5xx/timeout — apply retry ladder per docs §8.
+                    let ladder = &self.config.retry_ladder;
+                    if entry.delivery_status == DeliveryStatus::Retryable
+                        && entry.attempts as usize <= ladder.len()
+                    {
+                        let backoff = ladder[entry.attempts as usize - 1];
+                        entry.next_retry_mono = mono.saturating_add(backoff);
+                    } else if entry.delivery_status == DeliveryStatus::Retryable {
+                        // 5 attempts exhausted — park the entry (visible, not hidden)
+                        entry.delivery_status = DeliveryStatus::Misconfigured;
+                    } else {
+                        // Already misconfigured: no retry, stay parked
+                        entry.next_retry_mono = mono;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Mark a sink as misconfigured (4xx) with no retry (§8 reliability).
+    /// Surfaces locally once; caller is responsible for the surface notification.
+    pub fn mark_misconfigured(&mut self, idx: usize) {
+        if idx < self.entries.len() {
+            self.entries[idx].delivery_status = DeliveryStatus::Misconfigured;
+        }
+    }
+
+    /// Check whether an entry is parked (exhausted retries or misconfigured).
+    pub fn is_parked(&self, idx: usize) -> bool {
+        idx < self.entries.len()
+            && self.entries[idx].delivery_status == DeliveryStatus::Misconfigured
+    }
+
+    /// Number of remaining retry attempts for a retryable entry.
+    pub fn remaining_retries(&self, idx: usize) -> usize {
+        if idx >= self.entries.len() {
+            return 0;
+        }
+        let entry = &self.entries[idx];
+        if entry.delivery_status == DeliveryStatus::Misconfigured {
+            return 0;
+        }
+        let ladder_len = self.config.retry_ladder.len();
+        ladder_len.saturating_sub(entry.attempts as usize)
+    }
+
+    /// Index of the entry carrying `alert_id`, for recording its outcome.
+    pub fn index_of(&self, alert_id: &str) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|entry| entry.envelope.alert_id == alert_id)
+    }
+
+    pub fn record_success(&mut self, idx: usize) {
+        if idx < self.entries.len() {
+            let entry_size = serde_json::to_string(&self.entries[idx].envelope)
+                .map(|s| s.len() as u64)
+                .unwrap_or(0);
+            self.total_bytes = self.total_bytes.saturating_sub(entry_size);
+            self.entries.remove(idx);
+            // If delivery_incomplete was set and we've freed enough room,
+            // clear the flag.
+            if self.delivery_incomplete && self.total_bytes < self.config.max_total_bytes {
+                self.delivery_incomplete = false;
+            }
+        }
+    }
+
+    /// Clear the `delivery_incomplete` flag when capacity is available.
+    /// Call after enqueues or deliveries have freed space under the 32 MB cap.
+    pub fn clear_delivery_incomplete(&mut self) {
+        if self.delivery_incomplete && self.total_bytes < self.config.max_total_bytes {
+            self.delivery_incomplete = false;
+        }
+    }
+
+    pub fn check_dead_man_heartbeat(&self) -> bool {
+        // Heartbeat is due if never recorded (dead_man_last_heartbeat == 0)
+        if self.dead_man_last_heartbeat == 0 {
+            return true;
+        }
+        // Otherwise, check if the configured interval has elapsed
+        if let Some(interval) = self.config.dead_man_interval_mono {
+            let now = get_mono();
+            if now.saturating_sub(self.dead_man_last_heartbeat) >= interval {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn record_heartbeat(&mut self) {
+        // Use .max(1) so we never store the sentinel value 0 ("never recorded")
+        self.dead_man_last_heartbeat = get_mono().max(1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DeliveryConfig
+// ---------------------------------------------------------------------------
+
+/// A `HH:MM-HH:MM` quiet window (§7). Windows may wrap past midnight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuietHours {
+    start: u32,
+    end: u32,
+}
+
+impl QuietHours {
+    /// Parse the `docs/alerting.md` §10 form (`23:00-07:00`); `None` if malformed.
+    pub fn parse(text: &str) -> Option<Self> {
+        let (start, end) = text.split_once('-')?;
+        Some(Self {
+            start: clock_minutes(start)?,
+            end: clock_minutes(end)?,
+        })
+    }
+
+    /// True when `minute_of_day` falls inside the window.
+    pub fn contains(&self, minute_of_day: u32) -> bool {
+        let minute = minute_of_day % 1_440;
+        if self.start <= self.end {
+            minute >= self.start && minute < self.end
+        } else {
+            minute >= self.start || minute < self.end
+        }
+    }
+}
+
+fn clock_minutes(text: &str) -> Option<u32> {
+    if text.len() != 5 || text.as_bytes()[2] != b':' {
+        return None;
+    }
+    let hours = text[0..2].parse::<u32>().ok()?;
+    let minutes = text[3..5].parse::<u32>().ok()?;
+    (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)
+}
+
+pub struct DeliveryConfig {
+    pub cooldown_mono: u64,
+    /// Digest window for low/medium batching; `None` means send immediately.
+    pub digest_window_mono: Option<u64>,
+    /// Quiet hours (§7); `None` means alerts page around the clock.
+    pub quiet_hours: Option<QuietHours>,
+}
+
+impl DeliveryConfig {
+    pub fn defaults() -> Self {
+        Self {
+            cooldown_mono: 10_000,
+            digest_window_mono: Some(4 * 60 * 60 * 1000), // 4h in ms
+            quiet_hours: None,
+        }
+    }
+}
+
+/// Parse a `docs/alerting.md` §10 duration (`30s`, `15m`, `4h`, `1d`) into
+/// milliseconds. `None` for a malformed or zero-length duration.
+pub fn duration_millis(text: &str) -> Option<u64> {
+    let (digits, unit) = text.split_at_checked(text.len().checked_sub(1)?)?;
+    let scale = match unit {
+        "s" => 1_000,
+        "m" => 60_000,
+        "h" => 3_600_000,
+        "d" => 86_400_000,
+        _ => return None,
+    };
+    digits
+        .parse::<u64>()
+        .ok()
+        .filter(|value| *value > 0)?
+        .checked_mul(scale)
+}
+
+// ---------------------------------------------------------------------------
+// DeliveryManager
+// ---------------------------------------------------------------------------
+
+/// One alert waiting for its digest window to close.
+pub struct DigestEntry {
+    /// `(rule_id, severity)` of the window this entry belongs to.
+    pub key: (String, Severity),
+    pub entry: SpoolEntry,
+}
+
+pub struct DeliveryManager {
+    pub spool: BoundedSpool,
+    pub config: DeliveryConfig,
+    pub last_delivery_mono: std::collections::HashMap<String, u64>,
+    /// When each `(rule_id, severity)` digest window opened.
+    pub last_digest_mono: std::collections::HashMap<(String, Severity), u64>,
+    /// Alerts held for the digest, each tagged with its window key.
+    pub digest_entries: Vec<DigestEntry>,
+}
+
+impl DeliveryManager {
+    pub fn new(spool: BoundedSpool, config: DeliveryConfig) -> Self {
+        Self {
+            spool,
+            config,
+            last_delivery_mono: std::collections::HashMap::new(),
+            last_digest_mono: std::collections::HashMap::new(),
+            digest_entries: Vec::new(),
+        }
+    }
+
+    /// Move an entry out of the spool and into the digest buffer. Suppressed
+    /// messages wait for the digest instead of disappearing (§7: silence is a
+    /// deliberate choice, never an accident).
+    fn hold(&mut self, idx: usize, entry: SpoolEntry, mono: u64) {
+        let key = (entry.envelope.rule.id.clone(), entry.envelope.severity);
+        self.last_digest_mono.entry(key.clone()).or_insert(mono);
+        self.spool.record_success(idx);
+        self.digest_entries.push(DigestEntry { key, entry });
+    }
+
+    /// Pick the next entry that is due for delivery.
+    ///
+    /// - Critical severity and D1/D2 alerts page immediately.
+    /// - Quiet hours (§7) defer everything else when there is a digest window to
+    ///   land in; only criticals are guaranteed to pass.
+    /// - Low/medium are held for the digest window and released once it elapses;
+    ///   `flush_digest` drains what was held.
+    /// - `digest_window_mono == None` disables batching entirely.
+    ///
+    /// `minute_of_day` is the local wall clock (0 = midnight) used to evaluate
+    /// quiet hours; `None` skips that check.
+    pub fn try_deliver(&mut self, mono: u64, minute_of_day: Option<u32>) -> Option<SpoolEntry> {
+        let idx = self.spool.entries.iter().position(|e| {
+            e.next_retry_mono <= mono && e.delivery_status != DeliveryStatus::Misconfigured
+        })?;
+        let entry = self.spool.entries[idx].clone();
+        let rule_id = entry.envelope.rule.id.clone();
+        let severity = entry.envelope.severity;
+
+        // Cooldown: same key needs `cooldown_mono` between messages (D1/AI-REL* exempt).
+        if !rule_id.starts_with("AI-REL") && !rule_id.starts_with("D1") {
+            if let Some(&last) = self.last_delivery_mono.get(&rule_id) {
+                if mono.saturating_sub(last) < self.config.cooldown_mono {
+                    return None;
+                }
+            }
+        }
+
+        // Quiet hours: D1/D2 and criticals still page, everything else waits for
+        // the digest. Without a digest window there is nowhere to hold them, so
+        // page rather than drop.
+        let always_pages = severity == Severity::Critical
+            || entry.envelope.tier == "D1"
+            || entry.envelope.tier == "D2";
+        let quiet = self
+            .config
+            .quiet_hours
+            .zip(minute_of_day)
+            .is_some_and(|(window, minute)| window.contains(minute));
+        if quiet && !always_pages && self.config.digest_window_mono.is_some() {
+            self.hold(idx, entry, mono);
+            return None;
+        }
+
+        // Digest batching: low/medium wait for a window to close. D1/D2 are
+        // evidence-grade and always page, so they are never batched.
+        let batchable = matches!(severity, Severity::Low | Severity::Medium) && !always_pages;
+        if let (true, Some(window)) = (batchable, self.config.digest_window_mono) {
+            let digest_key = (rule_id.clone(), severity);
+            let hold = self
+                .last_digest_mono
+                .get(&digest_key)
+                .is_none_or(|&last| mono.saturating_sub(last) < window);
+            if hold {
+                self.hold(idx, entry, mono);
+                return None;
+            }
+            // Window elapsed: this entry goes out and starts the next window.
+            self.last_digest_mono.insert(digest_key, mono);
+        }
+
+        self.last_delivery_mono.insert(rule_id, mono);
+        Some(entry)
+    }
+
+    /// Drain the digest buffer once its window has elapsed.
+    pub fn flush_digest(&mut self, mono: u64) -> Vec<SpoolEntry> {
+        let Some(window) = self.config.digest_window_mono else {
+            // Batching disabled: nothing is ever held.
+            return Vec::new();
+        };
+
+        // Each (rule, severity) window opens when its first entry is held, so they
+        // expire independently: only the windows that have elapsed release their
+        // entries, and the rest keep waiting.
+        let windows = &self.last_digest_mono;
+        let mut ready = Vec::new();
+        self.digest_entries.retain(|held| {
+            let due = windows
+                .get(&held.key)
+                .is_some_and(|last| mono.saturating_sub(*last) >= window);
+            if due {
+                ready.push(held.entry.clone());
+            }
+            !due
+        });
+        if ready.is_empty() {
+            return ready;
+        }
+        self.last_digest_mono
+            .retain(|_, last| mono.saturating_sub(*last) < window);
+        ready
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Delivery loop
+// ---------------------------------------------------------------------------
+
+/// Where a delivered alert finally goes (a file sink, a webhook, …).
+pub trait AlertSink {
+    /// Send one alert. `Err` says whether a retry could help (§8).
+    fn deliver(&mut self, envelope: &AlertEnvelope) -> Result<(), DeliveryStatus>;
+}
+
+/// What one `DeliveryLoop::tick` did, for status and tests.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct TickReport {
+    pub delivered: usize,
+    pub failed: usize,
+}
+
+/// The production driver: pulls entries out of the spool, hands them to a sink,
+/// and flushes digest windows as they close.
+pub struct DeliveryLoop<S: AlertSink> {
+    pub manager: DeliveryManager,
+    pub sink: S,
+}
+
+impl<S: AlertSink> DeliveryLoop<S> {
+    pub fn new(manager: DeliveryManager, sink: S) -> Self {
+        Self { manager, sink }
+    }
+
+    /// Deliver what is due, then flush any digest window that has closed.
+    ///
+    /// `minute_of_day` is the local wall clock for quiet hours; `None` skips it.
+    pub fn tick(&mut self, mono: u64, minute_of_day: Option<u32>) -> TickReport {
+        let mut report = TickReport::default();
+
+        while let Some(entry) = self.manager.try_deliver(mono, minute_of_day) {
+            let idx = self.manager.spool.index_of(&entry.envelope.alert_id);
+            match self.sink.deliver(&entry.envelope) {
+                Ok(()) => {
+                    report.delivered += 1;
+                    if let Some(idx) = idx {
+                        self.manager.spool.record_success(idx);
+                    }
+                }
+                Err(status) => {
+                    report.failed += 1;
+                    if let Some(idx) = idx {
+                        self.manager.spool.record_failure(idx, mono, status);
+                    }
+                }
+            }
+        }
+
+        // Digest entries have already left the spool, so a failure re-enqueues
+        // them; they retry on the next tick like any other entry.
+        for entry in self.manager.flush_digest(mono) {
+            if self.sink.deliver(&entry.envelope).is_ok() {
+                report.delivered += 1;
+            } else {
+                report.failed += 1;
+                if let Err(error) = self.manager.spool.enqueue(entry.envelope) {
+                    eprintln!("agenthound: undelivered digest alert dropped: {error}");
+                }
+            }
+        }
+
+        report
+    }
+}
+
+// ---------------------------------------------------------------------------
+// get_mono helper
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_envelope(severity: Severity, alert_id: &str) -> AlertEnvelope {
+        AlertEnvelope {
+            schema: ENVELOPE_SCHEMA.to_string(),
+            alert_id: alert_id.to_string(),
+            incident_id: "inc-test".to_string(),
+            created_at: "2026-12-02T00:00:00Z".to_string(),
+            severity,
+            score: 100,
+            tier: "D1".to_string(),
+            confidence: Confidence::Certain,
+            rule: RuleRef {
+                id: "AI-CAN-001".to_string(),
+                version: 1,
+            },
+            title: "Test alert".to_string(),
+            agent: AgentInfo {
+                family: "claude-code".to_string(),
+                version: "2.1.4".to_string(),
+                install: "user".to_string(),
+                binary_hash: "sha256:9ab1...".to_string(),
+            },
+            subject: SubjectInfo {
+                kind: "endpoint".to_string(),
+                value: "api.example.com".to_string(),
+                first_seen: "2026-12-02T00:00:00Z".to_string(),
+                allowlisted: false,
+            },
+            evidence: vec!["ev_1".to_string()],
+            actions: vec!["rotate_key".to_string()],
+            privacy: PrivacyLevel::Verbose,
+            machine: MachineInfo {
+                host: "test-host".to_string(),
+                os: "linux".to_string(),
+                ah_version: "0.1.3".to_string(),
+            },
+        }
+    }
+
+    fn make_config(max_total_bytes: u64) -> SpoolConfig {
+        SpoolConfig {
+            max_total_bytes,
+            retry_ladder: vec![1_000],
+            dead_man_interval_mono: None,
+            dead_man_url: None,
+            dead_man_secret: None,
+        }
+    }
+
+    #[test]
+    fn envelope_schema() {
+        assert_eq!(ENVELOPE_SCHEMA, "agenthound.alert/v1");
+    }
+
+    #[test]
+    fn enqueue_under_cap() {
+        let mut spool = BoundedSpool::new(make_config(10_000));
+        let env = make_envelope(Severity::Low, "low-001");
+        assert!(spool.enqueue(env).is_ok());
+        assert_eq!(spool.entries.len(), 1);
+        assert!(!spool.delivery_incomplete);
+    }
+
+    #[test]
+    fn enqueue_over_cap_drops_oldest_low_medium() {
+        let mut spool = BoundedSpool::new(make_config(200));
+        // Enqueue a low entry
+        let low = make_envelope(Severity::Low, "low-001");
+        spool.enqueue(low).expect("first low");
+        // Enqueue a medium entry
+        let med = make_envelope(Severity::Medium, "med-001");
+        spool.enqueue(med).expect("medium");
+        // Enqueue a critical — should drop oldest low/medium to make room
+        let crit = make_envelope(Severity::Critical, "crit-001");
+        assert!(spool.enqueue(crit).is_ok(), "critical should be enqueued");
+        // Critical should be present
+        assert!(
+            spool
+                .entries
+                .iter()
+                .any(|e| e.envelope.severity == Severity::Critical)
+        );
+    }
+
+    #[test]
+    fn critical_preservation() {
+        let mut spool = BoundedSpool::new(make_config(100));
+        // Enqueue two criticals — both should be retained
+        let c1 = make_envelope(Severity::Critical, "crit-001");
+        let c2 = make_envelope(Severity::Critical, "crit-002");
+        assert!(spool.enqueue(c1).is_ok());
+        assert!(spool.enqueue(c2).is_ok());
+        let crit_count = spool
+            .entries
+            .iter()
+            .filter(|e| e.envelope.severity == Severity::Critical)
+            .count();
+        assert_eq!(crit_count, 2, "both criticals should be retained");
+        assert!(
+            spool.delivery_incomplete,
+            "delivery_incomplete should be set"
+        );
+    }
+
+    fn manager_with_digest(severity: Severity, digest_window_mono: Option<u64>) -> DeliveryManager {
+        let spool = BoundedSpool::new(make_config(10_000));
+        let mut delivery = DeliveryManager::new(
+            spool,
+            DeliveryConfig {
+                cooldown_mono: 0,
+                digest_window_mono,
+                quiet_hours: None,
+            },
+        );
+        let mut envelope = make_envelope(severity, "env-001");
+        envelope.tier = "D3".to_string();
+        delivery.spool.enqueue(envelope).expect("enqueue");
+        delivery
+    }
+
+    #[test]
+    fn critical_and_high_deliver_immediately() {
+        for severity in [Severity::Critical, Severity::High] {
+            let mut delivery = manager_with_digest(severity, Some(4 * 60 * 60 * 1000));
+            assert!(
+                delivery.try_deliver(0, None).is_some(),
+                "{severity:?} should bypass the digest window"
+            );
+            assert!(delivery.digest_entries.is_empty());
+        }
+    }
+
+    #[test]
+    fn low_medium_are_held_inside_digest_window() {
+        for severity in [Severity::Low, Severity::Medium] {
+            let mut delivery = manager_with_digest(severity, Some(4 * 60 * 60 * 1000));
+            assert!(
+                delivery.try_deliver(0, None).is_none(),
+                "{severity:?} should be held for the digest"
+            );
+            assert_eq!(delivery.digest_entries.len(), 1);
+        }
+    }
+
+    #[test]
+    fn flush_digest_releases_only_after_window_elapses() {
+        let window = 4 * 60 * 60 * 1000;
+        let mut delivery = manager_with_digest(Severity::Low, Some(window));
+        delivery.try_deliver(0, None);
+        // Same (rule, severity) key, so both entries share one window.
+        let mut second = make_envelope(Severity::Low, "env-002");
+        second.tier = "D3".to_string();
+        delivery.spool.enqueue(second).unwrap();
+        delivery.try_deliver(1_000, None);
+
+        assert!(delivery.flush_digest(1_000).is_empty(), "window still open");
+        let batch = delivery.flush_digest(window);
+        assert_eq!(batch.len(), 2, "both held alerts flush together");
+        assert!(delivery.digest_entries.is_empty(), "buffer drained");
+    }
+
+    fn config(digest: Option<&str>, quiet_hours: Option<&str>) -> DeliveryConfig {
+        DeliveryConfig {
+            digest_window_mono: digest.and_then(duration_millis),
+            quiet_hours: quiet_hours.and_then(QuietHours::parse),
+            ..DeliveryConfig::defaults()
+        }
+    }
+
+    fn manager_with_quiet_hours(severity: Severity, tier: &str) -> DeliveryManager {
+        let mut delivery = DeliveryManager::new(
+            BoundedSpool::new(make_config(10_000)),
+            config(Some("4h"), Some("23:00-07:00")),
+        );
+        let mut envelope = make_envelope(severity, "env-quiet");
+        envelope.tier = tier.to_string();
+        delivery.spool.enqueue(envelope).unwrap();
+        delivery
+    }
+
+    fn minute(hour: u32, minute: u32) -> Option<u32> {
+        Some(hour * 60 + minute)
+    }
+
+    #[test]
+    fn quiet_hours_parse_wraps_midnight() {
+        let window = QuietHours::parse("23:00-07:00").expect("valid window");
+        assert!(window.contains(23 * 60 + 30), "inside, before midnight");
+        assert!(window.contains(2 * 60), "inside, after midnight");
+        assert!(window.contains(6 * 60 + 59), "last quiet minute");
+        assert!(!window.contains(7 * 60), "window ends at 07:00");
+        assert!(!window.contains(12 * 60), "midday is outside");
+        assert!(window.contains(23 * 60), "window starts at 23:00");
+
+        assert!(QuietHours::parse("25:00-07:00").is_none());
+        assert!(QuietHours::parse("23:00").is_none());
+    }
+
+    #[test]
+    fn quiet_hours_defer_low_to_digest() {
+        let mut delivery = manager_with_quiet_hours(Severity::Low, "D3");
+        assert!(
+            delivery.try_deliver(0, minute(23, 30)).is_none(),
+            "D3 low should wait for the digest during quiet hours"
+        );
+        assert_eq!(delivery.digest_entries.len(), 1, "held, not dropped");
+        assert_eq!(
+            delivery.flush_digest(4 * 60 * 60 * 1000).len(),
+            1,
+            "suppressed alert still reaches the digest"
+        );
+    }
+
+    #[test]
+    fn quiet_hours_still_page_d1_d2_and_critical() {
+        for (severity, tier) in [
+            (Severity::Low, "D1"),
+            (Severity::Medium, "D2"),
+            (Severity::Critical, "D3"),
+        ] {
+            let mut delivery = manager_with_quiet_hours(severity, tier);
+            assert!(
+                delivery.try_deliver(0, minute(23, 30)).is_some(),
+                "{severity:?} {tier} must page during quiet hours"
+            );
+        }
+    }
+
+    #[test]
+    fn quiet_hours_do_not_apply_outside_the_window() {
+        let mut delivery = manager_with_quiet_hours(Severity::Critical, "D3");
+        assert!(delivery.try_deliver(0, minute(12, 0)).is_some());
+    }
+
+    #[test]
+    fn digest_window_comes_from_settings_duration() {
+        assert_eq!(duration_millis("4h"), Some(4 * 60 * 60 * 1000));
+        assert_eq!(duration_millis("15m"), Some(15 * 60 * 1000));
+        assert_eq!(duration_millis("1d"), Some(86_400_000));
+        assert_eq!(duration_millis("0s"), None);
+        assert_eq!(duration_millis("4 hours"), None);
+
+        assert_eq!(
+            config(Some("4h"), None).digest_window_mono,
+            Some(4 * 60 * 60 * 1000)
+        );
+        assert_eq!(config(None, None).digest_window_mono, None);
+    }
+
+    struct TestSink {
+        outcome: Result<(), DeliveryStatus>,
+        seen: Vec<String>,
+    }
+
+    impl TestSink {
+        fn ok() -> Self {
+            Self {
+                outcome: Ok(()),
+                seen: Vec::new(),
+            }
+        }
+        fn failing(status: DeliveryStatus) -> Self {
+            Self {
+                outcome: Err(status),
+                seen: Vec::new(),
+            }
+        }
+    }
+
+    impl AlertSink for TestSink {
+        fn deliver(&mut self, envelope: &AlertEnvelope) -> Result<(), DeliveryStatus> {
+            self.seen.push(envelope.alert_id.clone());
+            self.outcome
+        }
+    }
+
+    fn loop_with(severity: Severity, tier: &str, sink: TestSink) -> DeliveryLoop<TestSink> {
+        let manager = manager_with_digest(severity, Some(4 * 60 * 60 * 1000));
+        let mut manager = manager;
+        // manager_with_digest always lands in the spool; retag the entry's tier.
+        for entry in &mut manager.spool.entries {
+            entry.envelope.tier = tier.to_string();
+        }
+        DeliveryLoop::new(manager, sink)
+    }
+
+    #[test]
+    fn loop_delivers_critical_immediately() {
+        let mut delivery = loop_with(Severity::Critical, "D3", TestSink::ok());
+        let report = delivery.tick(0, None);
+        assert_eq!(
+            report,
+            TickReport {
+                delivered: 1,
+                failed: 0
+            }
+        );
+        assert!(delivery.manager.spool.entries.is_empty());
+        assert_eq!(delivery.sink.seen, vec!["env-001".to_string()]);
+    }
+
+    #[test]
+    fn loop_flushes_digest_when_the_window_closes() {
+        let window = 4 * 60 * 60 * 1000;
+        let mut delivery = loop_with(Severity::Low, "D3", TestSink::ok());
+
+        assert_eq!(
+            delivery.tick(0, None),
+            TickReport {
+                delivered: 0,
+                failed: 0
+            }
+        );
+        assert_eq!(delivery.manager.digest_entries.len(), 1);
+
+        let report = delivery.tick(window, None);
+        assert_eq!(
+            report,
+            TickReport {
+                delivered: 1,
+                failed: 0
+            }
+        );
+        assert!(delivery.manager.digest_entries.is_empty());
+    }
+
+    #[test]
+    fn loop_retries_a_transient_failure() {
+        let mut delivery = loop_with(
+            Severity::Critical,
+            "D3",
+            TestSink::failing(DeliveryStatus::Retryable),
+        );
+        let report = delivery.tick(0, None);
+        assert_eq!(
+            report,
+            TickReport {
+                delivered: 0,
+                failed: 1
+            }
+        );
+        assert_eq!(
+            delivery.manager.spool.entries[0].attempts, 1,
+            "ladder started"
+        );
+
+        // Past the first backoff step the entry is due again and succeeds.
+        delivery.sink.outcome = Ok(());
+        let report = delivery.tick(1_001, None);
+        assert_eq!(
+            report,
+            TickReport {
+                delivered: 1,
+                failed: 0
+            }
+        );
+        assert!(delivery.manager.spool.entries.is_empty());
+    }
+
+    #[test]
+    fn loop_parks_a_misconfigured_sink_and_stops() {
+        let mut delivery = loop_with(
+            Severity::Critical,
+            "D3",
+            TestSink::failing(DeliveryStatus::Misconfigured),
+        );
+        let report = delivery.tick(0, None);
+        assert_eq!(
+            report,
+            TickReport {
+                delivered: 0,
+                failed: 1
+            }
+        );
+
+        // Parked entries are never retried, so the loop terminates instead of
+        // spinning on the same 4xx forever.
+        delivery.sink.outcome = Ok(());
+        assert_eq!(
+            delivery.tick(1_000, None),
+            TickReport {
+                delivered: 0,
+                failed: 0
+            }
+        );
+    }
+
+    #[test]
+    fn digest_windows_expire_independently() {
+        let window = 4 * 60 * 60 * 1000;
+        let mut delivery = DeliveryManager::new(
+            BoundedSpool::new(make_config(100_000)),
+            config(Some("4h"), None),
+        );
+
+        let mut first = make_envelope(Severity::Low, "env-a");
+        first.rule.id = "AI-CAN-001".to_string();
+        first.tier = "D3".to_string();
+        delivery.spool.enqueue(first).unwrap();
+        delivery.try_deliver(0, None);
+
+        // A second rule opens its window half an hour later.
+        let mut second = make_envelope(Severity::Low, "env-b");
+        second.rule.id = "AI-CAN-002".to_string();
+        second.tier = "D3".to_string();
+        delivery.spool.enqueue(second).unwrap();
+        delivery.try_deliver(30 * 60 * 1000, None);
+        assert_eq!(delivery.digest_entries.len(), 2);
+
+        // The first window closes; the second is still 30 minutes short.
+        let released = delivery.flush_digest(window);
+        assert_eq!(released.len(), 1, "only the elapsed rule releases");
+        assert_eq!(released[0].envelope.rule.id, "AI-CAN-001");
+        assert_eq!(
+            delivery.digest_entries.len(),
+            1,
+            "the other rule keeps waiting"
+        );
+        assert!(
+            delivery
+                .last_digest_mono
+                .contains_key(&("AI-CAN-002".to_string(), Severity::Low)),
+            "the open window must still be tracked"
+        );
+
+        // Half an hour later the second window closes too.
+        let released = delivery.flush_digest(window + 30 * 60 * 1000);
+        assert_eq!(released.len(), 1);
+        assert_eq!(released[0].envelope.rule.id, "AI-CAN-002");
+        assert!(delivery.digest_entries.is_empty());
+        assert!(delivery.last_digest_mono.is_empty());
+    }
+
+    #[test]
+    fn configured_digest_window_drives_the_manager() {
+        // `alerts.digest = "1h"` must batch for one hour, not the 4h default.
+        let mut delivery = DeliveryManager::new(
+            BoundedSpool::new(make_config(10_000)),
+            config(Some("1h"), None),
+        );
+        let mut envelope = make_envelope(Severity::Low, "env-1h");
+        envelope.tier = "D3".to_string();
+        delivery.spool.enqueue(envelope).unwrap();
+
+        assert!(
+            delivery.try_deliver(0, None).is_none(),
+            "held for the digest"
+        );
+        assert!(
+            delivery.flush_digest(59 * 60 * 1000).is_empty(),
+            "still inside the configured hour"
+        );
+        assert_eq!(
+            delivery.flush_digest(60 * 60 * 1000).len(),
+            1,
+            "released once the configured hour elapsed"
+        );
+    }
+
+    #[test]
+    fn settings_digest_none_delivers_low_immediately() {
+        let mut delivery =
+            DeliveryManager::new(BoundedSpool::new(make_config(10_000)), config(None, None));
+        delivery
+            .spool
+            .enqueue(make_envelope(Severity::Low, "env-001"))
+            .unwrap();
+        assert!(delivery.try_deliver(0, None).is_some());
+    }
+
+    #[test]
+    fn digest_disabled_delivers_low_immediately() {
+        let mut delivery = manager_with_digest(Severity::Low, None);
+        assert!(delivery.try_deliver(0, None).is_some());
+        assert!(delivery.digest_entries.is_empty());
+    }
+
+    #[test]
+    fn total_bytes_accuracy_after_record_success() {
+        let mut spool = BoundedSpool::new(make_config(10_000));
+        let env = make_envelope(Severity::Low, "low-001");
+        let expected_size = serde_json::to_string(&env)
+            .map(|s| s.len() as u64)
+            .unwrap_or(0);
+        spool.enqueue(env).expect("enqueue");
+        assert_eq!(spool.total_bytes, expected_size);
+
+        // Record success on idx 0
+        spool.record_success(0);
+        assert_eq!(
+            spool.total_bytes, 0,
+            "total_bytes should be 0 after removal"
+        );
+        assert!(spool.entries.is_empty());
+    }
+}

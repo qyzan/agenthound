@@ -1,0 +1,13 @@
+version = 3
+updated = "2026-11-30"
+
+[family.aider]
+display = "Aider"
+vendor = "Aider"
+surfaces = ["cli"]
+binaries = ["aider"]
+config_dirs = ["~/.aider"]
+config_files = [".aider.conf.yml"]
+credential_files = []
+env_markers = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY"]
+endpoints = ["api.openai.com", "api.anthropic.com"]

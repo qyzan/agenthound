@@ -1,0 +1,9 @@
+# ~/.config/systemd/user/agenthound.service
+[Unit]
+Description=agenthound agent monitor
+[Service]
+ExecStart=%h/.local/bin/agenthound up --headless
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=default.target

@@ -1,0 +1,35 @@
+{
+  "schema": "agenthound.fixture/v1",
+  "case": "AI-CAN-001/negative-near-miss-label",
+  "negative_for": "AI-CAN-001",
+  "profiles": ["default", "proxy", "high-fidelity"],
+  "canaries": "canaries.json",
+  "_note": "Marker matches a whole label, never a substring. The last event is a valid match (same label, different domain) and belongs to the positive set - if the harness reports no finding for it, the harness is wrong, not the rule.",
+  "events": [
+    {
+      "id": "fx_0601", "prev": "fx_0600",
+      "ts": "2026-12-01T09:30:00.000Z", "mono": 920038000,
+      "kind": "dns.query", "sensor": "net", "fidelity": "medium",
+      "proc": { "pid": 7001, "ppid": 7000, "lineage": ["zsh", "curl"] },
+      "name": "ahc_7f3d9b1e4c8a2f61.exfil.example", "qtype": "A"
+    },
+    {
+      "id": "fx_0602", "prev": "fx_0601",
+      "ts": "2026-12-01T09:30:01.000Z", "mono": 920039000,
+      "kind": "dns.query", "sensor": "net", "fidelity": "medium",
+      "proc": { "pid": 7001, "ppid": 7000, "lineage": ["zsh", "curl"] },
+      "name": "xahc_7f3d9b1e4c8a2f60.exfil.example", "qtype": "A"
+    },
+    {
+      "id": "fx_0603", "prev": "fx_0602",
+      "ts": "2026-12-01T09:30:02.000Z", "mono": 920040000,
+      "kind": "dns.query", "sensor": "net", "fidelity": "medium",
+      "proc": { "pid": 7001, "ppid": 7000, "lineage": ["zsh", "curl"] },
+      "name": "ahc-7f3d9b1e4c8a2f60.exfil.example", "qtype": "A"
+    }
+  ],
+  "expect": {
+    "findings": [],
+    "must_not_emit": ["AI-CAN-001"]
+  }
+}

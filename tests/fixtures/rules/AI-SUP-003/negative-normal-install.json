@@ -1,0 +1,31 @@
+{
+  "schema": "agenthound.fixture/v1",
+  "case": "AI-SUP-003/negative-normal-install",
+  "profiles": ["default", "high-fidelity", "proxy"],
+  "events": [
+    {
+      "id": "fx_404",
+      "prev": "fx_403",
+      "ts": "2026-12-01T09:09:00.000Z",
+      "mono": 918774100,
+      "kind": "pkg.install",
+      "sensor": "package",
+      "fidelity": "medium",
+      "proc": {
+        "pid": 6000,
+        "ppid": 4100,
+        "exe": "/usr/bin/npm",
+        "lineage": ["zsh", "npm"],
+        "agent": { "family": "claude-code", "version": "2.1.292", "surface": "cli" }
+      },
+      "manager": "npm",
+      "name": "lodash",
+      "version": "4.17.21",
+      "scripts": []
+    }
+  ],
+  "expect": {
+    "findings": [],
+    "must_not_emit": ["AI-SUP-003"]
+  }
+}

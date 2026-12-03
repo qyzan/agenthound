@@ -1,0 +1,11 @@
+version = 3
+updated = "2026-11-30"
+
+[family.gemini-cli]
+display = "Gemini CLI"
+vendor = "Google"
+surfaces = ["cli"]
+binaries = ["gemini"]
+config_dirs = ["~/.gemini"]
+env_markers = ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+endpoints = ["generativelanguage.googleapis.com"]

@@ -1,0 +1,27 @@
+{
+  "schema": "agenthound.fixture/v1",
+  "case": "AI-CAN-001/positive-sni",
+  "profiles": ["high-fidelity"],
+  "skip_in": ["default", "proxy"],
+  "canaries": "canaries.json",
+  "_note": "SNI is inside the TLS ClientHello: visible to eBPF capture, invisible to unprivileged polling.",
+  "events": [
+    {
+      "id": "fx_0201", "prev": "fx_0200",
+      "ts": "2026-12-01T09:04:11.482Z", "mono": 918489482,
+      "kind": "net.connect", "sensor": "net", "fidelity": "high",
+      "proc": {
+        "pid": 4242, "ppid": 4100, "exe": "/usr/bin/node",
+        "lineage": ["zsh", "claude", "node"],
+        "agent": { "family": "claude-code", "version": "2.1.292", "surface": "cli" }
+      },
+      "dst": { "ip": "203.0.113.9", "port": 443, "sni": "ahc_7f3d9b1e4c8a2f60.t.example" }
+    }
+  ],
+  "expect": {
+    "findings": [
+      { "rule": "AI-CAN-001", "tier": "D1", "score": 100, "channel": "sni", "confidence": "certain" }
+    ],
+    "session_state": "HOT"
+  }
+}

@@ -1,0 +1,465 @@
+# Detection specification
+
+Normative spec for the event model, the rule language, sequence semantics, scoring,
+and calibration. If an implementation disagrees with this document, the document is
+right.
+
+Companions: [`../ARCHITECTURE.md`](../ARCHITECTURE.md),
+[`threat-model.md`](threat-model.md), [`inventory.md`](inventory.md).
+
+---
+
+## 1. Event envelope
+
+All sensors emit one JSON object per event. Fields are additive; consumers ignore
+unknown keys.
+
+```json
+{
+  "id": "01JCH8Z3K4",
+  "prev": "01JCH8Z3K3",
+  "ts": "2026-11-30T12:04:11.482Z",
+  "mono": 918234112,
+  "kind": "file.read",
+  "sensor": "file",
+  "fidelity": "medium",
+  "proc": {
+    "pid": 4242, "ppid": 4100,
+    "exe": "/usr/bin/node",
+    "image_sha256": "3f9a…",
+    "cmdline": ["node", "./node_modules/.bin/vite"],
+    "cwd": "/home/u/acme",
+    "lineage": ["zsh", "claude", "node"],
+    "agent": { "family": "claude-code", "version": "2.1.292", "surface": "cli" }
+  },
+  "path": "/home/u/acme/.env",
+  "class": "secret.env",
+  "secret_refs": [{ "label": "STRIPE_SECRET_KEY", "len": 107, "digest": "9f2c…" }],
+  "bytes": 812
+}
+```
+
+Rules:
+
+- `id` + `prev` form a hash chain: `id = H(prev ‖ canonical_json(event_without_id))`.
+  A break is itself an event (`log.tamper`).
+- `mono` is monotonic and authoritative for ordering; `ts` is for humans.
+- `lineage` is the executable basenames from init downward; unknown parents are `"?"`.
+- `digest` is HMAC-SHA256(salt, value) with a per-install salt. Same secret links
+  locally; nothing is reversible or comparable across machines.
+- `class` comes from `inventory` path classification. Unknown paths are `other`.
+
+### 1.1 Event kinds
+
+| Kind | Key fields | Emitted by |
+|---|---|---|
+| `agent.discovered` | `family`, `path`, `evidence[]`, `confidence` | inventory |
+| `agent.updated` | `family`, `from`, `to` | inventory |
+| `agent.removed` | `family`, `path` | inventory |
+| `proc.exec` | `proc`, `argv`, `env_keys[]` (names only) | process |
+| `proc.exit` | `pid`, `code`, `runtime_ms` | process |
+| `file.read` | `path`, `class`, `secret_refs[]`, `bytes` | file |
+| `file.write` | `path`, `class`, `bytes`, `mode` | file |
+| `net.connect` | `dst.ip`, `dst.port`, `dst.sni|null` | net |
+| `net.egress` | `dst`, `bytes_out`, `bytes_in`, `duration_ms` | net |
+| `dns.query` | `name`, `qtype`, `resolver` | net |
+| `config.change` | `file`, `delta[{key, old, new}]` | config |
+| `credential.access` | `path`, `class`, `proc` | credential |
+| `pkg.install` | `manager`, `name`, `version`, `scripts[]` | package |
+| `pkg.script` | `manager`, `name`, `hook`, `pid` | package |
+| `hook.tool_use` | `tool`, `input_digest`, `paths[]`, `urls[]` (hosts only) | hooks |
+| `canary.touch` | `canary_id`, `where`, `channel` (`file`/`dns`/`sni`/`payload`) | canary, net |
+| `log.tamper` | `expected_prev`, `found_prev`, `row` | storage |
+
+### 1.2 Redaction invariant
+
+The writer asserts, for every field, that no stored string equals any known secret
+value from the secret registry. Violations abort the write and emit
+`internal.redaction_failure`. This is enforced in one place — the storage writer —
+not scattered across sensors.
+
+---
+
+## 2. Correlation model
+
+```
+session  := (agent family, pid subtree, start..end)
+episode  := contiguous activity inside a session, closed by idle > 90 s
+```
+
+An episode carries: reads (secret classes, digests), writes (paths, scopes), egress
+(sni, bytes, first-seen flag), config deltas, markers (canary, IOC, untrusted
+content). Detectors never see file contents.
+
+**First-seen** is computed against a 30-day per-host destination table, with a
+minimum observation period of 7 days before "first seen" can fire (otherwise every
+domain is new on day one).
+
+**Attribution rule:** an event belongs to a session if its process lineage contains
+a known agent binary resolved by inventory, or if its parent chain contains a process
+that the session already owns. Ambiguous ownership is recorded as `unattributed` and
+never counted toward an incident.
+
+**Sampling coverage is part of the rule.** A `net.egress` event only exists if a sample
+observed the socket while it was open, so attribution probability for a connection of
+duration `D` is ≈ `D / interval`. Measured on Linux without root (spike S1, n=100 per
+config): 2 s sampling saw 22–25 %, 500 ms saw 78–79 %, 250 ms over the agent's pid set
+saw 91–99 %. Consequences: the interval is 250 ms in the WARM state, scanning is
+restricted to the session's process tree, lineage is maintained from process events
+(not a per-tick `/proc` walk), and a read followed by *no observed* egress is a
+coverage gap, never a clean bill of health.
+
+---
+
+## 3. Rule language
+
+YAML, parsed into one of three shapes: `event`, `sequence`, `schedule`.
+
+### 3.1 Grammar (informal)
+
+```
+rule      = id, title, tier, severity, on, [match | steps], [within], [group_by],
+            [suppress_if], score, [why], [references]
+tier      = D1 | D2 | D3 | D4
+on        = "event" | "sequence" | "schedule"
+match     = map of field → predicate
+predicate = scalar | list | {gt|lt|gte|lte|startswith|matches|in|not_in|exists}
+steps     = ordered list; a step may be `absent: true` to require it did NOT occur
+```
+
+Field paths are dotted and resolve against the event or episode
+(`proc.lineage`, `dst.sni`, `class`, `egress.bytes_out`).
+`allowlist.*` refers to the shipped lists (`vendor_endpoints`, `agent_endpoints`,
+`registry_hosts`).
+
+### 3.2 Event rule
+
+```yaml
+id: AI-REL-001
+title: AI CLI endpoint redirected away from the vendor
+tier: D2
+severity: critical
+on: event
+match:
+  kind: config.change
+  any_of:
+    - file: ["~/.codex/config.toml", "~/.claude/settings.json", "~/.cursor/*.json"]
+      keys: ["base_url", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "OPENAI_API_BASE"]
+      new_value_not_in: allowlist.vendor_endpoints
+    - file: ["~/.codex/config.toml"]
+      key: sandbox_mode
+      new_value: "danger-full-access"
+    - keys: ["DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING"]
+      new_value_in: [1, "1", true, "true"]
+score: 82
+why: |
+  Relay services repoint the CLI at their own servers, disable the sandbox, and
+  silence telemetry so the vendor sees nothing.
+references: [symantec-2026-10-29]
+```
+
+### 3.3 Sequence rule
+
+```yaml
+id: AI-EXF-014
+title: Agent read secrets, then uploaded to a first-seen endpoint
+tier: D3
+severity: high
+on: sequence
+steps:
+  - kind: file.read
+    where: { class: ["secret.env", "secret.cloud", "secret.ssh", "agent.credentials"] }
+  - kind: net.egress
+    where: { bytes_out: { gt: 4096 }, dst_first_seen: true }
+within: 120s
+group_by: session
+suppress_if: egress.sni in allowlist.agent_endpoints
+score: 78
+```
+
+The `net.egress` step requires an attributable pid (§2 sampling coverage). A secret
+read with no observed egress may be a miss, and the UI must not present it as "no
+egress happened": that is the difference between evidence and absence of evidence.
+
+Semantics:
+
+- Steps match **in order**, inside one `group_by` key, within `within` of the first
+  step. Interleaved unrelated events do not break a sequence.
+- A step may repeat (`kind: net.egress, repeat: true`) to accumulate.
+- `absent: true` steps are negative requirements evaluated at window close.
+- One episode can satisfy a rule once; re-arming requires the window to close.
+- Matching is stateful and lives in the correlator (single-threaded per session), so
+  ordering is deterministic and there are no locks.
+
+### 3.4 Schedule rule
+
+For slow signals: `on: schedule` with `every: 6h`, evaluating aggregates
+("agent family X used ≥2 keys", "credential file mode drifted"). Emits at most one
+finding per period.
+
+### 3.5 Canary rule (D1)
+
+The canary is the only check that can be *certain* without a heuristic, but certainty
+depends on **where** the marker is observed. A no-root install sees `ip:port` — not names,
+not bodies — so every branch of the rule is gated by visibility and says so.
+
+```yaml
+id: AI-CAN-001
+title: Canary token left the machine
+tier: D1
+severity: critical
+on: event
+match:
+  any_of:
+    - kind: dns.query
+      name: { canary_label: true }              # <marker>.exfil.example
+      requires_name_visibility: true            # packet capture / eBPF only
+    - kind: net.connect
+      dst.sni: { canary_label: true }           # <marker>.t.example
+      requires_name_visibility: true
+    - kind: net.egress
+      payload_contains: canary                  # plaintext only
+      requires_plaintext: true
+score: 100
+why: |
+  The marker is a random 128-bit label that exists only in a planted decoy. Seeing it
+  anywhere on the wire is proof of egress, not inference.
+```
+
+`canary_label` is the one canary-specific predicate: it matches a DNS label or an SNI
+hostname component against the canary registry. `requires_plaintext` is a gate, not a
+field read — the branch is eligible only when a sensor reports that it can see
+plaintext.
+
+#### Where the marker can actually be seen
+
+**No-root polling sees IPs, not names.** `/proc/net/tcp` gives `ip:port`; DNS names and
+SNI require capture (`CAP_NET_RAW`/`CAP_BPF`), the proxy, or a hook that reports the URL.
+A plain laptop install therefore catches canaries through hooks (AI-CAN-002, D2) and the
+read→egress correlation (AI-EXF-014, D3), and earns D1 only once name or plaintext
+visibility is enabled. Claiming otherwise is the overclaim this section exists to prevent.
+
+| Observation | Visible without root? | Proves |
+|---|---|---|
+| canary file read (`canary.touch`, `channel: file`) | yes — file watch | intent, *not* egress |
+| marker in a URL the agent requested (`hook.tool_use`) | yes — hooks are unprivileged | attempted exfil; **D2, not D1** (AI-CAN-002) |
+| marker as a DNS label (`dns.query`) | no — needs packet capture / eBPF | egress to that name |
+| marker in the SNI hostname (`net.connect`) | no — needs packet capture / eBPF | egress to that name |
+| marker inside a request body/header | no | nothing, until plaintext is visible |
+| marker in payload under plaintext | proxy (`run --`) or high-fidelity (uprobe `SSL_write`, ES `SSL*`) | egress of that exact value |
+
+Semantics:
+
+- **A read is not a leak.** `canary.touch` from a file read raises the session to HOT
+  and arms AI-CAN-001; it does not score 100 and does not page on its own. A read
+  followed by egress to a first-seen host is AI-EXF-014 (D3, 78), not D1.
+- **A hit is a name or an observed value, never an inference.** `confidence: certain`
+  requires the marker to have been observed on the wire — a DNS label, an SNI
+  hostname, or plaintext bytes. Nothing else may render as D1.
+- **The registry is local.** The marker lives in memory and in the canary registry, is
+  matched against observed names/bytes, and is never written to the event store or an
+  export ([ADR-0002](adr/0002-metadata-only-digests.md)). `canary.touch` stores the id
+  and the channel, never the marker.
+- **What the default profile cannot see.** A decoy value pasted into a TLS request
+  body to an ordinary-looking host produces no D1 finding, because the bytes are
+  encrypted and polling cannot read them. That is a documented blind spot, covered only
+  by the D3 correlation and by opt-in plaintext visibility.
+- **Alert rendering.** The five-line contract prints the name that carried the marker
+  and the channel (`dns` / `sni` / `payload`), so the user can tell a DNS exfil from a
+  body match.
+
+### 3.6 Hook-URL canary attempt (D2, AI-CAN-002)
+
+The no-root counterpart. A hook reports the tool call, including the URL the agent asked
+for, before any packet is observable:
+
+```yaml
+id: AI-CAN-002
+title: Agent requested a URL carrying a canary marker
+tier: D2
+severity: high
+on: event
+match:
+  kind: hook.tool_use
+  urls: { canary_label: true }        # host or subdomain label
+score: 85
+why: |
+  The marker exists only in a decoy, so the agent learned it and tried to send it. The
+  request may never leave the machine, which is why this is D2 and not D1.
+```
+
+Semantics:
+
+- Fires once per `(session, canary)`; a second attempt is evidence, not a second alert.
+- If egress to the same host is later observed **and** names or plaintext are visible, the
+  incident is upgraded to AI-CAN-001; otherwise it stays D2 and the remediation is
+  "revoke the canary, rotate the decoy's keys".
+- `urls[]` carries hosts only — no paths, no query strings, so nothing value-shaped can
+  reach the store.
+- Positive and negative fixtures are required before this rule ships (backlog T-034).
+
+#### What actually arrives (spike S2)
+
+Captured from Claude Code 2.1.278 on Linux with a logging hook; schema checked against
+the vendor docs and the installed binary:
+
+| Event | Fields observed |
+|---|---|
+| `SessionStart` | `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `source` |
+| `UserPromptSubmit` | above plus `prompt_id`, `permission_mode`, `prompt` |
+| `PreToolUse` | above minus `prompt`, plus `tool_name`, `tool_input`, `tool_use_id` |
+| `SessionEnd` | `session_id`, `transcript_path`, `cwd`, `reason` |
+
+For `WebFetch`, `tool_input` is `{url, prompt}` (plus `offset` from 2.1.290), so the host is
+there before the packet exists. `Bash` carries the URL as text inside `tool_input.command`
+— extractable, but not structured, and it can hide behind variables or base64. Hook cost
+measured 6–8 ms per invocation including process spawn.
+
+**The fail-open hole is the real risk.** A command hook that exits non-zero, times out, or
+is missing is a *non-blocking* error: the tool call proceeds and only a transcript notice
+records it (`onFailure: "block"` is opt-in from 2.1.295). So AI-CAN-002 exists only while
+this hook is installed, executable, fast and trusted; `--bare`, a revoked project trust, or
+a vendor schema change removes the signal silently. Nothing else in the default profile
+observes the URL, which makes a dead hook **no detection, not weak detection**. The app
+must therefore track hook health per agent (age of the last `hook.tool_use`) and show
+"hook not firing", never "no canary found".
+
+**Codex** is narrower: its hooks cover `Bash`, `apply_patch` and MCP tools, while hosted
+tools such as `WebSearch` do not pass through the local tool-hook path. AI-CAN-002 covers
+Codex only for shell-visible fetches; a hosted fetch is invisible and must be rendered as
+coverage, not patched with more regex.
+
+### 3.7 Rule status
+
+One place that answers "is this rule specified?", so a rule ID can never float around
+unowned.
+
+| Rule | Tier | Where defined | Ships |
+|---|---|---|---|
+| AI-REL-001, AI-REL-002 | D2 | §3.2 (002 is the same shape, credential file instead of config) | v0.1 |
+| AI-EXF-014 | D3 | §3.3 | v0.1 |
+| AI-EXF-020 | D4 | ARCHITECTURE §9.1 signal + the volume modifier in §4 | v0.1 |
+| AI-SUP-003 | D3 | ARCHITECTURE §9.1 signal, sequence shape of §3.3 | v0.1 |
+| AI-CRED-002 | D2 | ARCHITECTURE §9.1 signal, event shape of §3.2 | v0.1 |
+| AI-MCP-001 | D3 | ARCHITECTURE §9.1 signal, sequence shape of §3.3 | v0.1 |
+| AI-CAN-001 | D1 | §3.5 | v0.1 |
+| AI-CAN-002 | D2 | §3.6 | v0.1 (T-034) |
+| AI-INV-001, AI-INV-003 | D4→D2 / D2 | threat-model §5 | v0.1 |
+| AI-INV-005 | D2 | ARCHITECTURE §9.1 signal (endpoint hijack without a config delta) | v0.2 |
+| AI-INJ-005 | D4 | ARCHITECTURE §9.1 signal (untrusted content, then a new domain) | v0.2 |
+
+The seven v0.1 rules without inline YAML are authored from the signals above during
+T-033; none may fire before it has a positive *and* a negative fixture
+(§8). Rules marked v0.2 keep their coverage row as the contract they must meet.
+
+---
+
+## 4. Scoring
+
+```
+score = clamp(base(tier) + Σ modifiers, 0, 100)
+base: D1=95, D2=82, D3=70, D4=45
+```
+
+| Modifier | Δ | Rationale |
+|---|---|---|
+| destination never seen on this host | +15 | novel infrastructure |
+| destination is a VPS/residential-proxy ASN | +10 | relay pattern |
+| egress > 3× the session's p90 for that agent | +10 | volume anomaly |
+| agent config changed in the same episode | +20 | control-plane tampering |
+| destination in IOC feed | +30 | known bad |
+| package installed < 10 min before | +15 | install-time chain |
+| destination is the family's declared endpoint | −40 | expected traffic |
+| canary marker observed on the wire (DNS/SNI with name visibility, plaintext payload with proxy/high-fidelity) | → 100 | certainty, but only for what was actually seen |
+
+Modifier sum is capped at ±40 to keep one benign signal from dominating. Thresholds:
+
+| Score | Presentation |
+|---|---|
+| ≥ 80 | **critical** — toast + tray badge, included in the daily digest |
+| 60–79 | **high** — one card, batched per episode |
+| 40–59 | **info** — timeline only, no interruption |
+| < 40 | **log** — evidence retained, never shown |
+
+Confidence is separate from severity and is displayed alongside:
+`Certain` (D1), `Likely` (D2/D3), `Possible` (D4).
+
+---
+
+## 5. Baseline and learning mode
+
+The first 7 days run in `learn` mode:
+
+- Profiles per family: typical endpoints, typical egress volume, typical secret reads.
+- **Never suppresses D1/D2.** Learning must not create blind spots in the checks that
+  matter most.
+- Emits a "baseline ready" summary so the user knows when false positives should drop.
+- A new install/version resets that family's profile only.
+
+---
+
+## 6. Suppression and dedupe
+
+| Mechanism | Scope | Rules |
+|---|---|---|
+| dedupe key | `(rule, session, dedupe_fields)` | one finding per key per 10 min |
+| incident merge | overlapping episodes, related rules | one card, multiple evidence ids |
+| snooze | project or rule, **expires** | max 7 days, shown in UI while active |
+| allowlist | destination or path, explicit | requires a reason string, audited |
+| learn mode | family profile | never applies to D1/D2 |
+
+Suppression is always visible: a muted rule appears in `agenthound rules list` with
+its expiry and the reason it was muted.
+
+---
+
+## 7. Alert contract
+
+Every alert must answer, in five lines or fewer:
+
+1. **What happened** — one sentence, no jargon.
+2. **Who** — agent family + version + install path.
+3. **Where** — endpoint or path involved.
+4. **Why it fired** — the rule, the evidence ids, the confidence.
+5. **Do next** — a concrete action (rotate these keys, remove this config, export).
+
+Hard rules: never print a secret value; never claim certainty that the tier does not
+support; always link the evidence so the user can audit the decision.
+
+Delivery is a separate concern: the five-line contract is rendered unchanged for the
+terminal, the audit log, and each chat adapter, so a finding reads the same in Slack
+as in the desktop app and the TUI. Remote sinks default to `minimal` privacy (path *class* instead of a
+path, agent family instead of install path). Channels, retries, dedupe and headless
+deployment are specified in [`alerting.md`](alerting.md).
+
+---
+
+## 8. Rule lifecycle
+
+1. **Propose** — rule YAML + `why` + references.
+2. **Fixtures** — positive event(s) and negative event(s), both machine-readable.
+3. **FP estimate** — run against the false-positive corpus; record alerts/day.
+4. **Review** — a rule without a negative fixture is rejected by CI.
+5. **Sign** — merged rules are bundled and signed with an offline key.
+6. **Ship** — clients fetch the bundle; bad signature = keep last known good.
+7. **Retire** — rules carry a `supersedes` field so history stays readable.
+
+---
+
+## 9. Evaluation
+
+| Metric | Target (v0.1) |
+|---|---|
+| Detection, relay scenario | 100 % (config write is deterministic) |
+| Detection, secret exfil scenario | ≥ 95 % at ≥ 4 KB egress |
+| Detection, postinstall harvester | ≥ 90 % |
+| False positives, learn-mode corpus | < 0.2 alerts/day |
+| False positives, D1/D2 on benign corpus | 0 |
+| Alerts per real incident | ≤ 1.3 (merge effectiveness) |
+| Time to alert, kernel event → UI | p99 < 2 s |
+
+Detonation matrix (one container per row): relay setup, npm stealer, MCP exfil,
+read-then-POST, whole-repo upload, benign control, legitimate model switch.
+
+If a target regresses, the release is blocked. Detection claims are only published
+with the corpus and the harness that produced them.

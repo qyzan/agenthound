@@ -1,0 +1,10 @@
+version = 3
+updated = "2026-11-30"
+
+[family.cursor]
+display = "Cursor"
+vendor = "Anysphere"
+surfaces = ["ide"]
+process_patterns = ["(^|/)Cursor$", "cursor-agent"]
+config_dirs = ["~/.cursor", "~/Library/Application Support/Cursor"]
+endpoints = ["api.cursor.sh", "api2.cursor.sh"]

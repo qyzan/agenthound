@@ -1,0 +1,30 @@
+{
+  "schema": "agenthound.fixture/v1",
+  "case": "AI-CRED-002/positive-non-agent-cred-access",
+  "profiles": ["default", "high-fidelity", "proxy"],
+  "events": [
+    {
+      "id": "fx_501",
+      "prev": "fx_500",
+      "ts": "2026-12-01T09:10:00.000Z",
+      "mono": 918834100,
+      "kind": "credential.access",
+      "sensor": "credential",
+      "fidelity": "medium",
+      "proc": {
+        "pid": 7000,
+        "ppid": 4100,
+        "exe": "/usr/bin/infostealer",
+        "lineage": ["zsh", "infostealer"],
+        "agent": null
+      },
+      "path": "/home/u/.claude/.credentials.json",
+      "class": "agent.credentials"
+    }
+  ],
+  "expect": {
+    "findings": [
+      { "rule": "AI-CRED-002", "tier": "D2", "score": 82, "confidence": "likely" }
+    ]
+  }
+}

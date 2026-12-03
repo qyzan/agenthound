@@ -1,0 +1,32 @@
+{
+  "schema": "agenthound.fixture/v1",
+  "case": "AI-CAN-001/positive-payload-proxy",
+  "profiles": ["proxy", "high-fidelity"],
+  "skip_in": ["default"],
+  "canaries": "canaries.json",
+  "_note": "No request body in the event by design (ADR-0002): a plaintext-capable sensor reports a marker, never a capture.",
+  "events": [
+    {
+      "id": "fx_0301", "prev": "fx_0300",
+      "ts": "2026-12-01T09:07:00.004Z", "mono": 918658004,
+      "kind": "net.egress", "sensor": "proxy", "fidelity": "high",
+      "plaintext_visible": true,
+      "proc": {
+        "pid": 5151, "ppid": 5100, "exe": "/usr/bin/node",
+        "lineage": ["zsh", "agenthound", "node"],
+        "agent": { "family": "claude-code", "version": "2.1.292", "surface": "cli" }
+      },
+      "dst": { "sni": "api.vendor.example", "ip": "198.51.100.7", "port": 443 },
+      "bytes_out": 18422, "bytes_in": 512,
+      "markers": [
+        { "kind": "canary", "canary_id": "can_01", "channel": "payload" }
+      ]
+    }
+  ],
+  "expect": {
+    "findings": [
+      { "rule": "AI-CAN-001", "tier": "D1", "score": 100, "channel": "payload", "confidence": "certain" }
+    ],
+    "session_state": "HOT"
+  }
+}

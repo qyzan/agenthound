@@ -1,0 +1,45 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # `rust-toolchain.toml` pins a stable release that rust-analyzer supports, so these are
+  # the gates a PR has to pass.
+  check:
+    name: fmt + clippy + test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show toolchain
+        run: rustc -Vv && cargo -V
+      - name: fmt
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --workspace -- -D warnings
+      - name: test
+        run: cargo test --workspace
+
+  # MSRV is `rust-version` in Cargo.toml (1.85). The pinned dev toolchain is newer, so the
+  # floor gets its own job: it must compile, and it does not format or lint.
+  msrv:
+    name: MSRV 1.85
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the MSRV toolchain
+        run: rustup toolchain install 1.85.0 --profile minimal
+      - name: check
+        run: cargo +1.85.0 check --workspace --all-targets

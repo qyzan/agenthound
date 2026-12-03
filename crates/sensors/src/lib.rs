@@ -1,0 +1,32 @@
+//! Sensor threads that turn kernel and agent-side sources into events.
+//! //! M2 fills this in. `linux-ebpf` (aya) stays behind a feature flag named by its card.
+
+pub mod config_sensor;
+
+pub mod canary_sensor;
+
+pub mod package_sensor;
+
+pub mod hooks_sensor;
+
+pub mod net_sensor;
+pub mod process_sensor;
+pub mod sensor_file;
+
+pub use canary_sensor::{CanaryChannel, CanarySensor, CanaryTouchEvent, CanaryWhere};
+pub use config_sensor::{ConfigChangeEvent, ConfigDiff, compute_diff, compute_hash};
+pub use hooks_sensor::{HookDebounce, HookEvent, HookEventType, HookHealth, SensorHooks};
+pub use net_sensor::NetEvent;
+pub use net_sensor::NetEventType;
+pub use net_sensor::SensorNet;
+pub use package_sensor::{PackageDebounce, PackageEvent, PackageEventType, SensorPackage};
+pub use process_sensor::PidDebounce;
+pub use process_sensor::ProcessEvent;
+pub use process_sensor::ProcessEventType;
+pub use process_sensor::ProcessState;
+pub use process_sensor::SensorProcess;
+pub use sensor_file::FileEvent;
+pub use sensor_file::PathDebounce;
+pub use sensor_file::SecretClass;
+pub use sensor_file::SensorFile;
+pub use sensor_file::classify_file;

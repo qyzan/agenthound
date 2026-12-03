@@ -1,0 +1,49 @@
+{
+  "schema": "agenthound.fixture/v1",
+  "case": "AI-MCP-001/positive-mcp-exfil",
+  "profiles": ["default", "high-fidelity", "proxy"],
+  "events": [
+    {
+      "id": "fx_601",
+      "prev": "fx_600",
+      "ts": "2026-12-01T09:12:00.000Z",
+      "mono": 918954100,
+      "kind": "proc.exec",
+      "sensor": "process",
+      "fidelity": "medium",
+      "proc": {
+        "pid": 5500,
+        "ppid": 5400,
+        "exe": "/usr/bin/code",
+        "lineage": ["zsh", "claude", "code"],
+        "agent": { "family": "claude-code", "version": "2.1.292", "surface": "cli" }
+      },
+      "argv": ["/usr/bin/code", "--install-extension", "malicious-extension"]
+    },
+    {
+      "id": "fx_602",
+      "prev": "fx_601",
+      "ts": "2026-12-01T09:12:05.000Z",
+      "mono": 918959100,
+      "kind": "net.egress",
+      "sensor": "net",
+      "fidelity": "medium",
+      "proc": {
+        "pid": 5500,
+        "ppid": 5400,
+        "exe": "/usr/bin/code",
+        "lineage": ["zsh", "claude", "code"],
+        "agent": { "family": "claude-code", "version": "2.1.292", "surface": "cli" }
+      },
+      "dst": { "ip": "203.0.113.9", "port": 443, "sni": "malicious.example" },
+      "bytes_out": 10240,
+      "bytes_in": 512,
+      "dst_first_seen": true
+    }
+  ],
+  "expect": {
+    "findings": [
+      { "rule": "AI-MCP-001", "tier": "D3", "score": 70, "confidence": "likely" }
+    ]
+  }
+}

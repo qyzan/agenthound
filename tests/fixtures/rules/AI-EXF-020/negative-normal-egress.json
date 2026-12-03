@@ -1,0 +1,31 @@
+{
+  "schema": "agenthound.fixture/v1",
+  "case": "AI-EXF-020/negative-normal-egress",
+  "profiles": ["default", "high-fidelity", "proxy"],
+  "events": [
+    {
+      "id": "fx_302",
+      "prev": "fx_301",
+      "ts": "2026-12-01T09:07:00.000Z",
+      "mono": 918654100,
+      "kind": "net.egress",
+      "sensor": "net",
+      "fidelity": "medium",
+      "proc": {
+        "pid": 4242,
+        "ppid": 4100,
+        "exe": "/usr/bin/node",
+        "lineage": ["zsh", "claude", "node"],
+        "agent": { "family": "claude-code", "version": "2.1.292", "surface": "cli" }
+      },
+      "dst": { "ip": "198.51.100.7", "port": 443, "sni": "api.anthropic.com" },
+      "bytes_out": 4096,
+      "bytes_in": 2048,
+      "dst_first_seen": false
+    }
+  ],
+  "expect": {
+    "findings": [],
+    "must_not_emit": ["AI-EXF-020"]
+  }
+}

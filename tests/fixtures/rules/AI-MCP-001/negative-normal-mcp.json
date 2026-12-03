@@ -1,0 +1,31 @@
+{
+  "schema": "agenthound.fixture/v1",
+  "case": "AI-MCP-001/negative-normal-mcp",
+  "profiles": ["default", "high-fidelity", "proxy"],
+  "events": [
+    {
+      "id": "fx_603",
+      "prev": "fx_602",
+      "ts": "2026-12-01T09:13:00.000Z",
+      "mono": 919014100,
+      "kind": "net.egress",
+      "sensor": "net",
+      "fidelity": "medium",
+      "proc": {
+        "pid": 4242,
+        "ppid": 4100,
+        "exe": "/usr/bin/node",
+        "lineage": ["zsh", "claude", "node"],
+        "agent": { "family": "claude-code", "version": "2.1.292", "surface": "cli" }
+      },
+      "dst": { "ip": "198.51.100.7", "port": 443, "sni": "api.anthropic.com" },
+      "bytes_out": 2048,
+      "bytes_in": 1024,
+      "dst_first_seen": false
+    }
+  ],
+  "expect": {
+    "findings": [],
+    "must_not_emit": ["AI-MCP-001"]
+  }
+}

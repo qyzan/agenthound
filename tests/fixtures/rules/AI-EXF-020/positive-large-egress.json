@@ -1,0 +1,32 @@
+{
+  "schema": "agenthound.fixture/v1",
+  "case": "AI-EXF-020/positive-large-egress",
+  "profiles": ["default", "high-fidelity", "proxy"],
+  "events": [
+    {
+      "id": "fx_301",
+      "prev": "fx_300",
+      "ts": "2026-12-01T09:06:00.000Z",
+      "mono": 918594100,
+      "kind": "net.egress",
+      "sensor": "net",
+      "fidelity": "medium",
+      "proc": {
+        "pid": 4242,
+        "ppid": 4100,
+        "exe": "/usr/bin/node",
+        "lineage": ["zsh", "claude", "node"],
+        "agent": { "family": "claude-code", "version": "2.1.292", "surface": "cli" }
+      },
+      "dst": { "ip": "203.0.113.9", "port": 443, "sni": "api.relay.example" },
+      "bytes_out": 5000000,
+      "bytes_in": 512,
+      "dst_first_seen": true
+    }
+  ],
+  "expect": {
+    "findings": [
+      { "rule": "AI-EXF-020", "tier": "D4", "score": 45, "confidence": "possible" }
+    ]
+  }
+}

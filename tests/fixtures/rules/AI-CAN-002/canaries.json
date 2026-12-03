@@ -1,0 +1,12 @@
+{
+  "schema": "agenthound.canaries/v1",
+  "canaries": [
+    {
+      "id": "can_01",
+      "label": "AH_DECOY_STRIPE",
+      "marker": "ahc_7f3d9b1e4c8a2f60",
+      "planted_in": ["~/.env.decoy"],
+      "planted_at": "2026-11-30T08:00:00Z"
+    }
+  ]
+}

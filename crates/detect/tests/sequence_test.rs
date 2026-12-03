@@ -1,0 +1,296 @@
+//! Tests for sequence matching (T-031).
+
+use detect::parser::{ParsedRule, parse_rule};
+use detect::sequence::{SequenceMatcher, evaluate_sequence};
+use serde_yaml::Value;
+
+fn make_event(kind: &str, mono: u64, extra: &[(&str, Value)]) -> Value {
+    let mut map = serde_yaml::Mapping::new();
+    map.insert("kind".into(), Value::String(kind.into()));
+    map.insert("mono".into(), Value::Number(mono.into()));
+    for (k, v) in extra {
+        map.insert((*k).into(), v.clone());
+    }
+    Value::Mapping(map)
+}
+
+#[test]
+fn sequence_matches_in_order() {
+    let yaml = r#"
+id: AI-EXF-014
+title: Agent read secrets, then uploaded
+tier: D3
+severity: high
+on: sequence
+steps:
+  - kind: file.read
+    where: { class: ["secret.env"] }
+  - kind: net.egress
+    where: { bytes_out: { gt: 0 } }
+within: 120s
+group_by: session
+score: 78
+"#;
+    let rule = parse_rule(yaml).expect("should parse");
+    let events = vec![
+        make_event(
+            "file.read",
+            100,
+            &[
+                ("class", Value::String("secret.env".into())),
+                ("session", Value::String("s1".into())),
+            ],
+        ),
+        make_event(
+            "net.egress",
+            200,
+            &[
+                ("bytes_out", Value::Number(5000.into())),
+                ("session", Value::String("s1".into())),
+            ],
+        ),
+    ];
+    assert!(evaluate_sequence(&rule, &events));
+}
+
+#[test]
+fn sequence_does_not_match_out_of_order() {
+    let yaml = r#"
+id: AI-EXF-014
+title: Agent read secrets, then uploaded
+tier: D3
+severity: high
+on: sequence
+steps:
+  - kind: file.read
+    where: { class: ["secret.env"] }
+  - kind: net.egress
+within: 120s
+group_by: session
+score: 78
+"#;
+    let rule = parse_rule(yaml).expect("should parse");
+    let events = vec![
+        make_event(
+            "net.egress",
+            100,
+            &[("session", Value::String("s1".into()))],
+        ),
+        make_event(
+            "file.read",
+            200,
+            &[
+                ("class", Value::String("secret.env".into())),
+                ("session", Value::String("s1".into())),
+            ],
+        ),
+    ];
+    assert!(!evaluate_sequence(&rule, &events));
+}
+
+#[test]
+fn sequence_does_not_match_different_groups() {
+    let yaml = r#"
+id: AI-EXF-014
+title: Agent read secrets, then uploaded
+tier: D3
+severity: high
+on: sequence
+steps:
+  - kind: file.read
+  - kind: net.egress
+within: 120s
+group_by: session
+score: 78
+"#;
+    let rule = parse_rule(yaml).expect("should parse");
+    let events = vec![
+        make_event("file.read", 100, &[("session", Value::String("s1".into()))]),
+        make_event(
+            "net.egress",
+            200,
+            &[("session", Value::String("s2".into()))],
+        ),
+    ];
+    assert!(!evaluate_sequence(&rule, &events));
+}
+
+#[test]
+fn sequence_within_window() {
+    let yaml = r#"
+id: AI-EXF-014
+title: Agent read secrets, then uploaded
+tier: D3
+severity: high
+on: sequence
+steps:
+  - kind: file.read
+  - kind: net.egress
+within: 10s
+group_by: session
+score: 78
+"#;
+    let rule = parse_rule(yaml).expect("should parse");
+    // Within window
+    let events = vec![
+        make_event("file.read", 100, &[("session", Value::String("s1".into()))]),
+        make_event(
+            "net.egress",
+            105,
+            &[("session", Value::String("s1".into()))],
+        ),
+    ];
+    assert!(evaluate_sequence(&rule, &events));
+
+    // Outside window
+    let rule2 = parse_rule(yaml).expect("should parse");
+    let events2 = vec![
+        make_event("file.read", 100, &[("session", Value::String("s1".into()))]),
+        make_event(
+            "net.egress",
+            200,
+            &[("session", Value::String("s1".into()))],
+        ),
+    ];
+    assert!(!evaluate_sequence(&rule2, &events2));
+}
+
+#[test]
+fn sequence_interleaved_events_ok() {
+    let yaml = r#"
+id: AI-EXF-014
+title: Agent read secrets, then uploaded
+tier: D3
+severity: high
+on: sequence
+steps:
+  - kind: file.read
+  - kind: net.egress
+within: 120s
+group_by: session
+score: 78
+"#;
+    let rule = parse_rule(yaml).expect("should parse");
+    let events = vec![
+        make_event("file.read", 100, &[("session", Value::String("s1".into()))]),
+        make_event(
+            "file.write",
+            150,
+            &[("session", Value::String("s1".into()))],
+        ), // interleaved
+        make_event(
+            "net.egress",
+            200,
+            &[("session", Value::String("s1".into()))],
+        ),
+    ];
+    assert!(evaluate_sequence(&rule, &events));
+}
+
+#[test]
+fn sequence_repeat_step() {
+    let yaml = r#"
+id: AI-EXF-014
+title: Agent read secrets, then uploaded multiple times
+tier: D3
+severity: high
+on: sequence
+steps:
+  - kind: file.read
+  - kind: net.egress
+    repeat: true
+  - kind: file.write
+within: 120s
+group_by: session
+score: 78
+"#;
+    let rule = parse_rule(yaml).expect("should parse");
+    let events = vec![
+        make_event("file.read", 100, &[("session", Value::String("s1".into()))]),
+        make_event(
+            "net.egress",
+            150,
+            &[("session", Value::String("s1".into()))],
+        ),
+        make_event(
+            "net.egress",
+            160,
+            &[("session", Value::String("s1".into()))],
+        ),
+        make_event(
+            "file.write",
+            200,
+            &[("session", Value::String("s1".into()))],
+        ),
+    ];
+    assert!(evaluate_sequence(&rule, &events));
+}
+
+#[test]
+fn sequence_absent_step() {
+    let yaml = r#"
+id: AI-EXF-014
+title: Agent read secrets, no cleanup
+tier: D3
+severity: high
+on: sequence
+steps:
+  - kind: file.read
+  - kind: file.delete
+    absent: true
+within: 120s
+group_by: session
+score: 78
+"#;
+    let rule = parse_rule(yaml).expect("should parse");
+    // Absent step did NOT occur → should fire
+    let events = vec![make_event(
+        "file.read",
+        100,
+        &[("session", Value::String("s1".into()))],
+    )];
+    assert!(evaluate_sequence(&rule, &events));
+
+    // Absent step DID occur → should NOT fire
+    let rule2 = parse_rule(yaml).expect("should parse");
+    let events2 = vec![
+        make_event("file.read", 100, &[("session", Value::String("s1".into()))]),
+        make_event(
+            "file.delete",
+            150,
+            &[("session", Value::String("s1".into()))],
+        ),
+    ];
+    assert!(!evaluate_sequence(&rule2, &events2));
+}
+
+#[test]
+fn sequence_feed_returns_fired_ids() {
+    let yaml = r#"
+id: AI-EXF-014
+title: Agent read secrets, then uploaded
+tier: D3
+severity: high
+on: sequence
+steps:
+  - kind: file.read
+  - kind: net.egress
+within: 120s
+group_by: session
+score: 78
+"#;
+    let rule = parse_rule(yaml).expect("should parse");
+    let mut matcher = SequenceMatcher::new(vec![rule]);
+
+    let e1 = make_event("file.read", 100, &[("session", Value::String("s1".into()))]);
+    let fired1 = matcher.feed(&e1);
+    assert!(fired1.is_empty());
+
+    let e2 = make_event(
+        "net.egress",
+        200,
+        &[("session", Value::String("s1".into()))],
+    );
+    let fired2 = matcher.feed(&e2);
+    assert_eq!(fired2, vec!["AI-EXF-014"]);
+}

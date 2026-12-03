@@ -1,0 +1,51 @@
+{
+  "schema": "agenthound.fixture/v1",
+  "case": "AI-EXF-014/positive-read-then-egress",
+  "profiles": ["default", "high-fidelity", "proxy"],
+  "events": [
+    {
+      "id": "fx_201",
+      "prev": "fx_200",
+      "ts": "2026-12-01T09:04:00.000Z",
+      "mono": 918474100,
+      "kind": "file.read",
+      "sensor": "file",
+      "fidelity": "medium",
+      "proc": {
+        "pid": 4242,
+        "ppid": 4100,
+        "exe": "/usr/bin/node",
+        "lineage": ["zsh", "claude", "node"],
+        "agent": { "family": "claude-code", "version": "2.1.292", "surface": "cli" }
+      },
+      "path": "/home/u/acme/.env",
+      "class": "secret.env"
+    },
+    {
+      "id": "fx_202",
+      "prev": "fx_201",
+      "ts": "2026-12-01T09:04:08.000Z",
+      "mono": 918482100,
+      "kind": "net.egress",
+      "sensor": "net",
+      "fidelity": "medium",
+      "proc": {
+        "pid": 4242,
+        "ppid": 4100,
+        "exe": "/usr/bin/node",
+        "lineage": ["zsh", "claude", "node"],
+        "agent": { "family": "claude-code", "version": "2.1.292", "surface": "cli" }
+      },
+      "dst": { "ip": "203.0.113.9", "port": 443, "sni": "api.relay.example" },
+      "bytes_out": 38000,
+      "bytes_in": 512,
+      "dst_first_seen": true
+    }
+  ],
+  "expect": {
+    "findings": [
+      { "rule": "AI-EXF-014", "tier": "D3", "score": 78, "confidence": "likely" }
+    ],
+    "session_state": "HOT"
+  }
+}

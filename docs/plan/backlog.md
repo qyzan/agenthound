@@ -1,0 +1,124 @@
+# Backlog
+
+One card = one agent turn (rarely two). Fields: **S** size (`S` < 30 min, `M` a turn,
+`L` two turns — split before starting), **Dep** tasks that must be done, **Read** the only
+files to open, **Verify** the one command that proves the card.
+
+A card without `Verify` is not ready. If `Verify` needs a sixth file, the card is too
+big: split it in the log instead of reading more.
+
+Status lives in [`state.md`](state.md); this file is edited on planning only.
+
+---
+
+## M0 — foundation
+
+| ID | S | Dep | Deliverable | Read | Verify |
+|---|---|---|---|---|---|
+| T-001 | S | — | Cargo workspace (`crates/{core,inventory,sensors,detect,alert,actions,daemon,cli}`), `rust-toolchain.toml`, `xtask`, CI running fmt + clippy + test | ARCHITECTURE §17, `docs/stack.md` | `cargo fmt --check && cargo clippy --workspace -- -D warnings && cargo test --workspace` |
+| T-002 | M | T-001 | `core`: event envelope structs, serde, `id`/`prev` hash chain, monotonic ordering, JSONL encode + replay | detection-spec §1 | `cargo test -p core event_` |
+| T-003 | M | T-001 | `core`: settings schema (serde + `schemars`), TOML load/validate, JSON Schema export, `agenthound config get/set/show` | ARCHITECTURE §11.4, `docs/desktop.md` §3 | `cargo test -p core settings_ && cargo run -p cli -- config show` |
+| T-004 | M | T-002 | `core`: SQLite WAL store, single writer thread, retention classes, 512 MB FIFO, redaction assertion, `log.tamper` | ARCHITECTURE §8, detection-spec §1.2 | `cargo test -p core store_` |
+| T-005 | M | T-003 | `core`: unix socket `0600`, `SO_PEERCRED` uid check, session token, `status.get`, `events.subscribe` with 250 ms coalescing | ARCHITECTURE §4/§11.1/§15, `docs/desktop.md` §5 | `cargo test -p core ipc_` |
+| T-006 | S | T-002 | Fixture harness: loads `tests/fixtures/rules/*`, validates schema, honours `skip_in`, `must_not_emit`, `negative_for`; rule execution wired in T-033 | detection-spec §8, `tests/fixtures/rules/AI-CAN-001/` | `cargo test -p detect --test fixtures_schema` |
+
+## M0.5 — spikes (before the cards they gate)
+
+A spike is time-boxed and throwaway: its output is a number or a captured payload, not
+ship code. T-090 ran from `spikes/egress/` (C sampler + Python harness) because no
+workspace existed yet; once T-001 lands, later spikes hang off `xtask` instead. Each one gates the cards in **Gates**; a spike whose kill criterion is hit
+requires an ADR edit plus the listed spec section in the same turn, never a silent
+adjustment. Run T-001 alongside T-090/T-093 — the workspace does not depend on them.
+
+| ID | S | Gates | Question | Kill criterion → consequence | Read | Verify |
+|---|---|---|---|---|---|---|
+| T-090 | L | T-022, T-035 | Unprivileged, can `socket → pid → lineage` attribute **short** HTTPS connections (200–800 ms, the shape agents actually make) from an agent's process tree at 2 s sampling for ≥ 90 % of requests — and at what CPU/wakeup cost? | < 90 % coverage, or a live session > 2 % CPU / > 150 MB → the polling attribution claim goes: AI-EXF-014 becomes D1/proxy-only, and detection-spec §5 + ARCHITECTURE §6.4 are rewritten | ARCHITECTURE §6.4, detection-spec §5 | `cargo run -p xtask -- spike egress --requests 50` prints per-profile coverage, CPU and wakeups, exits nonzero below 90 % |
+| T-091 | M | T-025, T-034 | What do Claude Code and Codex hooks actually emit: event names, tool-input fields, whether a URL/host/cmd is present, added latency, and what happens when the hook is missing, slow or failing? | No URL or host in any event, > 500 ms added latency, or the agent blocks when the hook fails → AI-CAN-002 becomes proxy-only and `urls[]` is demoted to best-effort in detection-spec §1/§3.6 | detection-spec §3.6, `docs/desktop.md` §3.4 | `cargo run -p xtask -- spike hooks --out tests/fixtures/hooks/` writes redacted real payloads plus a field-presence table per agent version |
+| T-092 | M | T-050, T-054 | Measured **PSS** (not RSS) for window open / hidden / tray-only / webview-destroyed on the target distro, and does the tray icon appear on stock GNOME without an extension? | > 150 MB open, > 90 MB tray, or an invisible tray on stock GNOME → launch-on-demand only, or a different webview shell; ADR-0006 decision 6 and `docs/desktop.md` §7 change | `docs/desktop.md` §7, ARCHITECTURE §11.7 | `scripts/measure-pss.sh --profile tauri` prints four rows against budget, nonzero when out |
+| T-093 | M | T-004 | Sustained insert rate and p99 latency for a single writer + WAL + per-row `prev` hash chain, at 1k/5k/20k events/s bursts on the dev laptop? | < 2k events/s sustained, or p99 > 50 ms at the peak now promised → the §7 event-rate claim is revised; batch writes or hash per batch (still tamper-evident) before T-004 merges | ARCHITECTURE §7, ARCHITECTURE §6.9 | `cargo test -p core --test store_bench -- --ignored --nocapture` prints the table and asserts the threshold |
+| T-094 | M | T-020 | Event rate reaching watches on agent config dirs and project secret files during `npm install`, `cargo build` and editor saves; does the 200 ms debounce hold, and does write→rename keep the path attributable? | > 500 events/s sustained, > 20k burst, or rename loses attribution → per-class debounce/sampling or directory-mtime widening; T-020 and ARCHITECTURE §6.3 change | ARCHITECTURE §6.3, detection-spec §1 | `cargo run -p xtask -- spike inotify --workload npm,cargo,editor` prints an events/s histogram per workload |
+| T-095 | L | T-030, T-031, T-033 | Implement AI-EXF-014 and AI-CAN-001 as plain Rust detectors over TOML thresholds: did the YAML DSL (§3.1–§3.4) express anything that a detector trait + data table could not? | Nothing needed beyond detector code → an ADR supersedes §3.1–§3.4 with "detectors + data"; something did → keep only the constructs actually used and delete the rest | detection-spec §3.1–§3.4, §3.7 | `cargo test -p detect --test rule_shape` green for both rules, plus a log table naming which §3 constructs were used |
+
+## M1 — inventory
+
+| ID | S | Dep | Deliverable | Read | Verify |
+|---|---|---|---|---|---|
+| T-010 | M | T-003 | Signature loader: TOML schema validation, `endpoints`, `credential_files`, `config_dirs`; six families seeded | `docs/inventory.md` §2–3 | `cargo test -p inventory signature_` |
+| T-011 | M | T-010 | Install scanners: PATH, npm global, brew, pipx, cargo bin, editor extensions; fingerprint (`mtime`, size, inode) | `docs/inventory.md` §4 | `cargo test -p inventory scan_` |
+| T-012 | M | T-011 | Registry: resolve + dedupe, counting semantics, shadow-agent flag, `agenthound agents` output | `docs/inventory.md` §5–6 | `cargo run -p cli -- agents` on a fake home |
+| T-013 | M | T-012 | COLD scan state machine + progress events + fingerprint fast path (restart ≈ 300 ms) + `--full` | ARCHITECTURE §6.2, `docs/inventory.md` §8 | `cargo test -p inventory cold_` |
+| T-014 | M | T-013 | Fixtures: one fake home per family + a negative home; zero installs on the negative | detection-spec §8, `tests/fixtures/` | `cargo test -p inventory --test fake_homes` |
+| T-015 | S | T-013 | Budget test: warm scan < 300 ms, restart < 400 ms on the fake corpus | ARCHITECTURE §6.9 | `cargo test -p inventory --test budget -- --nocapture` |
+
+## M2 — sensors
+
+| ID | S | Dep | Deliverable | Read | Verify |
+|---|---|---|---|---|---|
+| T-020 | M | T-005 | `sensor-file`: directory watches, 200 ms debounce, secret-class classification from inventory | ARCHITECTURE §6.3 | `cargo test -p sensors file_` |
+| T-021 | M | T-005 | `sensor-process`: procfs polling + netlink connector, exec/exit, lineage cache invalidated on exec | ARCHITECTURE §6.4 | `cargo test -p sensors process_` |
+| T-022 | M | T-021, T-090 | `sensor-net`: socket inode → pid map, 250 ms sampling over the **session's pid set** only (lineage from `sensor-process`, no per-tick `/proc` walk), `ip:port` only; `sni` stays `null`; emits `net.sample_gap` when a tick overruns | detection-spec §2 (sampling coverage), ARCHITECTURE §6.4 | `cargo test -p sensors net_` |
+| T-023 | M | T-020 | `sensor-config`: hash + semantic diff of agent config, emits `config.change` deltas | ARCHITECTURE §3.1 | `cargo test -p sensors config_` |
+| T-024 | M | T-020 | `sensor-canary`: registry, `canary.touch`, marker matching only where visibility allows; refuses name matching in polling profile | detection-spec §3.5 | `cargo test -p sensors canary_` |
+| T-025 | M | T-021 | Hook integrations: Claude Code + Codex, `hook.tool_use` with URL extraction (structured `tool_input.url`, plus command-text extraction), hook health (`hook.health`: age of last event, `hook.unavailable` state — a dead hook is no detection, not a clean bill), install/repair writes only our own settings entry | detection-spec §3.6 "What actually arrives", `docs/desktop.md` §5 | `cargo test -p sensors hooks_` |
+| T-026 | M | T-025 | `sensor-package`: lifecycle detection, postinstall child tracking, `pkg.install`/`pkg.script` | ARCHITECTURE §6.5 | `cargo test -p sensors package_` |
+| T-027 | S | T-022 | Idle budget test: < 0.1 % CPU, ≤ 0.2 wakeups/s, ≤ 60 MB RSS with no session | ARCHITECTURE §6.9 | `cargo test -p daemon --test idle_budget -- --nocapture` |
+
+## M3 — detection
+
+| ID | S | Dep | Deliverable | Read | Verify |
+|---|---|---|---|---|---|
+| T-030 | M | T-006 | Rule parser + event matcher (the §3.1 grammar, all predicates), typed rule errors | detection-spec §3 | `cargo test -p detect --test parser_test` |
+| T-031 | M | T-030 | Sequences inside the correlator: ordering, `repeat`, `absent`, `within`, `group_by` | detection-spec §3.3 | `cargo test -p detect sequence_` |
+| T-032 | M | T-031 | Scoring, dedupe key, verdict merge, episode materialisation | detection-spec §2/§4/§6 | `cargo test -p detect score_ verdict_` | ✅ |
+| T-033 | M | T-032 | Every rule marked v0.1 in detection-spec §3.7 authored; **all fixtures in `tests/fixtures/rules/` green in their declared profiles** | detection-spec §3.2–§3.5, §3.7 | `cargo test -p detect --test fixtures` | ✅ |
+| T-034 | S | T-033 | AI-CAN-002 (hook URL carries a marker → D2) + positive/negative fixtures | detection-spec §3.5 | `cargo test -p detect --test fixtures AI_CAN_002` | ✅ |
+| T-035 | M | T-030 | Cheap gate: path class set, bloom + exact destination allowlist, lineage memoisation | ARCHITECTURE §6.6 | `cargo test -p detect gate_` | ✅ |
+| T-036 | M | T-032 | Baseline + learn mode per family, never suppressing D1/D2 | detection-spec §5 | `cargo test -p detect baseline_` | ✅ |
+
+## M4 — alerting
+
+| ID | S | Dep | Deliverable | Read | Verify |
+|---|---|---|---|---|---|
+| T-040 | M | T-032 | Envelope `agenthound.alert/v1`, renderer, five-line contract, `file` sink | `docs/alerting.md` §4–5 | `cargo test -p alert envelope_` | ✅ |
+| T-041 | M | T-040 | `webhook`, `slack`, `telegram` adapters, data-driven templates, HMAC header | `docs/alerting.md` §3/§9 | `cargo test -p alert --test headless headless_sink_rendering` | ✅ |
+| T-042 | M | T-041 | Bounded spool (32 MB), retry ladder, per-sink backoff, dead-man heartbeat | `docs/alerting.md` §8 | `cargo test -p alert delivery_` | ✅ |
+| T-043 | S | T-042 | `up --headless` + systemd/launchd units in `contrib/`, `alerts test` | `docs/alerting.md` §2 | `cargo test -p alert --test headless` |
+| T-044 | S | T-041 | Golden payloads per sink (`insta`) + redaction scan for planted values | `docs/alerting.md` §11 | `cargo test -p alert --test golden` |
+
+## M5 — desktop app
+
+| ID | S | Dep | Deliverable | Read | Verify |
+|---|---|---|---|---|---|
+| T-050 | M | T-005 | Tauri shell in `ui/`, socket client, `ts-rs` generated types, single-instance | `docs/desktop.md` §1/§5 | `cargo test -p ui ipc_ && npm --prefix ui run build` |
+| T-051 | M | T-050 | First-run wizard (4 steps, skippable channel, `scan.start` progress) | `docs/desktop.md` §3.5 | `npm --prefix ui test -- wizard` |
+| T-052 | M | T-050 | Settings window for every key in `docs/desktop.md` §3, including Protection group and privacy preview | `docs/desktop.md` §3 | `npm --prefix ui test -- settings` |
+| T-053 | M | T-050 | Timeline + Incident screens (five lines, evidence ids, remediation checklist) | `docs/desktop.md` §2.3–2.4 | `npm --prefix ui test -- incident` |
+| T-054 | M | T-053 | Tray, notifications, hide vs free-memory (`webview` destroyed after N min), `agenthound://` deep links | `docs/desktop.md` §4/§7, ARCHITECTURE §11.5/§11.7 | `npm --prefix ui test -- tray` |
+| T-055 | S | T-052 | Doctor screen: capability matrix, degraded states, copy-paste fixes | `docs/desktop.md` §2.5/§8 | `npm --prefix ui test -- doctor` |
+| T-056 | S | T-054 | Accessibility pass (keyboard path, labels, 200 % zoom) + PSS measurement script vs the ARCHITECTURE §11.7 budget | `docs/desktop.md` §6/§7/§10 | `scripts/measure-pss.sh` prints a table inside budget (script lands with T-056) |
+
+## M6 — ship
+
+| ID | S | Dep | Deliverable | Read | Verify |
+|---|---|---|---|---|---|
+| T-060 | M | T-043, T-054 | `cargo-dist` release pipeline + Tauri bundles (`.deb`/`.rpm`/AppImage/`.dmg`), signed | `docs/stack.md`, ARCHITECTURE §17 | `cargo dist build --artifacts local` |
+| T-061 | S | T-060 | Supply-chain gates: `cargo deny`, `cargo audit`, SBOM, pinned deps | `docs/stack.md` dependency policy | `cargo deny check && cargo audit` |
+| T-062 | M | T-033, T-043 | Detonation suite: relay, npm stealer, MCP exfil, read-then-POST, benign control | detection-spec §9 | `cargo test --test detonation -- --nocapture` |
+| T-063 | S | T-062 | `LICENSE` (Apache-2.0), name clearance (npm/GitHub/trademark) recorded in the log | ARCHITECTURE §21 | manual checklist in the log entry |
+| T-064 | S | T-063 | Public repo prep: README status flip, `SECURITY.md`, issue templates | README, `docs/alerting.md` | `git status` clean, links resolve |
+
+---
+
+## Not planned yet
+
+Deferred on purpose; do not start without an ADR or a spec section:
+
+- Windows sensors (v1.0), eBPF profile beyond SNI/plaintext gates, masking proxy `run`,
+  config guard, team mode, IOC feed, rule-bundle signing infrastructure.
+
+## Notes for planning turns
+
+- New task: add a row with `Verify`, append it in dependency order, and say so in the log.
+- Splitting a card: replace the row with two, keep the ID of the first, suffix the second
+  (`T-033b`) so history stays traceable.
+- Milestone exit tests live in `README.md` of this folder, not here.

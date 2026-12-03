@@ -1,0 +1,421 @@
+//! IPC over a unix socket — ARCHITECTURE §4/§11.1/§15, `docs/desktop.md` §5.
+
+#[cfg(test)]
+mod tests;
+
+use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use crate::event::Event;
+
+#[derive(Debug)]
+pub enum IpcError {
+    Io(std::io::Error),
+    PeerUid,
+    Token,
+    Protocol,
+    NotOwner,
+}
+
+impl std::fmt::Display for IpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "io: {e}"),
+            Self::PeerUid => write!(f, "could not read peer credentials"),
+            Self::Token => write!(f, "invalid session token"),
+            Self::Protocol => write!(f, "protocol error"),
+            Self::NotOwner => write!(f, "peer uid does not match daemon owner"),
+        }
+    }
+}
+
+impl std::error::Error for IpcError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for IpcError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// Read the peer uid of a unix socket connection via `SO_PEERCRED`.
+pub fn peer_uid(stream: &UnixStream) -> Result<u32, IpcError> {
+    use std::os::unix::io::AsRawFd;
+
+    let fd = stream.as_raw_fd();
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut cred as *mut _ as *mut _,
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(IpcError::PeerUid);
+    }
+    Ok(cred.uid)
+}
+
+pub fn owner_uid() -> u32 {
+    unsafe { libc::getuid() }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Status {
+    pub verdict: String,
+    pub posture: String,
+    pub sensors: Vec<String>,
+    pub gaps: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionToken(String);
+
+impl SessionToken {
+    pub fn new() -> Self {
+        Self::generate()
+    }
+    pub fn generate() -> Self {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = std::process::id();
+        let counter = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let input = format!("{now}:{pid}:{counter}");
+        let hash = sha256_hex(input.as_bytes());
+        Self(hash)
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn verify(&self, other: &str) -> bool {
+        self.0 == other
+    }
+    pub fn matches(&self, other: &SessionToken) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Default for SessionToken {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+use std::sync::atomic::AtomicU64;
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn sha256_hex(input: &[u8]) -> String {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    h.update(input);
+    let bytes = h.finalize();
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+pub struct IpcServer {
+    path: PathBuf,
+    listener: UnixListener,
+    token: SessionToken,
+    owner: u32,
+    status: Mutex<Status>,
+    events: Mutex<Vec<Event>>,
+    coalescer: Mutex<Coalescer<Event>>,
+}
+
+impl IpcServer {
+    pub fn bind(path: impl AsRef<Path>) -> Result<Self, IpcError> {
+        Self::bind_with_token(path, SessionToken::new())
+    }
+    pub fn new(path: impl AsRef<Path>) -> Result<Self, IpcError> {
+        Self::bind(path)
+    }
+    pub fn create(path: impl AsRef<Path>) -> Result<Self, IpcError> {
+        Self::bind(path)
+    }
+    pub fn listen(path: impl AsRef<Path>) -> Result<Self, IpcError> {
+        Self::bind(path)
+    }
+    pub fn bind_with_token(path: impl AsRef<Path>, token: SessionToken) -> Result<Self, IpcError> {
+        let path = path.as_ref().to_path_buf();
+        if path.exists() {
+            let _ = fs::remove_file(&path);
+        }
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let listener = UnixListener::bind(&path)?;
+        // 0600
+        use std::os::unix::fs::PermissionsExt;
+        let perms = std::fs::Permissions::from_mode(0o600);
+        let _ = fs::set_permissions(&path, perms);
+        let owner = owner_uid();
+        Ok(Self {
+            path,
+            listener,
+            token,
+            owner,
+            status: Mutex::new(Status::default()),
+            events: Mutex::new(Vec::new()),
+            coalescer: Mutex::new(Coalescer::new(Duration::from_millis(250))),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    pub fn token(&self) -> &SessionToken {
+        &self.token
+    }
+    pub fn owner_uid(&self) -> u32 {
+        self.owner
+    }
+
+    pub fn accept(&self) -> Result<IpcConnection, IpcError> {
+        let (stream, _) = self.listener.accept()?;
+        let uid = peer_uid(&stream)?;
+        if uid != self.owner {
+            return Err(IpcError::NotOwner);
+        }
+        Ok(IpcConnection { stream, uid })
+    }
+
+    pub fn status(&self) -> Status {
+        self.status.lock().unwrap().clone()
+    }
+    pub fn set_status(&self, status: Status) {
+        *self.status.lock().unwrap() = status;
+    }
+
+    pub fn status_get(&self) -> Status {
+        self.status()
+    }
+
+    // events.subscribe helpers
+    pub fn publish(&self, event: Event) {
+        self.events.lock().unwrap().push(event.clone());
+        self.coalescer.lock().unwrap().push(event);
+    }
+    pub fn pending_events(&self) -> Vec<Event> {
+        self.events.lock().unwrap().clone()
+    }
+    pub fn drain_events(&self) -> Vec<Event> {
+        std::mem::take(&mut *self.events.lock().unwrap())
+    }
+    pub fn subscribe_coalesced(&self) -> Vec<Event> {
+        self.coalescer.lock().unwrap().flush()
+    }
+    pub fn coalesced_events(&self) -> Vec<Event> {
+        self.coalescer.lock().unwrap().flush_if_ready()
+    }
+}
+
+pub struct IpcConnection {
+    pub stream: UnixStream,
+    pub uid: u32,
+}
+
+impl IpcConnection {
+    pub fn peer_uid(&self) -> u32 {
+        self.uid
+    }
+    pub fn read_line(&mut self) -> Result<String, IpcError> {
+        let mut buf = Vec::new();
+        let mut byte = [0u8; 1];
+        loop {
+            match self.stream.read(&mut byte) {
+                Ok(0) => break,
+                Ok(_) => {
+                    buf.push(byte[0]);
+                    if byte[0] == b'\n' {
+                        break;
+                    }
+                }
+                Err(e) => return Err(IpcError::Io(e)),
+            }
+        }
+        String::from_utf8(buf).map_err(|_| IpcError::Protocol)
+    }
+    pub fn write_line(&mut self, line: &str) -> Result<(), IpcError> {
+        self.stream
+            .write_all(line.as_bytes())
+            .map_err(IpcError::Io)?;
+        self.stream.write_all(b"\n").map_err(IpcError::Io)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub struct Coalescer<T> {
+    window: Duration,
+    first: Option<Instant>,
+    pending: Vec<T>,
+}
+
+impl<T> Coalescer<T> {
+    pub fn new(window: Duration) -> Self {
+        Self {
+            window,
+            first: None,
+            pending: Vec::new(),
+        }
+    }
+    pub fn with_window(window: Duration) -> Self {
+        Self::new(window)
+    }
+    pub fn default_250ms() -> Self {
+        Self::new(Duration::from_millis(250))
+    }
+    pub fn window(&self) -> Duration {
+        self.window
+    }
+    pub fn push(&mut self, item: T) {
+        if self.first.is_none() {
+            self.first = Some(Instant::now());
+        }
+        self.pending.push(item);
+    }
+    pub fn pending(&self) -> &[T] {
+        &self.pending
+    }
+    pub fn len(&self) -> usize {
+        self.pending.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+    pub fn flush(&mut self) -> Vec<T> {
+        self.first = None;
+        std::mem::take(&mut self.pending)
+    }
+    pub fn take(&mut self) -> Vec<T> {
+        self.flush()
+    }
+    pub fn drain(&mut self) -> Vec<T> {
+        self.flush()
+    }
+    pub fn pop_all(&mut self) -> Vec<T> {
+        self.flush()
+    }
+    pub fn flush_if_ready(&mut self) -> Vec<T> {
+        if self.pending.is_empty() {
+            return Vec::new();
+        }
+        if let Some(first) = self.first {
+            if first.elapsed() >= self.window {
+                return self.flush();
+            }
+        }
+        Vec::new()
+    }
+    pub fn drain_ready(&mut self) -> Option<Vec<T>> {
+        let v = self.flush_if_ready();
+        if v.is_empty() { None } else { Some(v) }
+    }
+    pub fn coalesced(&mut self) -> Vec<T> {
+        self.flush_if_ready()
+    }
+}
+
+// Request/response helpers
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Request {
+    pub method: String,
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Response {
+    pub ok: bool,
+    pub result: Option<serde_json::Value>,
+    pub error: Option<String>,
+}
+
+pub fn handle_request(server: &IpcServer, req: &Request) -> Response {
+    if let Some(token) = &req.token {
+        if !server.token().verify(token) {
+            return Response {
+                ok: false,
+                result: None,
+                error: Some("invalid token".to_string()),
+            };
+        }
+    }
+    match req.method.as_str() {
+        "status.get" => {
+            let status = server.status_get();
+            Response {
+                ok: true,
+                result: serde_json::to_value(status).ok(),
+                error: None,
+            }
+        }
+        "events.subscribe" => Response {
+            ok: true,
+            result: Some(serde_json::json!({"subscribed": true})),
+            error: None,
+        },
+        _ => Response {
+            ok: false,
+            result: None,
+            error: Some("unknown method".to_string()),
+        },
+    }
+}
+
+// Client helper
+pub fn connect(path: impl AsRef<Path>) -> Result<UnixStream, IpcError> {
+    Ok(UnixStream::connect(path)?)
+}
+
+pub fn request(path: impl AsRef<Path>, req: &Request) -> Result<Response, IpcError> {
+    let mut stream = connect(path)?;
+    let line = serde_json::to_string(req).map_err(|_| IpcError::Protocol)?;
+    stream.write_all(line.as_bytes()).map_err(IpcError::Io)?;
+    stream.write_all(b"\n").map_err(IpcError::Io)?;
+    let mut buf = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        match stream.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => {
+                buf.push(byte[0]);
+                if byte[0] == b'\n' {
+                    break;
+                }
+            }
+            Err(e) => return Err(IpcError::Io(e)),
+        }
+    }
+    let resp: Response =
+        serde_json::from_str(std::str::from_utf8(&buf).map_err(|_| IpcError::Protocol)?)
+            .map_err(|_| IpcError::Protocol)?;
+    Ok(resp)
+}

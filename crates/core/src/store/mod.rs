@@ -1,0 +1,381 @@
+//! SQLite event store — ARCHITECTURE §8, detection-spec §1.2.
+//!
+//! One append-only `events` table in WAL mode, a single writer connection, retention
+//! classes, a 512 MB FIFO cap, a redaction assertion on every write, and `log.tamper`
+//! emission when the chain breaks.
+
+#[cfg(test)]
+mod tests;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use rusqlite::{Connection, params};
+
+use crate::event::{
+    Chain, ChainError, ChainIssue, Event, EventId, EventKind, Fidelity, Replay, Sensor, canonical,
+    replay as replay_lines,
+};
+
+const DEFAULT_CAP_BYTES: u64 = 512 * 1024 * 1024;
+
+#[derive(Debug)]
+pub enum StoreError {
+    Sqlite(rusqlite::Error),
+    Chain(ChainError),
+    Encode(serde_json::Error),
+    RedactionFailure,
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sqlite(e) => write!(f, "sqlite: {e}"),
+            Self::Chain(e) => write!(f, "chain: {e}"),
+            Self::Encode(e) => write!(f, "encode: {e}"),
+            Self::RedactionFailure => {
+                write!(f, "redaction failure: stored value matches a known secret")
+            }
+        }
+    }
+}
+
+impl std::error::Error for StoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Sqlite(e) => Some(e),
+            Self::Chain(e) => Some(e),
+            Self::Encode(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Sqlite(e)
+    }
+}
+impl From<ChainError> for StoreError {
+    fn from(e: ChainError) -> Self {
+        Self::Chain(e)
+    }
+}
+impl From<serde_json::Error> for StoreError {
+    fn from(e: serde_json::Error) -> Self {
+        Self::Encode(e)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetentionClass {
+    Incident,
+    D1D2,
+    D3D4,
+    RawFileRead,
+}
+
+impl RetentionClass {
+    pub fn days(self) -> i64 {
+        match self {
+            Self::Incident => 90,
+            Self::D1D2 => 30,
+            Self::D3D4 => 7,
+            Self::RawFileRead => 1,
+        }
+    }
+}
+
+pub struct Store {
+    path: PathBuf,
+    conn: Mutex<Connection>,
+    secrets: Mutex<Vec<String>>,
+    chain: Mutex<Chain>,
+    max_bytes: Mutex<u64>,
+}
+
+impl Store {
+    // ---- constructors ----
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        Self::open_with_secrets(path, Vec::new())
+    }
+
+    pub fn open_with_secrets(
+        path: impl AsRef<Path>,
+        secrets: Vec<String>,
+    ) -> Result<Self, StoreError> {
+        let path = path.as_ref().to_path_buf();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let conn = Connection::open(&path)?;
+        conn.execute_batch("PRAGMA journal_mode=WAL;")?;
+        conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS events (\
+                id TEXT PRIMARY KEY,\
+                prev TEXT,\
+                mono INTEGER NOT NULL,\
+                ts TEXT NOT NULL,\
+                payload TEXT NOT NULL\
+             );",
+        )?;
+        conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);")?;
+
+        // resume chain from the last row only
+        let mut chain = Chain::new();
+        if let Ok(payload) = conn.query_row(
+            "SELECT payload FROM events ORDER BY rowid DESC LIMIT 1",
+            [],
+            |r| r.get::<_, String>(0),
+        ) {
+            if let Ok(ev) = serde_json::from_str::<Event>(&payload) {
+                if let Ok(c) = Chain::after(&ev) {
+                    chain = c;
+                }
+            }
+        }
+
+        Ok(Self {
+            path,
+            conn: Mutex::new(conn),
+            secrets: Mutex::new(secrets),
+            chain: Mutex::new(chain),
+            max_bytes: Mutex::new(DEFAULT_CAP_BYTES),
+        })
+    }
+    pub fn open_with_capacity(path: impl AsRef<Path>, max_bytes: u64) -> Result<Self, StoreError> {
+        let s = Self::open(path)?;
+        *s.max_bytes.lock().unwrap() = max_bytes;
+        Ok(s)
+    }
+
+    // ---- secrets ----
+    pub fn set_secrets(&self, secrets: Vec<String>) {
+        *self.secrets.lock().unwrap() = secrets;
+    }
+
+    pub fn max_bytes(&self) -> u64 {
+        *self.max_bytes.lock().unwrap()
+    }
+    pub fn set_max_bytes(&self, v: u64) {
+        *self.max_bytes.lock().unwrap() = v;
+    }
+
+    // ---- redaction ----
+    pub fn assert_redacted(&self, event: &Event) -> Result<(), StoreError> {
+        let secrets = self.secrets.lock().unwrap();
+        if redaction_violation(event, &secrets) {
+            return Err(StoreError::RedactionFailure);
+        }
+        Ok(())
+    }
+
+    // ---- append family ----
+    pub fn append(&self, event: &Event) -> Result<EventId, StoreError> {
+        self.assert_redacted(event)?;
+
+        let mut to_store = event.clone();
+        let mut chain = self.chain.lock().unwrap();
+        if to_store.id.is_none() {
+            to_store = chain.seal(to_store)?;
+        } else if let Ok(resumed) = Chain::after(&to_store) {
+            *chain = resumed;
+        }
+        let id = to_store.id.clone().unwrap();
+        let prev = to_store.prev.as_ref().map(|e| e.as_str().to_string());
+        let payload = canonical(&to_store, true)?;
+        let mono = to_store.mono as i64;
+        let ts = to_store.ts.clone();
+        drop(chain);
+
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO events (id, prev, mono, ts, payload) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id.as_str(), prev, mono, ts, payload],
+        )?;
+        drop(conn);
+
+        self.enforce_cap()?;
+        Ok(id)
+    }
+
+    // aliases returning id
+
+    // ---- void-returning aliases (for tests using `?` in ()-returning fns) ----
+
+    // ---- read family ----
+    pub fn read_all(&self) -> Result<Vec<Event>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT payload FROM events ORDER BY rowid ASC")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            let payload = r?;
+            let ev: Event = serde_json::from_str(&payload)?;
+            out.push(ev);
+        }
+        Ok(out)
+    }
+
+    pub fn get(&self, id: &str) -> Result<Option<Event>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT payload FROM events WHERE id = ?1")?;
+        let mut rows = stmt.query(params![id])?;
+        if let Some(row) = rows.next()? {
+            let payload: String = row.get(0)?;
+            let ev: Event = serde_json::from_str(&payload)?;
+            Ok(Some(ev))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn count(&self) -> Result<usize, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))?;
+        Ok(n as usize)
+    }
+
+    pub fn size_bytes(&self) -> u64 {
+        fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0)
+    }
+
+    // ---- chain verification / replay ----
+    pub fn replay(&self) -> Result<Replay, StoreError> {
+        let lines: Vec<String> = {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn.prepare("SELECT payload FROM events ORDER BY rowid ASC")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            out
+        };
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        Ok(replay_lines(refs)?)
+    }
+    pub fn verify(&self) -> Result<Vec<ChainIssue>, StoreError> {
+        Ok(self.replay()?.issues)
+    }
+    pub fn is_intact(&self) -> Result<bool, StoreError> {
+        Ok(self.verify()?.is_empty())
+    }
+
+    pub fn record_tamper(&self, issue: &ChainIssue) -> Result<EventId, StoreError> {
+        let now = now_rfc3339();
+        let mono = self.chain.lock().unwrap().last_mono().unwrap_or(0) + 1;
+        let mut ev = Event::new(
+            EventKind::LogTamper,
+            Sensor::Storage,
+            Fidelity::High,
+            now,
+            mono,
+        );
+        ev.class = Some(issue.to_string());
+        self.append(&ev)
+    }
+
+    // ---- retention ----
+    pub fn retention_class(event: &Event) -> RetentionClass {
+        match event.kind {
+            // Tamper evidence is an incident-level record.
+            EventKind::LogTamper => RetentionClass::Incident,
+            // High-signal (D1/D2) evidence retained for reports.
+            EventKind::CanaryTouch
+            | EventKind::HookToolUse
+            | EventKind::CredentialAccess
+            | EventKind::ConfigChange => RetentionClass::D1D2,
+            // A read of a secret-bearing path is evidence, not bulk raw data.
+            EventKind::FileRead if !event.secret_refs.is_empty() => RetentionClass::D1D2,
+            EventKind::FileRead if event.class.as_deref() == Some("secret") => RetentionClass::D1D2,
+            // Bulk raw reads of non-secret paths age out quickly.
+            EventKind::FileRead => RetentionClass::RawFileRead,
+            // Everything else is D3/D4 debugging data.
+            _ => RetentionClass::D3D4,
+        }
+    }
+    pub fn retention_days_for(event: &Event) -> i64 {
+        Self::retention_class(event).days()
+    }
+
+    pub fn prune(&self) -> Result<usize, StoreError> {
+        self.prune_at(&now_rfc3339())
+    }
+    pub fn prune_at(&self, now: &str) -> Result<usize, StoreError> {
+        self.prune_before_cutoff(now)
+    }
+    fn prune_before_cutoff(&self, now: &str) -> Result<usize, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT rowid, ts, payload FROM events")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut to_delete: Vec<i64> = Vec::new();
+        for r in rows {
+            let (rowid, ts, payload) = r?;
+            let ev: Result<Event, _> = serde_json::from_str(&payload);
+            let days = match ev {
+                Ok(e) => Self::retention_class(&e).days(),
+                Err(_) => 7,
+            };
+            let ev_epoch = parse_rfc3339(&ts).unwrap_or(0);
+            let now_epoch = parse_rfc3339(now).unwrap_or(0);
+            if ev_epoch > 0 && now_epoch > 0 && (now_epoch - ev_epoch) > days * 86400 {
+                to_delete.push(rowid);
+            }
+        }
+        drop(stmt);
+        let mut deleted = 0usize;
+        for rowid in to_delete {
+            deleted += conn.execute("DELETE FROM events WHERE rowid = ?1", params![rowid])?;
+        }
+        Ok(deleted)
+    }
+
+    // ---- fifo cap ----
+    pub fn enforce_cap(&self) -> Result<(), StoreError> {
+        loop {
+            let size = self.size_bytes();
+            let cap = *self.max_bytes.lock().unwrap();
+            if size <= cap {
+                break;
+            }
+            let conn = self.conn.lock().unwrap();
+            let deleted = conn.execute(
+                "DELETE FROM events WHERE rowid = (SELECT rowid FROM events ORDER BY rowid ASC LIMIT 1)",
+                [],
+            )?;
+            drop(conn);
+            if deleted == 0 {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    // ---- close/vacuum ----
+}
+
+fn redaction_violation(event: &Event, secrets: &[String]) -> bool {
+    let text = serde_json::to_string(event).unwrap_or_default();
+    secrets.iter().any(|s| !s.is_empty() && text.contains(s))
+}
+
+fn now_rfc3339() -> String {
+    time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
+}
+
+fn parse_rfc3339(s: &str) -> Option<i64> {
+    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
+        .ok()
+        .map(|dt| dt.unix_timestamp())
+}

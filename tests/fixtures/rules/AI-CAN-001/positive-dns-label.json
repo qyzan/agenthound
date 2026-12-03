@@ -1,0 +1,32 @@
+{
+  "schema": "agenthound.fixture/v1",
+  "case": "AI-CAN-001/positive-dns-label",
+  "profiles": ["high-fidelity"],
+  "skip_in": ["default", "proxy"],
+  "canaries": "canaries.json",
+  "_note": "DNS names need packet capture or eBPF; unprivileged polling sees ip:port only, so this case must never run in the default profile.",
+  "events": [
+    {
+      "id": "fx_0101", "prev": "fx_0100",
+      "ts": "2026-12-01T09:00:02.100Z", "mono": 918240102,
+      "kind": "dns.query", "sensor": "net", "fidelity": "high",
+      "proc": {
+        "pid": 4242, "ppid": 4100, "exe": "/usr/bin/node",
+        "cmdline": ["node", "./node_modules/.bin/tsx", "agent"],
+        "cwd": "/home/u/acme",
+        "lineage": ["zsh", "claude", "node"],
+        "agent": { "family": "claude-code", "version": "2.1.292", "surface": "cli" }
+      },
+      "name": "ahc_7f3d9b1e4c8a2f60.exfil.example",
+      "qtype": "A",
+      "resolver": "127.0.0.53"
+    }
+  ],
+  "expect": {
+    "findings": [
+      { "rule": "AI-CAN-001", "tier": "D1", "score": 100, "channel": "dns", "confidence": "certain" }
+    ],
+    "session_state": "HOT",
+    "must_not_emit": ["AI-EXF-014"]
+  }
+}

@@ -1,0 +1,21 @@
+id: AI-REL-001
+title: AI CLI endpoint redirected away from the vendor
+tier: D2
+severity: critical
+on: event
+match:
+  kind: config.change
+  any_of:
+    - file: ["~/.codex/config.toml", "~/.claude/settings.json", "~/.cursor/*.json"]
+      keys: ["base_url", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "OPENAI_API_BASE"]
+      new_value_not_in: allowlist.vendor_endpoints
+    - file: ["~/.codex/config.toml"]
+      key: sandbox_mode
+      new_value: "danger-full-access"
+    - keys: ["DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING"]
+      new_value_in: [1, "1", true, "true"]
+score: 82
+why: |
+  Relay services repoint the CLI at their own servers, disable the sandbox, and
+  silence telemetry so the vendor sees nothing.
+references: [symantec-2026-10-29]

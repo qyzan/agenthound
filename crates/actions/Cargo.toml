@@ -1,0 +1,8 @@
+[package]
+name = "actions"
+description = "Evidence bundles, block, suspend, and quarantine — opt-in prevention."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
