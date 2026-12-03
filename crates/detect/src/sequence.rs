@@ -23,6 +23,8 @@ struct SeqState {
     absent_occurred: bool,
     /// Whether the sequence has started (first step matched)
     started: bool,
+    /// Occurrences counted per non-absent step index, for repeating steps
+    repeats: HashMap<usize, u32>,
 }
 
 impl SeqState {
@@ -34,7 +36,15 @@ impl SeqState {
             fired: false,
             absent_occurred: false,
             started: false,
+            repeats: HashMap::new(),
         }
+    }
+
+    /// Count one occurrence of step `index`; true once it reaches `threshold`.
+    fn occurrence(&mut self, index: usize, threshold: u32) -> bool {
+        let count = self.repeats.entry(index).or_insert(0);
+        *count += 1;
+        *count >= threshold
     }
 
     fn reset(&mut self) {
@@ -43,6 +53,7 @@ impl SeqState {
         self.fired = false;
         self.absent_occurred = false;
         self.started = false;
+        self.repeats.clear();
     }
 }
 
@@ -119,7 +130,9 @@ impl SequenceMatcher {
                     if step_matches(first_step, event) {
                         state.started = true;
                         state.first_ts = ts;
-                        if !first_step.repeat {
+                        // A repeating first step counts its own occurrences, so a rule whose
+                        // only step repeats can still reach its threshold.
+                        if first_step.repeat == 0 || state.occurrence(0, first_step.repeat) {
                             state.required_matched = 1;
                         }
                     }
@@ -151,7 +164,9 @@ impl SequenceMatcher {
                     if step_matches(first_step, event) {
                         state.started = true;
                         state.first_ts = ts;
-                        if !first_step.repeat {
+                        // A repeating first step counts its own occurrences, so a rule whose
+                        // only step repeats can still reach its threshold.
+                        if first_step.repeat == 0 || state.occurrence(0, first_step.repeat) {
                             state.required_matched = 1;
                         }
                     }
@@ -180,11 +195,11 @@ impl SequenceMatcher {
                     steps.iter().filter(|s| !s.absent).collect();
 
                 if state.required_matched < non_absent_steps.len() {
-                    let next_step = non_absent_steps[state.required_matched];
+                    let index = state.required_matched;
+                    let next_step = non_absent_steps[index];
                     if step_matches(next_step, event) {
-                        if next_step.repeat {
-                            // Stay (accumulate), don't advance
-                        } else {
+                        // Accumulate occurrences; advance only once the step's count is met.
+                        if next_step.repeat == 0 || state.occurrence(index, next_step.repeat) {
                             state.required_matched += 1;
                         }
                     } else {

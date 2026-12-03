@@ -382,3 +382,80 @@ score: 78
         "121 s is outside a 120 s window"
     );
 }
+
+const SINGLE_REPEAT: &str = r#"
+id: AI-EXF-030
+title: Repeated egress
+tier: D3
+severity: high
+on: sequence
+steps:
+  - kind: net.egress
+    repeat: 3
+within: 120s
+group_by: session
+score: 70
+"#;
+
+fn egresses(count: u64) -> Vec<Value> {
+    const SECOND: u64 = 1_000_000_000;
+    (0..count)
+        .map(|index| {
+            make_event(
+                "net.egress",
+                60 * SECOND + index * 5 * SECOND,
+                &[("session", Value::String("s1".into()))],
+            )
+        })
+        .collect()
+}
+
+/// T-118 positive: a sequence whose only step repeats fires once the configured count of
+/// occurrences has been seen — it used to stay at zero progress forever.
+#[test]
+fn sequence_single_repeat_step_fires_at_count() {
+    let rule = parse_rule(SINGLE_REPEAT).expect("should parse");
+    assert_eq!(
+        rule.steps.as_ref().expect("steps")[0].repeat,
+        3,
+        "repeat: 3 is a count, not a flag"
+    );
+
+    assert!(
+        evaluate_sequence(&rule, &egresses(3)),
+        "three occurrences meet repeat: 3"
+    );
+}
+
+/// T-118 negative: one occurrence short is not the threshold.
+#[test]
+fn sequence_single_repeat_step_needs_the_count() {
+    let rule = parse_rule(SINGLE_REPEAT).expect("should parse");
+    assert!(
+        !evaluate_sequence(&rule, &egresses(2)),
+        "two occurrences must not satisfy repeat: 3"
+    );
+}
+
+/// `repeat: true` is the spec's shorthand: the step has to occur more than once.
+#[test]
+fn sequence_repeat_true_means_twice() {
+    let yaml = r#"
+id: AI-EXF-031
+title: Repeated egress, shorthand
+tier: D3
+severity: high
+on: sequence
+steps:
+  - kind: net.egress
+    repeat: true
+within: 120s
+group_by: session
+score: 70
+"#;
+    let rule = parse_rule(yaml).expect("should parse");
+    assert_eq!(rule.steps.as_ref().expect("steps")[0].repeat, 2);
+
+    assert!(evaluate_sequence(&rule, &egresses(2)));
+    assert!(!evaluate_sequence(&rule, &egresses(1)));
+}

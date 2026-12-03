@@ -300,8 +300,9 @@ pub struct SequenceStep {
     pub where_clause: Option<MatchClause>,
     /// If true, this step is a negative requirement (must NOT occur)
     pub absent: bool,
-    /// If true, this step can match multiple times (accumulate)
-    pub repeat: bool,
+    /// Occurrences this step needs before it advances: `0` when it does not repeat, `2` for
+    /// `repeat: true` (it has to occur more than once), `N` for `repeat: N`.
+    pub repeat: u32,
 }
 
 /// A parsed rule structure corresponding to detection-spec §3.1:
@@ -734,6 +735,22 @@ fn parse_branches(
     Ok(branches)
 }
 
+/// Parse a step's `repeat`: absent/`false` → 0, `true` → 2, `N` → N occurrences.
+fn parse_repeat(value: Option<&Value>) -> Result<u32, RuleParseError> {
+    match value {
+        None | Some(Value::Bool(false)) => Ok(0),
+        Some(Value::Bool(true)) => Ok(2),
+        Some(Value::Number(number)) => {
+            Ok(number.as_u64().unwrap_or(0).min(u64::from(u32::MAX)) as u32)
+        }
+        Some(other) => Err(RuleParseError::InvalidField {
+            field: "repeat".into(),
+            value: describe_value(other),
+            expected: "true or a count (2, 3, …)".into(),
+        }),
+    }
+}
+
 /// Parse the `steps` sequence of a sequence/schedule rule, propagating a bad `where` clause.
 fn parse_steps(
     seq: &serde_yaml::Sequence,
@@ -755,7 +772,7 @@ fn parse_steps(
             kind: kind.to_string(),
             where_clause,
             absent: map.get("absent").and_then(|v| v.as_bool()).unwrap_or(false),
-            repeat: map.get("repeat").and_then(|v| v.as_bool()).unwrap_or(false),
+            repeat: parse_repeat(map.get("repeat"))?,
         });
     }
     Ok(steps)
