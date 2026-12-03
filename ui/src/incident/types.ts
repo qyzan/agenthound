@@ -1,0 +1,79 @@
+// The shapes the Timeline and Incident screens read (`docs/desktop.md` §2.3–2.4).
+//
+// Everything here is metadata: an episode names what was read by class, label and digest prefix,
+// and where it went by domain and byte count. File contents and command lines never appear
+// (§2.3), which is why no field can hold them.
+
+export interface FiveLines {
+    what_happened: string;
+    who: string;
+    where: string;
+    why: string;
+    do_next: string;
+}
+
+export interface EvidenceItem {
+    /** `ev_…`, the id an alert references; the record travels, the evidence stays. */
+    id: string;
+    description: string;
+    metadata: Record<string, string>;
+}
+
+export interface Episode {
+    id: string;
+    /** Local time, `HH:MM`. */
+    at: string;
+    agent: string;
+    read: { class: string; label: string; digest: string };
+    destination: { domain: string; bytes_out: number };
+    tier: string;
+    score: number;
+    /** The read → socket → destination join, as evidence ids. */
+    join: { read: string; socket: string; destination: string };
+    incident_id?: string;
+}
+
+export interface GapMarker {
+    /** When the blind spot started. */
+    at: string;
+    duration: string;
+    reason: string;
+}
+
+export type TimelineEntry =
+    | { kind: "episode"; episode: Episode }
+    | { kind: "gap"; gap: GapMarker };
+
+export type RemediationAction =
+    | "rotate"
+    | "remove-config"
+    | "uninstall"
+    | "open-file"
+    | "restore-config";
+
+export interface RemediationStep {
+    action: RemediationAction;
+    /** What the step does, one line. */
+    label: string;
+    /** The key label, config path or install path it acts on. */
+    target: string;
+    /** A command the user can copy and run; nothing here runs on its own. */
+    command?: string;
+}
+
+export interface Incident {
+    id: string;
+    rule: string;
+    tier: string;
+    score: number;
+    /** The contribution that crossed the tier's threshold, and the threshold itself. */
+    threshold: number;
+    five_lines: FiveLines;
+    evidence: EvidenceItem[];
+    remediation: RemediationStep[];
+    acknowledged: boolean;
+}
+
+export function evidenceCount(incident: Incident): number {
+    return incident.evidence.length;
+}

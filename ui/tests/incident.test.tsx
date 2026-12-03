@@ -1,0 +1,272 @@
+// T-053: Timeline and Incident (`docs/desktop.md` §2.3–2.4). Rows carry metadata only, the five
+// lines are the alert contract, evidence is referenced by id, remediation is ordered and
+// reversible, and the export honours the privacy toggle.
+
+import React from "react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { Incident } from "../src/incident/Incident";
+import { Timeline } from "../src/incident/Timeline";
+import type { IncidentBackend } from "../src/incident/backend";
+import type { Incident as IncidentRecord, TimelineEntry } from "../src/incident/types";
+
+afterEach(cleanup);
+
+// A value that must never reach the screen: the screens read metadata, not contents.
+const SECRET_CONTENTS = "AKIAIOSFODNN7EXAMPLE";
+
+const ENTRIES: TimelineEntry[] = [
+    {
+        kind: "episode",
+        episode: {
+            id: "e1",
+            at: "09:41",
+            agent: "claude-code 2.1.4",
+            read: { class: "secret", label: "aws-credentials", digest: "sha256:ab12" },
+            destination: { domain: "api.relay-cheap.example", bytes_out: 12400 },
+            tier: "D1",
+            score: 82,
+            join: { read: "ev_1", socket: "ev_2", destination: "ev_3" },
+            incident_id: "inc_9f2a",
+        },
+    },
+    { kind: "gap", gap: { at: "09:20", duration: "4m", reason: "suspend/resume" } },
+    {
+        kind: "episode",
+        episode: {
+            id: "e2",
+            at: "09:12",
+            agent: "claude-code 2.1.4",
+            read: { class: "config", label: "settings.json", digest: "sha256:cd34" },
+            destination: { domain: "api.anthropic.com", bytes_out: 512 },
+            tier: "D2",
+            score: 40,
+            join: { read: "ev_4", socket: "ev_5", destination: "ev_6" },
+        },
+    },
+];
+
+const INCIDENT: IncidentRecord = {
+    id: "inc_9f2a",
+    rule: "AI-REL-001",
+    tier: "D1",
+    score: 82,
+    threshold: 60,
+    five_lines: {
+        what_happened: "Claude Code endpoint repointed to an unknown relay",
+        who: "claude-code 2.1.4 (user install)",
+        where: "api.relay-cheap.example (first seen 4m ago)",
+        why: "base_url outside vendor set · config changed",
+        do_next: "agenthound fix --incident inc_9f2a",
+    },
+    evidence: [
+        {
+            id: "ev_1",
+            description: "secret read: aws-credentials",
+            metadata: { class: "secret", path_class: "secret-scope", digest: "sha256:ab12" },
+        },
+        {
+            id: "ev_2",
+            description: "socket connect: 443",
+            metadata: { socket: "tcp:…:443", bytes_out: "12400" },
+        },
+        {
+            id: "ev_3",
+            description: "dns query: api.relay-cheap.example",
+            metadata: { domain: "api.relay-cheap.example", first_seen: "4m ago" },
+        },
+    ],
+    remediation: [
+        {
+            action: "rotate",
+            label: "Rotate these key labels",
+            target: "aws-credentials",
+            command: "agenthound keys rotate aws-credentials",
+        },
+        {
+            action: "restore-config",
+            label: "Restore the config delta",
+            target: "~/.claude/settings.json",
+            command: "agenthound config restore --file ~/.claude/settings.json",
+        },
+        {
+            action: "uninstall",
+            label: "Uninstall this install path",
+            target: "/home/dev/.acme",
+            command: "agenthound install remove --path /home/dev/.acme",
+        },
+    ],
+    acknowledged: false,
+};
+
+function fakeBackend(overrides: Partial<IncidentBackend> = {}): IncidentBackend {
+    return {
+        timelineQuery: async () => ENTRIES,
+        incidentGet: async () => INCIDENT,
+        ack: vi.fn(async () => {}),
+        snooze: vi.fn(async () => {}),
+        exportBundle: vi.fn(async () => ({ path: "/home/dev/agenthound-export-inc_9f2a.json" })),
+        ...overrides,
+    };
+}
+
+const text = () => document.body.textContent ?? "";
+
+describe("incident", () => {
+    it("incident_timeline_rows_are_newest_first_and_expand_to_evidence_ids", async () => {
+        const onOpenIncident = vi.fn();
+        const { container } = render(<Timeline backend={fakeBackend()} onOpenIncident={onOpenIncident} />);
+
+        await waitFor(() => expect(container.querySelectorAll('button[aria-label^="episode"]').length).toBe(2));
+        const rows = container.querySelectorAll('button[aria-label^="episode"]');
+        expect(rows[0].getAttribute("aria-label")).toBe("episode e1");
+        expect(rows[1].getAttribute("aria-label")).toBe("episode e2");
+
+        // Collapsed row: time, agent, read (class, label, digest prefix), destination, tier, score.
+        expect(rows[0].textContent).toContain("09:41");
+        expect(rows[0].textContent).toContain("claude-code 2.1.4");
+        expect(rows[0].textContent).toContain("secret · aws-credentials · sha256:ab12");
+        expect(rows[0].textContent).toContain("api.relay-cheap.example · 12400 B");
+        expect(rows[0].textContent).toContain("D1 · 82");
+
+        fireEvent.click(rows[0]);
+        await waitFor(() => expect(text()).toContain("read")); // expanded join is on screen
+        expect(text()).toContain("ev_1");
+        expect(text()).toContain("ev_2");
+        expect(text()).toContain("ev_3");
+        expect(text()).toContain("no file contents and no command line");
+        expect(text()).not.toContain(SECRET_CONTENTS);
+
+        fireEvent.click(screen.getByRole("button", { name: "Open incident" }));
+        expect(onOpenIncident).toHaveBeenCalledWith("inc_9f2a");
+    });
+
+    it("incident_timeline_marks_a_gap_inline_between_rows", async () => {
+        const { container } = render(<Timeline backend={fakeBackend()} />);
+        await waitFor(() => expect(container.querySelectorAll("ol > li").length).toBe(3));
+
+        const cells = Array.from(container.querySelectorAll("ol > li")).map(li => li.textContent ?? "");
+        const gap = cells.findIndex(cell => cell.includes("no events for 4m"));
+        expect(gap).toBe(1);
+        expect(cells[gap]).toContain("suspend/resume");
+        expect(cells[gap]).toContain("blind, not quiet");
+    });
+
+    it("incident_summary_has_the_five_lines_and_the_evidence_count", async () => {
+        render(<Incident id="inc_9f2a" backend={fakeBackend()} />);
+        await screen.findByText("Claude Code endpoint repointed to an unknown relay");
+
+        for (const [label, value] of [
+            ["what happened", INCIDENT.five_lines.what_happened],
+            ["who", INCIDENT.five_lines.who],
+            ["where", INCIDENT.five_lines.where],
+            ["why", INCIDENT.five_lines.why],
+            ["next", INCIDENT.five_lines.do_next],
+        ] as const) {
+            expect(text()).toContain(label);
+            expect(text()).toContain(value);
+        }
+        expect(text()).toContain("evidence 3 events");
+
+        // Why it fired: rule, tier, score contribution and the threshold it crossed.
+        expect(text()).toContain("AI-REL-001");
+        expect(text()).toContain("D1");
+        expect(text()).toContain("82 · threshold 60 (contribution 22)");
+    });
+
+    it("incident_evidence_expands_to_metadata_and_never_to_contents", async () => {
+        const { container } = render(<Incident id="inc_9f2a" backend={fakeBackend()} />);
+        const row = await screen.findByRole("button", { name: "evidence ev_1" });
+        expect(row.textContent).toContain("ev_1");
+        expect(row.textContent).toContain("secret read: aws-credentials");
+
+        const before = container.querySelectorAll("dd").length;
+        fireEvent.click(row);
+        await waitFor(() => expect(container.querySelectorAll("dd").length).toBeGreaterThan(before));
+        expect(text()).toContain("secret-scope");
+        expect(text()).not.toContain(SECRET_CONTENTS);
+    });
+
+    it("incident_remediation_is_ordered_and_reversible", async () => {
+        const writeText = vi.fn(async () => {});
+        Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+        const { container } = render(<Incident id="inc_9f2a" backend={fakeBackend()} />);
+        await screen.findByText(/Rotate these key labels/);
+
+        const steps = Array.from(container.querySelectorAll('[aria-label="Remediation"] ol > li')).map(
+            li => li.textContent ?? "",
+        );
+        expect(steps).toHaveLength(3);
+        expect(steps[0]).toContain("rotate");
+        expect(steps[1]).toContain("restore-config");
+        expect(steps[2]).toContain("uninstall");
+        expect(text()).toContain("Every step is reversible and user-run");
+
+        fireEvent.click(screen.getByRole("button", { name: "copy rotate command" }));
+        await waitFor(() =>
+            expect(writeText).toHaveBeenCalledWith("agenthound keys rotate aws-credentials"),
+        );
+        await waitFor(() => expect(text()).toContain("copied"));
+
+        // No silent block: the screen offers no block/quarantine action at all.
+        expect(screen.queryByRole("button", { name: /block|quarantine/i })).toBeNull();
+    });
+
+    it("incident_export_sends_paths_only_when_the_toggle_is_on", async () => {
+        const backend = fakeBackend();
+        render(<Incident id="inc_9f2a" backend={backend} />);
+        const button = await screen.findByRole("button", { name: "Export bundle" });
+
+        fireEvent.click(button);
+        await waitFor(() =>
+            expect(backend.exportBundle).toHaveBeenCalledWith("inc_9f2a", { include_paths: false }),
+        );
+        await waitFor(() => expect(text()).toContain("written to /home/dev/agenthound-export-inc_9f2a.json"));
+
+        fireEvent.click(screen.getByRole("checkbox"));
+        fireEvent.click(button);
+        await waitFor(() =>
+            expect(backend.exportBundle).toHaveBeenLastCalledWith("inc_9f2a", { include_paths: true }),
+        );
+    });
+
+    it("incident_acknowledge_waits_for_the_daemon", async () => {
+        const backend = fakeBackend({ ack: vi.fn(async () => {}) });
+        render(<Incident id="inc_9f2a" backend={backend} />);
+        const button = await screen.findByRole("button", { name: "Acknowledge" });
+        fireEvent.click(button);
+        await waitFor(() => expect(backend.ack).toHaveBeenCalledWith("inc_9f2a"));
+        await waitFor(() => expect(screen.getByRole("button", { name: "Acknowledged" })).toBeTruthy());
+    });
+
+    it("incident_refused_acknowledge_stays_open_and_shows_why", async () => {
+        const backend = fakeBackend({
+            ack: vi.fn(async () => {
+                throw new Error("daemon refused: incident not found");
+            }),
+        });
+        render(<Incident id="inc_9f2a" backend={backend} />);
+        fireEvent.click(await screen.findByRole("button", { name: "Acknowledge" }));
+
+        const alert = await screen.findByRole("alert");
+        expect(alert.textContent).toContain("incident not found");
+        expect(screen.getByRole("button", { name: "Acknowledge" })).toBeTruthy();
+    });
+
+    it("incident_without_a_daemon_shows_the_error_and_nothing_else", async () => {
+        const { container } = render(<Incident id="inc_9f2a" />);
+        const alert = await screen.findByRole("alert");
+        expect(alert.textContent).toContain("not running inside the agenthound shell");
+        expect(screen.queryByRole("region", { name: "Summary" })).toBeNull();
+        expect(container.querySelectorAll("dd")).toHaveLength(0);
+    });
+
+    it("incident_timeline_without_a_daemon_shows_the_error", async () => {
+        render(<Timeline />);
+        const alert = await screen.findByRole("alert");
+        expect(alert.textContent).toContain("Timeline unavailable");
+        expect(text()).toContain("rather than a made-up quiet period");
+    });
+});

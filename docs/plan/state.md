@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-052 settings landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-053 timeline/incident landed)
 
 ## Now
 
@@ -14,7 +14,7 @@
 ## Next
 
 1. Accept ADR-0008, then replace the YAML rule engine with detectors + TOML.
-2. T-124 triage, then T-053 timeline/incident and T-054 launch-on-demand (T-092: tray ~140 vs 90 MB).
+2. T-124 triage, then T-054 tray/deep links and launch-on-demand (T-092: tray ~140 vs 90 MB).
 
 ## Blocked
 
@@ -27,10 +27,10 @@
 | ID | Task | Date |
 |---|---|---|
 | T-050 | ui: Tauri 2 shell (`--features desktop`), real `IpcServer` client, ts-rs types, flock guard | 2026-12-03 |
+| T-053 | ui: Timeline (metadata rows, gap markers) and Incident (five lines, evidence, remediation) | 2026-12-03 |
 | T-052 | ui: settings window for every §3 key, Protection group, privacy preview | 2026-12-03 |
 | T-051 | ui: first-run wizard (consent → `scan.start` → skippable channel → summary) | 2026-12-03 |
 | T-095 | spike: two rules fit as Rust + TOML; 13 grammar constructs used, 9 unused; ADR-0008 | 2026-12-03 |
-| T-094 | spike: inotify 2.9k events/s on `npm install` — installs need class-level coalescing | 2026-12-03 |
 
 ## Facts a resuming agent needs
 
@@ -54,8 +54,7 @@
 - `agenthoundd` binds its IPC socket before the delivery loop (readiness; `AGENTHOUNDD_SOCKET`).
 - Sensors: `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, `net.sample_gap`);
   `sensor-file` reports a path once then on a stamp change, ≤ 1 per 200 ms (`.env`/creds `Secret`
-  30 d, agent config `D1`, else `Raw`); `sensor-process` polls `/proc` every 1 s, prefers netlink,
-  rebuilds lineage on exec; `compute_diff` names the deepest changed path.
+  30 d, agent config `D1`, else `Raw`); `sensor-process` polls `/proc` every 1 s, prefers netlink.
 - `append` rejects a sealed event with no `prev`; `open` resumes a stored head but silently restarts
   at genesis if the last row has no id (`replay` flags it).
 - Unmatched files are `Candidate`s (`scan_candidates`), never `Install`s; `counts.installs` is
@@ -63,11 +62,12 @@
   one `stat` of mtime + ctime (s+ns) + size + inode.
 - Shell PSS (T-092, floor 25.9 MB): open 151.8 / hidden 149.9 / tray 150.6 / destroyed 92.1 MB; GNOME tray unmeasured. Tray ~140 MB vs budget 90. `scripts/measure-pss.sh`.
 - Wizard (T-051): step 2 calls `scan.start`; only a finished scan earns "Monitoring now active"
-  (cancelled says so), and skipping step 3 saves nothing. The daemon has no `scan.start`/
-  `settings.set`/`sinks.test` yet, so a real run shows its refusal in step 2 and cannot advance.
-- Settings (T-052): one entry per §3 key in `ui/src/settings/schema.ts`; effective value + `source`
-  always shown, no guessed default after a failed load. Bad windows rejected before `settings.set`;
-  delete-all needs the typed phrase; secrets masked; Protection disabled (v0.3); preview per §10.
+  (cancelled says so) and skipping step 3 saves nothing — a real run stops in step 2 today.
+- Timeline/Incident (T-053): rows are metadata only and expand to the read→socket→destination
+  evidence ids, gaps inline; the incident shows the five lines, tier/score/threshold, evidence by
+  id, ordered reversible remediation, and an export without paths unless toggled. No daemon methods yet.
+- Settings (T-052): one entry per §3 key; effective value + `source` always shown, never a guessed
+  default. Invalid windows rejected before `settings.set`; delete-all typed; secrets masked.
 - Shell (T-050): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }` (no
   mock); token `<socket>.token` `0600`; one shell per session; the window needs GTK/WebKit headers.
 - Watch rate (T-094): npm install 2.9k events/s (6x the 500/s trigger, peak 14.9k/s, 1.2k paths), cargo ~100/s, editor 203/s; debounce folds 67/58/95 % at depth 6 but not the aggregate.
