@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-100 landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-101 landed)
 
 ## Now
 
@@ -11,12 +11,12 @@
 |---|---|---|---|
 | T-092 | spike: Tauri PSS + tray on stock GNOME | M | not started — gates T-050/T-054 |
 | T-050 | ui: Tauri shell, socket client, single-instance | M | **partial** — no `tauri` dependency; `ipc_client.ts` returns mock data |
-| T-101…T-123 | 20 audit defects, cards filed in the backlog | — | not started; M0/M1 first, each card has its Verify |
+| T-102…T-123 | 19 audit defects, cards filed in the backlog | — | not started; M0/M1 first, each card has its Verify |
 | — | (idle otherwise) | — | M0–M4 cards verified green except those defects |
 
 ## Next
 
-1. Audit triage in ID order: T-101–T-106 (M0/M1), then T-107–T-119.
+1. Audit triage in ID order: T-102–T-106 (M0/M1), then T-107–T-119.
 2. T-092 (spike) — unblocks T-050/T-054; then T-050 with a real Tauri 2 shell.
 3. T-012 follow-up: wire `agenthound agents` to the registry.
 
@@ -31,11 +31,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-101 | core: reject a sealed event with no `prev` | 2026-12-03 |
 | T-100 | core: store cap counts the WAL footprint | 2026-12-03 |
 | T-015 | inventory: warm/restart scan budget test | 2026-12-03 |
 | T-014 | inventory: fake-home fixtures per family + negative home | 2026-12-03 |
 | T-044 | alert: golden payloads + redaction scan | 2026-12-03 |
-| T-043 | alert: headless mode + units | 2026-12-03 |
 
 ## Facts a resuming agent needs
 
@@ -60,12 +60,12 @@
   processes are dropped before the detector — inverted for a detector of the unknown.
 - `IpcServer::handle_request` accepts a request with `token: None`; the token is only
   checked when present.
-- Fake homes live at `tests/fixtures/homes/<family>/` (6 families, one dir each); the
-  negative home is an **empty temp dir** at run time (Git cannot store an empty tree).
-  All assertions are path-scoped because `scan_home` also walks `/usr/bin` etc.
-- T-015 measured on the merged corpus: warm max ≈ 10 ms, restart ≈ 33 ms (budgets 300/400).
-  `orchestrate` used to `tick()` the filtered change list after a resume, wiping
+- Fake homes: `tests/fixtures/homes/<family>/` (6 families, one dir each); the negative
+  home is an **empty temp dir** (Git cannot store an empty tree); assertions are path-scoped.
+- T-015 measured on the merged corpus: warm max ≈ 10 ms, restart ≈ 33 ms (budgets
+  300/400); `orchestrate` used to `tick()` the filtered list after a resume, wiping
   `last_tick` so the next restart re-reported the whole home; fixed in `state.rs`.
+- `append` rejects a sealed event with no `prev` (genesis is only ours); `open` resumes.
 - Known gaps from the fixtures: `scan_dir` makes an `Install` of every non-dot file even
   with no matching family (2228 entries from `/usr/bin`); `persistence::init_pool` resolves
   its DB from `$HOME`, not the scanned home; fingerprints are `mtime` (1 s) + size + inode,

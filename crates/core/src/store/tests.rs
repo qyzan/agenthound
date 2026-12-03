@@ -69,6 +69,81 @@ fn store_chain_tamper_detected() {
 }
 
 #[test]
+fn store_accepts_first_event_without_prev() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-genesis");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.db");
+    let _ = std::fs::remove_file(&path);
+
+    let store = Store::open(&path).unwrap();
+    let first = store.append(&ev(1)).unwrap();
+    let second = store.append(&ev(2)).unwrap();
+
+    let all = store.read_all().unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].id.as_ref(), Some(&first));
+    assert!(all[0].prev.is_none(), "the first event is genesis");
+    assert_eq!(all[1].id.as_ref(), Some(&second));
+    assert_eq!(all[1].prev.as_ref(), Some(&first));
+    assert!(store.is_intact().unwrap());
+
+    // Resuming from a genesis-only store still works: that head is ours, unlike a
+    // sealed event handed to `append`.
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    store.append(&ev(3)).unwrap();
+    let all = store.read_all().unwrap();
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[2].prev.as_ref(), Some(&second));
+    assert!(store.is_intact().unwrap());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn store_rejects_sealed_event_without_prev() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-forged-head");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.db");
+    let _ = std::fs::remove_file(&path);
+
+    let store = Store::open(&path).unwrap();
+    let first = store.append(&ev(1)).unwrap();
+    let second = store.append(&ev(2)).unwrap();
+
+    // A sealed genesis-shaped event from outside this writer: adopting it would make it
+    // the head and let the caller bolt any history onto our chain.
+    let mut foreign = Chain::new();
+    let forged = foreign.seal(ev(50)).unwrap();
+    assert!(forged.id.is_some() && forged.prev.is_none());
+
+    let error = store
+        .append(&forged)
+        .expect_err("a sealed event without prev must not be adopted as head");
+    assert!(matches!(
+        error,
+        StoreError::Chain(ChainError::SealedWithoutPrev)
+    ));
+    assert!(error.to_string().contains("chain head"), "{error}");
+
+    assert_eq!(store.count().unwrap(), 2, "nothing was stored");
+    let next = store.append(&ev(3)).unwrap();
+    let all = store.read_all().unwrap();
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[1].id.as_ref(), Some(&second));
+    assert_eq!(
+        all[2].prev.as_ref(),
+        Some(&second),
+        "the head is still our event, not the forged one"
+    );
+    assert_eq!(all[2].id.as_ref(), Some(&next));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn store_fifo_cap() {
     let dir = std::env::temp_dir().join("agenthound-store-test-fifo");
     let _ = std::fs::remove_dir_all(&dir);

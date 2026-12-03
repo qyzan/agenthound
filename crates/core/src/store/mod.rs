@@ -208,6 +208,11 @@ impl Store {
         let mut chain = self.chain.lock().unwrap();
         if to_store.id.is_none() {
             to_store = chain.seal(to_store)?;
+        } else if to_store.prev.is_none() {
+            // Genesis is only ever ours: the first event arrives unsealed and is sealed
+            // here. A caller handing us a sealed `prev: None` event would become the new
+            // head, so it could append any history it liked to our chain.
+            return Err(ChainError::SealedWithoutPrev.into());
         } else if let Ok(resumed) = Chain::after(&to_store) {
             *chain = resumed;
         }
