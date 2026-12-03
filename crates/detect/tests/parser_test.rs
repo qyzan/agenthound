@@ -217,6 +217,7 @@ match:
   name: { not_in: ["README.md"] }
   pid: { exists: true }
   dst.sni: { canary_label: true }
+  bytes_out: { gt: 4096 }
   any_of:
     - kind: net.connect
       dst.host: { startswith: "relay." }
@@ -228,8 +229,8 @@ score: 40
     let clause = rule.match_clause.expect("match clause");
     assert_eq!(
         clause.required.len(),
-        7,
-        "kind plus six operators must all be kept: {:?}",
+        8,
+        "kind plus seven operators must all be kept: {:?}",
         clause.required
     );
     assert_eq!(clause.alternatives.len(), 2, "both any_of branches parse");
@@ -310,4 +311,30 @@ within: 60s
         ),
         "expected UnknownPredicate('matchs') at line 8, got {err:?}"
     );
+}
+
+/// The spec's numeric comparisons are evaluated, not dropped: `gt: 0` must mean something.
+#[test]
+fn matcher_compares_numbers() {
+    let yaml = r#"id: TEST-015
+title: Large upload
+tier: D3
+severity: high
+on: event
+match:
+  kind: net.egress
+  bytes_out: { gte: 5000 }
+score: 50
+"#;
+    let rule = parse_rule(yaml).expect("numeric predicate must parse");
+
+    let event = |bytes: u64| {
+        let mut map = serde_yaml::Mapping::new();
+        map.insert("kind".into(), Value::String("net.egress".into()));
+        map.insert("bytes_out".into(), Value::Number(bytes.into()));
+        Value::Mapping(map)
+    };
+
+    assert!(evaluate_rule(&rule, &event(5000)), "gte is inclusive");
+    assert!(!evaluate_rule(&rule, &event(4999)));
 }

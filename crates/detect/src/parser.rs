@@ -57,6 +57,14 @@ pub enum Predicate {
     NotIn(Vec<String>),
     /// Field exists (non-null)
     Exists,
+    /// Field is a number greater than the value
+    Gt(f64),
+    /// Field is a number less than the value
+    Lt(f64),
+    /// Field is a number greater than or equal to the value
+    Gte(f64),
+    /// Field is a number less than or equal to the value
+    Lte(f64),
     /// Field matches a canary label in the canary registry
     CanaryLabel,
 }
@@ -69,6 +77,10 @@ impl fmt::Display for Predicate {
             Predicate::Matches(v) => write!(f, "matches({v})"),
             Predicate::In(vals) => write!(f, "in({})", vals.join(", ")),
             Predicate::NotIn(vals) => write!(f, "not_in({})", vals.join(", ")),
+            Predicate::Gt(v) => write!(f, "gt({v})"),
+            Predicate::Lt(v) => write!(f, "lt({v})"),
+            Predicate::Gte(v) => write!(f, "gte({v})"),
+            Predicate::Lte(v) => write!(f, "lte({v})"),
             Predicate::Exists => write!(f, "exists"),
             Predicate::CanaryLabel => write!(f, "canary_label"),
         }
@@ -131,6 +143,10 @@ impl PredicateCondition {
                     false
                 }
             }
+            Predicate::Gt(limit) => numeric(&value).is_some_and(|n| n > *limit),
+            Predicate::Lt(limit) => numeric(&value).is_some_and(|n| n < *limit),
+            Predicate::Gte(limit) => numeric(&value).is_some_and(|n| n >= *limit),
+            Predicate::Lte(limit) => numeric(&value).is_some_and(|n| n <= *limit),
             Predicate::Exists => !value.is_null(),
             // CanaryLabel: matches a DNS label or SNI hostname component against
             // the canary registry. Without the registry, this is a placeholder.
@@ -152,6 +168,15 @@ impl PredicateCondition {
         }
 
         current.clone()
+    }
+}
+
+/// A numeric event value, for the comparison predicates.
+fn numeric(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) => text.parse().ok(),
+        _ => None,
     }
 }
 
@@ -631,75 +656,23 @@ fn parse_single_predicate(
     value: &Value,
     source: &Source<'_>,
 ) -> Result<PredicateCondition, RuleParseError> {
-    // If value is a mapping, it's a predicate operator
+    // If value is a mapping, it's a predicate operator. Every key must be one the parser
+    // implements: a misspelt operator used to be skipped, which quietly made the rule wider.
     if let Some(map) = value.as_mapping() {
+        let mut operator: Option<(&str, &Value)> = None;
         for (key, val) in map {
-            let op_key = key.as_str().unwrap_or("");
-
-            match op_key {
-                "startswith" => {
-                    let s = val.as_str().ok_or_else(|| RuleParseError::PredicateError {
-                        predicate: "startswith".into(),
-                        source: "expected string".into(),
-                    })?;
-                    return Ok(PredicateCondition {
-                        op: Predicate::StartsWith(s.to_string()),
-                        field: field.to_string(),
-                    });
-                }
-                "matches" => {
-                    let s = val.as_str().ok_or_else(|| RuleParseError::PredicateError {
-                        predicate: "matches".into(),
-                        source: "expected string".into(),
-                    })?;
-                    return Ok(PredicateCondition {
-                        op: Predicate::Matches(s.to_string()),
-                        field: field.to_string(),
-                    });
-                }
-                "in" => {
-                    let list = val
-                        .as_sequence()
-                        .map(|seq| {
-                            seq.iter()
-                                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    return Ok(PredicateCondition {
-                        op: Predicate::In(list),
-                        field: field.to_string(),
-                    });
-                }
-                "not_in" => {
-                    let list = val
-                        .as_sequence()
-                        .map(|seq| {
-                            seq.iter()
-                                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    return Ok(PredicateCondition {
-                        op: Predicate::NotIn(list),
-                        field: field.to_string(),
-                    });
-                }
-                "exists" => {
-                    return Ok(PredicateCondition {
-                        op: Predicate::Exists,
-                        field: field.to_string(),
-                    });
-                }
-                "canary_label" => {
-                    return Ok(PredicateCondition {
-                        op: Predicate::CanaryLabel,
-                        field: field.to_string(),
-                    });
-                }
-                // A misspelt operator used to be skipped, which quietly made the rule wider.
-                _ => return Err(source.unknown(op_key)),
+            let Some(op_key) = key.as_str() else {
+                continue;
+            };
+            if !is_known_operator(op_key) {
+                return Err(source.unknown(op_key));
             }
+            if operator.is_none() {
+                operator = Some((op_key, val));
+            }
+        }
+        if let Some((op_key, val)) = operator {
+            return parse_operator(op_key, val, field, source);
         }
     }
 
@@ -742,5 +715,76 @@ fn parse_single_predicate(
     Err(RuleParseError::PredicateError {
         predicate: "unknown".into(),
         source: format!("could not parse predicate for field '{field}'"),
+    })
+}
+
+/// The operators the parser implements — the closed vocabulary from `docs/detection-spec.md` §3.3.
+fn is_known_operator(name: &str) -> bool {
+    matches!(
+        name,
+        "startswith"
+            | "matches"
+            | "in"
+            | "not_in"
+            | "exists"
+            | "canary_label"
+            | "gt"
+            | "lt"
+            | "gte"
+            | "lte"
+    )
+}
+
+/// Build the condition for one operator, after `is_known_operator` accepted its name.
+fn parse_operator(
+    op_key: &str,
+    val: &Value,
+    field: &str,
+    source: &Source<'_>,
+) -> Result<PredicateCondition, RuleParseError> {
+    let string = |name: &str| -> Result<String, RuleParseError> {
+        val.as_str()
+            .map(|text| text.to_string())
+            .ok_or_else(|| RuleParseError::PredicateError {
+                predicate: name.into(),
+                source: "expected string".into(),
+            })
+    };
+    let strings = |val: &Value| -> Vec<String> {
+        val.as_sequence()
+            .map(|seq| {
+                seq.iter()
+                    .filter_map(|item| item.as_str().map(|text| text.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    let op = match op_key {
+        "startswith" => Predicate::StartsWith(string("startswith")?),
+        "matches" => Predicate::Matches(string("matches")?),
+        "in" => Predicate::In(strings(val)),
+        "not_in" => Predicate::NotIn(strings(val)),
+        "exists" => Predicate::Exists,
+        "canary_label" => Predicate::CanaryLabel,
+        "gt" | "lt" | "gte" | "lte" => {
+            let number = val.as_f64().ok_or_else(|| RuleParseError::PredicateError {
+                predicate: op_key.to_string(),
+                source: "expected number".into(),
+            })?;
+            match op_key {
+                "gt" => Predicate::Gt(number),
+                "lt" => Predicate::Lt(number),
+                "gte" => Predicate::Gte(number),
+                _ => Predicate::Lte(number),
+            }
+        }
+        // `is_known_operator` rejects everything else before this point.
+        _ => return Err(source.unknown(op_key)),
+    };
+
+    Ok(PredicateCondition {
+        op,
+        field: field.to_string(),
     })
 }
