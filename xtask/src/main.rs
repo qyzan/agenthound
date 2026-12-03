@@ -10,7 +10,17 @@ use std::process::{Command, ExitCode};
 /// The gates CI runs, in the order a failure is cheapest to fix.
 const GATES: &[(&str, &[&str])] = &[
     ("fmt", &["fmt", "--all", "--check"]),
-    ("clippy", &["clippy", "--workspace", "--", "-D", "warnings"]),
+    (
+        "clippy",
+        &[
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    ),
     ("test", &["test", "--workspace"]),
 ];
 
@@ -31,7 +41,7 @@ fn main() -> ExitCode {
 
 fn usage() {
     println!("usage: cargo run -p xtask -- <task>");
-    println!("  check   fmt --check, clippy -D warnings, test (same gates as CI)");
+    println!("  check   fmt --check, clippy --all-targets -D warnings, test (same gates as CI)");
 }
 
 /// Run every gate in order and stop at the first failure.

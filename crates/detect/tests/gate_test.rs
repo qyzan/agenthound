@@ -156,7 +156,7 @@ fn gate_passes_non_allowlisted_destination() {
 /// Cheap gate: unknown process is filtered.
 #[test]
 fn gate_filters_unknown_process() {
-    let mut gate = CheapGate::new(&["secret.env", "secret.key"], &["api.anthropic.com"], 0.01);
+    let gate = CheapGate::new(&["secret.env", "secret.key"], &["api.anthropic.com"], 0.01);
     // Don't register any session
 
     let event = json!({
@@ -183,7 +183,7 @@ fn gate_passes_event_without_class() {
 /// Cheap gate: event without pid passes through (not a proc event).
 #[test]
 fn gate_passes_event_without_pid() {
-    let mut gate = CheapGate::new(&["secret.env", "secret.key"], &["api.anthropic.com"], 0.01);
+    let gate = CheapGate::new(&["secret.env", "secret.key"], &["api.anthropic.com"], 0.01);
     // No session registered, but no pid in event either
 
     let event = json!({

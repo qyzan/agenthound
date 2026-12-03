@@ -1,6 +1,6 @@
 //! Tests for sequence matching (T-031).
 
-use detect::parser::{ParsedRule, parse_rule};
+use detect::parser::parse_rule;
 use detect::sequence::{SequenceMatcher, evaluate_sequence};
 use serde_yaml::Value;
 

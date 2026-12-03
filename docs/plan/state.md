@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-106 landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-123 landed)
 
 ## Now
 
@@ -11,12 +11,12 @@
 |---|---|---|---|
 | T-092 | spike: Tauri PSS + tray on stock GNOME | M | not started — gates T-050/T-054 |
 | T-050 | ui: Tauri shell, socket client, single-instance | M | **partial** — no `tauri` dependency; `ipc_client.ts` returns mock data |
-| T-107…T-124 | 18 audit defects, cards filed in the backlog | — | not started; M0/M1 first, each card has its Verify |
+| T-107…T-122, T-124 | 17 audit defects, cards filed in the backlog | — | not started; M0/M1 first, each card has its Verify |
 | — | (idle otherwise) | — | M0–M4 cards verified green except those defects |
 
 ## Next
 
-1. Audit triage in ID order: T-107–T-124 (M2 onward).
+1. Audit triage in ID order: T-107–T-122, T-124 (M2 onward).
 2. T-092 (spike) — unblocks T-050/T-054; then T-050 with a real Tauri 2 shell.
 3. T-012 follow-up: wire `agenthound agents` to the registry.
 
@@ -31,11 +31,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-123 | workspace: lint test targets, clippy `--all-targets` in CI | 2026-12-03 |
 | T-106 | inventory: nanosecond mtime + ctime in the fingerprint | 2026-12-03 |
 | T-105 | inventory: checkpoint DB lives in the scanned home | 2026-12-03 |
 | T-104 | inventory: candidates vs installs, counts are pairs | 2026-12-03 |
 | T-103 | core: `events.subscribe` batches; publish is bounded | 2026-12-03 |
-| T-102 | core: every IPC request needs the session token | 2026-12-03 |
 
 ## Facts a resuming agent needs
 
@@ -45,7 +45,8 @@
   `agenthound`/`agenthoundd`; toolchain `1.100.1`, MSRV 1.85; `xtask check` = CI gates locally.
 - Verify filters are substring matches, so a test name must contain the prefix (`event_`,
   `store_`, `file_`, `hooks_`, …); the alert adapters live in `--test headless` (no `sinks_`).
-- **CI runs `cargo clippy --workspace`, not `--all-targets`**, hiding 32 test-target lints.
+- CI and `xtask check` run `cargo clippy --workspace --all-targets -- -D warnings`, so test
+  targets are linted too; no `#[allow]` was needed to get there (T-123).
 - **`mono` has no single unit.** `detect` treats it as ns (`DEDUPE_WINDOW_MONO`,
   `EPISODE_IDLE_THRESHOLD` = 90e9); `alert` as ms (`get_mono`, 4 h digest = 14_400_000).
 - The cap measures `footprint_bytes()` (DB + `-wal` + `-shm`) after folding the WAL in; a

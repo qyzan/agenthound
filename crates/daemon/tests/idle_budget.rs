@@ -53,8 +53,11 @@ fn idle_budget() {
         std::thread::sleep(Duration::from_millis(200));
     }
 
-    // The daemon skeleton exits quickly; no need to wait explicitly.
-    // (If the daemon had a run loop, we would wait here.)
+    // The daemon skeleton exits quickly on its own, but it still has to be reaped:
+    // kill is best-effort, wait turns the exited process into a collected status rather
+    // than a zombie left behind by the test harness.
+    let _ = child.kill();
+    let _ = child.wait();
 
     // Budget assertions.
     assert!(

@@ -110,9 +110,9 @@ fn learn_engine_suppress_d3_within_baseline() {
 /// Learn engine: should_suppress D3 outside baseline.
 #[test]
 fn learn_engine_not_suppress_d3_outside_baseline() {
-    let mut engine = LearnEngine::new();
+    let engine = LearnEngine::new();
     // No baseline populated yet
-    let (suppressed, reason) = engine.should_suppress(
+    let (suppressed, _reason) = engine.should_suppress(
         "claude-code",
         &Tier::D3,
         Some("secret.env"),
@@ -137,7 +137,7 @@ fn learn_engine_never_suppress_d2() {
         Some("api.anthropic.com"),
     );
 
-    let (suppressed, reason) = engine.should_suppress(
+    let (suppressed, _reason) = engine.should_suppress(
         "claude-code",
         &Tier::D2,
         Some("secret.env"),
@@ -161,7 +161,7 @@ fn learn_engine_never_suppress_d1() {
         Some("api.anthropic.com"),
     );
 
-    let (suppressed, reason) = engine.should_suppress(
+    let (suppressed, _reason) = engine.should_suppress(
         "claude-code",
         &Tier::D1,
         Some("secret.env"),
@@ -177,7 +177,7 @@ fn learn_engine_baseline_ready() {
     let mut engine = LearnEngine::new();
     // Populate baseline enough events to be ready (50 events, or 7 days)
     // We'll test with 50 events
-    for i in 0..50 {
+    for _ in 0..50 {
         engine.observe(
             "claude-code",
             Some("secret.env"),
@@ -234,7 +234,7 @@ fn learn_engine_never_suppress_d1_d2_in_learn_mode() {
         Some("api.anthropic.com"),
     );
 
-    let (d1_suppressed, d1_reason) = engine.should_suppress(
+    let (d1_suppressed, _d1_reason) = engine.should_suppress(
         "claude-code",
         &Tier::D1,
         Some("secret.env"),
@@ -243,7 +243,7 @@ fn learn_engine_never_suppress_d1_d2_in_learn_mode() {
     );
     assert!(!d1_suppressed, "D1 should never be suppressed");
 
-    let (d2_suppressed, d2_reason) = engine.should_suppress(
+    let (d2_suppressed, _d2_reason) = engine.should_suppress(
         "claude-code",
         &Tier::D2,
         Some("secret.env"),

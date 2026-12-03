@@ -89,7 +89,7 @@ fn fixtures_cover_v01_rules() {
 }
 
 #[test]
-fn fixtures_AI_CAN_002() {
+fn fixtures_ai_can_002() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
