@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 
 /// A config change event from the sensor-config module.
@@ -12,15 +13,41 @@ pub struct ConfigChangeEvent {
     pub config_toml: String,
 }
 
-/// Semantic diff of config changes (what keys changed).
+/// One leaf whose value changed: the dotted path a rule can match on, and both values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigChange {
+    /// Dotted path of the leaf, e.g. `server.host`.
+    pub key: String,
+    /// Value before the change, rendered as TOML.
+    pub old: String,
+    /// Value after the change, rendered as TOML.
+    pub new: String,
+}
+
+/// Semantic diff of config changes, reported at the deepest changed path.
 #[derive(Clone, Debug, Default)]
 pub struct ConfigDiff {
-    /// Keys that were added
+    /// Dotted paths that only exist now
     pub added: Vec<String>,
-    /// Keys that were removed
+    /// Dotted paths that only existed before
     pub removed: Vec<String>,
-    /// Keys that were modified
-    pub changed: Vec<String>,
+    /// Leaves that exist on both sides with different values
+    pub changed: Vec<ConfigChange>,
+}
+
+impl ConfigDiff {
+    /// Whether nothing changed at all (an identical document).
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty() && self.changed.is_empty()
+    }
+
+    /// The dotted paths that changed, matching `added`/`removed` in shape.
+    pub fn changed_keys(&self) -> Vec<String> {
+        self.changed
+            .iter()
+            .map(|change| change.key.clone())
+            .collect()
+    }
 }
 
 /// Compute SHA-256-like hash of config TOML string.
@@ -35,65 +62,64 @@ pub fn compute_hash(toml_str: &str) -> String {
 /// Compute semantic diff between two TOML strings.
 /// Returns added/removed/changed keys.
 pub fn compute_diff(last_toml: &str, current_toml: &str) -> ConfigDiff {
-    let last_table: toml::Value = match toml::from_str(last_toml) {
+    let last_document: toml::Value = match toml::from_str(last_toml) {
         Ok(v) => v,
         Err(_) => toml::Value::Table(toml::Table::new()),
     };
-    let current_table: toml::Value = match toml::from_str(current_toml) {
+    let current_document: toml::Value = match toml::from_str(current_toml) {
         Ok(v) => v,
         Err(_) => toml::Value::Table(toml::Table::new()),
     };
+
+    let mut last_leaves = BTreeMap::new();
+    let mut current_leaves = BTreeMap::new();
+    flatten_leaves(&last_document, "", &mut last_leaves);
+    flatten_leaves(&current_document, "", &mut current_leaves);
 
     let mut diff = ConfigDiff::default();
 
-    let last_keys = last_table
-        .as_table()
-        .map(|t| {
-            t.keys()
-                .cloned()
-                .collect::<std::collections::HashSet<String>>()
-        })
-        .unwrap_or_default();
-    let current_keys = current_table
-        .as_table()
-        .map(|t| {
-            t.keys()
-                .cloned()
-                .collect::<std::collections::HashSet<String>>()
-        })
-        .unwrap_or_default();
-
-    // Added keys (in current but not in last)
-    for key in &current_keys {
-        if !last_keys.contains(key) {
-            diff.added.push(key.clone());
+    for (key, current) in &current_leaves {
+        match last_leaves.get(key) {
+            None => diff.added.push(key.clone()),
+            Some(last) if last != current => diff.changed.push(ConfigChange {
+                key: key.clone(),
+                old: last.clone(),
+                new: current.clone(),
+            }),
+            Some(_) => {}
         }
     }
 
-    // Removed keys (in last but not in current)
-    for key in &last_keys {
-        if !current_keys.contains(key) {
+    for key in last_leaves.keys() {
+        if !current_leaves.contains_key(key) {
             diff.removed.push(key.clone());
         }
     }
 
-    // Changed keys (in both but with different values)
-    let common_keys = last_keys
-        .intersection(&current_keys)
-        .cloned()
-        .collect::<std::collections::HashSet<String>>();
-    for key in &common_keys {
-        let last_val = last_table.get(key);
-        let current_val = current_table.get(key);
-        match (last_val, current_val) {
-            (Some(last), Some(current)) if last != current => {
-                diff.changed.push(key.clone());
+    diff
+}
+
+/// Flatten a TOML document into `dotted.path -> rendered value`.
+///
+/// Recursing is what makes a nested change report `server.host` instead of `server`, so a
+/// rule that targets the host has a path it can match. An empty table is kept as its own
+/// leaf, otherwise adding an empty section would look like no change at all.
+fn flatten_leaves(value: &toml::Value, prefix: &str, out: &mut BTreeMap<String, String>) {
+    match value {
+        toml::Value::Table(table) if !table.is_empty() => {
+            for (key, child) in table {
+                let path = if prefix.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{prefix}.{key}")
+                };
+                flatten_leaves(child, &path, out);
             }
-            _ => {}
+        }
+        leaf => {
+            out.insert(prefix.to_string(), leaf.to_string());
         }
     }
-
-    diff
 }
 
 #[cfg(test)]

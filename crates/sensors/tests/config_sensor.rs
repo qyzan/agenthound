@@ -1,5 +1,102 @@
 use sensors::{ConfigChangeEvent, ConfigDiff, compute_diff, compute_hash};
 
+/// Positive: a nested swap is reported at the leaf path, with both values.
+#[test]
+fn config_diff_reports_the_nested_path() {
+    let last = r#"
+[server]
+host = "localhost"
+port = 8080
+"#;
+    let current = r#"
+[server]
+host = "0.0.0.0"
+port = 8080
+"#;
+
+    let diff = compute_diff(last, current);
+    assert!(
+        diff.added.is_empty() && diff.removed.is_empty(),
+        "only the host changed: {diff:?}"
+    );
+    assert_eq!(diff.changed.len(), 1, "one changed leaf: {diff:?}");
+
+    let change = &diff.changed[0];
+    assert_eq!(
+        change.key, "server.host",
+        "a rule must be able to target the host, not the whole table"
+    );
+    assert_eq!(change.old, "\"localhost\"");
+    assert_eq!(change.new, "\"0.0.0.0\"");
+    assert_eq!(diff.changed_keys(), vec!["server.host".to_string()]);
+}
+
+/// Deeper nesting keeps the full path, and additions/removals are leaves too.
+#[test]
+fn config_diff_walks_every_level() {
+    let last = r#"
+[a.b]
+c = 1
+d = "kept"
+
+[a.b.e]
+f = true
+"#;
+    let current = r#"
+[a.b]
+c = 2
+d = "kept"
+
+[a.b.e]
+f = true
+g = "added"
+"#;
+
+    let diff = compute_diff(last, current);
+    assert_eq!(diff.changed_keys(), vec!["a.b.c".to_string()]);
+    assert_eq!(diff.changed[0].old, "1");
+    assert_eq!(diff.changed[0].new, "2");
+    assert_eq!(diff.added, vec!["a.b.e.g".to_string()]);
+    assert!(diff.removed.is_empty());
+}
+
+/// Negative: an identical document has an empty delta.
+#[test]
+fn config_diff_identical_documents_is_empty() {
+    let document = r#"
+[server]
+host = "localhost"
+port = 8080
+
+[server.tls]
+enabled = true
+"#;
+
+    let diff = compute_diff(document, document);
+    assert!(
+        diff.is_empty(),
+        "an unchanged file must report nothing: {diff:?}"
+    );
+    assert!(diff.added.is_empty());
+    assert!(diff.removed.is_empty());
+    assert!(diff.changed.is_empty());
+}
+
+/// A removed section is reported as a leaf, and reordered keys are not a change.
+#[test]
+fn config_diff_removal_and_reordering() {
+    let last = "[server]\nhost = \"a\"\nport = 1\n";
+    let current = "[server]\nport = 1\nhost = \"a\"\n";
+    assert!(
+        compute_diff(last, current).is_empty(),
+        "key order is not a semantic change"
+    );
+
+    let removed = compute_diff(last, "[server]\nport = 1\n");
+    assert_eq!(removed.removed, vec!["server.host".to_string()]);
+    assert!(removed.changed.is_empty());
+}
+
 #[test]
 fn test_config_change_event_creation() {
     let event = ConfigChangeEvent {

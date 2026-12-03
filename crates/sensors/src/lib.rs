@@ -15,7 +15,7 @@ pub mod process_sensor;
 pub mod sensor_file;
 
 pub use canary_sensor::{CanaryChannel, CanarySensor, CanaryTouchEvent, CanaryWhere};
-pub use config_sensor::{ConfigChangeEvent, ConfigDiff, compute_diff, compute_hash};
+pub use config_sensor::{ConfigChange, ConfigChangeEvent, ConfigDiff, compute_diff, compute_hash};
 pub use hooks_sensor::{HookDebounce, HookEvent, HookEventType, HookHealth, SensorHooks};
 pub use net_sensor::NetEvent;
 pub use net_sensor::NetEventType;
