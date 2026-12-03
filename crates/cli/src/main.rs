@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 use agenthound_core::settings::{Document, Settings, config_path};
 use clap::{Parser, Subcommand};
+use inventory::{Registry, scan_home};
 
 #[derive(Parser)]
 #[command(
@@ -26,6 +27,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Print the resolved agent registry: family, path, version, shadow flag.
+    Agents {
+        /// Home directory to scan instead of `$HOME` (fixtures use this).
+        #[arg(long, value_name = "PATH")]
+        home: Option<PathBuf>,
+    },
     /// Read and write settings (`docs/desktop.md` §3).
     Config {
         #[command(subcommand)]
@@ -55,8 +62,56 @@ fn main() -> ExitCode {
     }
 }
 
+/// The registry as one stable table: one row per install, sorted by family and path, no
+/// timestamp or host in the output. An empty registry prints nothing at all.
+fn render_agents(registry: &Registry) -> String {
+    let rows: Vec<(&str, String, &str, bool)> = registry
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            let family = entry.family.as_deref()?;
+            Some((
+                family,
+                entry.path.display().to_string(),
+                entry.version.as_deref().unwrap_or("-"),
+                entry.shadow,
+            ))
+        })
+        .collect();
+    if rows.is_empty() {
+        return String::new();
+    }
+
+    let family_width = rows.iter().map(|row| row.0.len()).max().unwrap_or(0);
+    let path_width = rows.iter().map(|row| row.1.len()).max().unwrap_or(0);
+    let mut out = format!(
+        "{:<family_width$}  {:<path_width$}  {:<7}  {}\n",
+        "FAMILY", "PATH", "VERSION", "SHADOW"
+    );
+    for (family, path, version, shadow) in rows {
+        out.push_str(&format!(
+            "{family:<family_width$}  {path:<path_width$}  {version:<7}  {}\n",
+            if shadow { "yes" } else { "no" }
+        ));
+    }
+    out
+}
+
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
-    let Command::Config { command } = cli.command;
+    let command = match cli.command {
+        Command::Agents { home } => {
+            let home = match home {
+                Some(home) => home,
+                None => std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .ok_or("HOME is not set")?,
+            };
+            let registry = Registry::from_installs(&scan_home(&home));
+            print!("{}", render_agents(&registry));
+            return Ok(());
+        }
+        Command::Config { command } => command,
+    };
     let path = match cli.config {
         Some(path) => path,
         None => config_path()?,

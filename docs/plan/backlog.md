@@ -55,7 +55,7 @@ adjustment. Run T-001 alongside T-090/T-093 — the workspace does not depend on
 |---|---|---|---|---|---|
 | T-010 | M | T-003 | Signature loader: TOML schema validation, `endpoints`, `credential_files`, `config_dirs`; six families seeded | `docs/inventory.md` §2–3 | `cargo test -p inventory signature_` |
 | T-011 | M | T-010 | Install scanners: PATH, npm global, brew, pipx, cargo bin, editor extensions; fingerprint (`mtime`, size, inode) | `docs/inventory.md` §4 | `cargo test -p inventory scan_` |
-| T-012 | M | T-011 | Registry: resolve + dedupe, counting semantics, shadow-agent flag, `agenthound agents` output | `docs/inventory.md` §5–6 | `cargo run -p cli -- agents` on a fake home |
+| T-012 | M | T-011 | Registry: resolve + dedupe, counting semantics, shadow-agent flag, `agenthound agents` output | `docs/inventory.md` §5–6 | `cargo run -p cli -- agents` on a fake home | ✅ |
 | T-013 | M | T-012 | COLD scan state machine + progress events + fingerprint fast path (restart ≈ 300 ms) + `--full` | ARCHITECTURE §6.2, `docs/inventory.md` §8 | `cargo test -p inventory cold_` |
 | T-014 | M | T-013 | Fixtures: one fake home per family + a negative home; zero installs on the negative | detection-spec §8, `tests/fixtures/` | `cargo test -p inventory --test fake_homes` | ✅ |
 | T-015 | S | T-013 | Budget test: warm scan < 300 ms, restart < 400 ms on the fake corpus | ARCHITECTURE §6.9 | `cargo test -p inventory --test budget -- --nocapture` | ✅ |

@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-122 landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-012 landed)
 
 ## Now
 
@@ -17,24 +17,22 @@
 
 1. Audit triage in ID order: T-124 (the eviction-gap finding), then M2 onward.
 2. T-092 (spike) — unblocks T-050/T-054; then T-050 with a real Tauri 2 shell.
-3. T-012 follow-up: wire `agenthound agents` to the registry.
 
 ## Blocked
 
 | ID | Blocker | Since |
 |---|---|---|
 | T-050 | depends on spike T-092, which has not run | 2026-12-03 |
-| T-012 | registry is done, but `agenthound agents` CLI does not exist | 2026-12-03 |
 
 ## Done (last 5)
 
 | ID | Task | Date |
 |---|---|---|
+| T-012 | cli: `agenthound agents` prints the registry (family, path, version, shadow) | 2026-12-03 |
 | T-122 | alert: multi-line values are folded, the contract stays five lines | 2026-12-03 |
 | T-121 | alert: the Slack payload is built as JSON data, so it always escapes | 2026-12-03 |
 | T-114 | detect: a non-mapping `match:` is an error, not match-all | 2026-12-03 |
 | T-112 | daemon: `idle_budget` measures a live daemon | 2026-12-03 |
-| T-123 | workspace: lint test targets, clippy `--all-targets` in CI | 2026-12-03 |
 
 ## Facts a resuming agent needs
 
@@ -58,6 +56,8 @@
 - `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`, empty inside the
   window); `publish` holds at most 8192 events, drops the oldest and counts them.
 - Fake homes: `tests/fixtures/homes/<family>/` (6 families); the negative home is an empty temp dir.
+  `agenthound agents` scans `$HOME` (or `--home`), prints a sorted table and nothing when empty;
+  `version` is `-` until T-013 runs `version_cmd`.
 - `agenthoundd` binds its IPC socket before the delivery loop (readiness; `AGENTHOUNDD_SOCKET`).
 - Sensors: `sensor-net` samples the session's pids every 250 ms (`/proc/net/tcp` + fds) and flags
   an overrun with `net.sample_gap`; `sensor-file` reports a path once, then on a stamp change, ≤ 1

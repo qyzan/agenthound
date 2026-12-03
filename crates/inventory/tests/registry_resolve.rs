@@ -15,6 +15,7 @@ fn registry_dedupes_by_family_scope_path() {
             approved: true,
             running: true,
             shadow: false,
+            version: None,
         },
         RegistryEntry {
             family: Some("claude-code".to_string()),
@@ -28,6 +29,7 @@ fn registry_dedupes_by_family_scope_path() {
             approved: false,
             running: true,
             shadow: true,
+            version: None,
         },
     ];
     let reg = Registry::resolve(&entries);
@@ -56,6 +58,7 @@ fn registry_counts_mcp_and_families() {
         approved: true,
         running: false,
         shadow: false,
+        version: None,
     }];
     let reg = Registry::resolve(&entries);
     assert_eq!(reg.counts.mcp_servers, 1);

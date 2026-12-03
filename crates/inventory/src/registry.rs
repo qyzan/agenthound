@@ -18,6 +18,10 @@ pub struct RegistryEntry {
     pub approved: bool,
     pub running: bool,
     pub shadow: bool,
+    /// The version the install reports, when something resolved one. No resolver fills this
+    /// yet (`docs/inventory.md` §5 names `version_cmd`, which the scan state machine will run
+    /// in T-013), so it is `None` and the CLI prints `-`.
+    pub version: Option<String>,
 }
 
 impl RegistryEntry {
@@ -40,6 +44,7 @@ impl RegistryEntry {
             approved: true,
             running: false,
             shadow: false,
+            version: None,
         }
     }
 }
