@@ -3,6 +3,7 @@
 //! Parses YAML rule definitions into typed Rust structs, with validation
 //! and typed error reporting.
 
+use regex::Regex;
 use serde_yaml::Value;
 use std::fmt;
 
@@ -49,8 +50,9 @@ pub enum Predicate {
     Eq(String),
     /// String prefix match: field startswith value
     StartsWith(String),
-    /// Regex/glob match: field matches value
-    Matches(String),
+    /// Compiled regex: the field matches the pattern (an unanchored search — anchor it with
+    /// `^`/`$` to require the whole value). See ADR-0007.
+    Matches(Regex),
     /// Value is in list: field in [val1, val2, ...]
     In(Vec<String>),
     /// Value is not in list: field not_in [val1, val2, ...]
@@ -74,7 +76,7 @@ impl fmt::Display for Predicate {
         match self {
             Predicate::Eq(v) => write!(f, "eq({v})"),
             Predicate::StartsWith(v) => write!(f, "startswith({v})"),
-            Predicate::Matches(v) => write!(f, "matches({v})"),
+            Predicate::Matches(v) => write!(f, "matches({})", v.as_str()),
             Predicate::In(vals) => write!(f, "in({})", vals.join(", ")),
             Predicate::NotIn(vals) => write!(f, "not_in({})", vals.join(", ")),
             Predicate::Gt(v) => write!(f, "gt({v})"),
@@ -122,13 +124,10 @@ impl PredicateCondition {
                     false
                 }
             }
-            Predicate::Matches(pattern) => {
-                if let Value::String(s) = &value {
-                    s.contains(pattern)
-                } else {
-                    false
-                }
-            }
+            Predicate::Matches(pattern) => match &value {
+                Value::String(text) => pattern.is_match(text),
+                _ => false,
+            },
             Predicate::In(vals) => {
                 if let Value::String(s) = &value {
                     vals.contains(s)
@@ -767,6 +766,23 @@ fn parse_single_predicate(
     })
 }
 
+/// Compile a `matches` pattern. A bad pattern is a rule error at load time, never a matcher
+/// that silently matches nothing.
+fn compile_pattern(pattern: &str) -> Result<Regex, RuleParseError> {
+    Regex::new(pattern).map_err(|error| RuleParseError::PredicateError {
+        predicate: "matches".into(),
+        source: format!(
+            "invalid pattern {pattern:?}: {}",
+            first_line(&error.to_string())
+        ),
+    })
+}
+
+/// The first line of a multi-line error, for a message that stays readable.
+fn first_line(message: &str) -> &str {
+    message.lines().next().unwrap_or(message)
+}
+
 /// The operators the parser implements — the closed vocabulary from `docs/detection-spec.md` §3.3.
 fn is_known_operator(name: &str) -> bool {
     matches!(
@@ -811,7 +827,7 @@ fn parse_operator(
 
     let op = match op_key {
         "startswith" => Predicate::StartsWith(string("startswith")?),
-        "matches" => Predicate::Matches(string("matches")?),
+        "matches" => Predicate::Matches(compile_pattern(&string("matches")?)?),
         "in" => Predicate::In(strings(val)),
         "not_in" => Predicate::NotIn(strings(val)),
         "exists" => Predicate::Exists,

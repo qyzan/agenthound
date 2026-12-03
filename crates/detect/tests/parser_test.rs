@@ -409,3 +409,75 @@ fn parser_rejects_non_mapping_clauses() {
         "expected NotAMapping('where', \"secret.env\") at line 8, got {err:?}"
     );
 }
+
+/// Positive: `matches` is a pattern — anchors and alternation behave as a regex, per
+/// detection-spec §3.1 and ADR-0007.
+#[test]
+fn matcher_treats_matches_as_a_pattern() {
+    let yaml = "id: TEST-020\ntitle: Pattern match\ntier: D3\nseverity: high\non: event\nmatch:\n  kind: file.read\n  path: { matches: '^/etc/(passwd|shadow)$' }\nscore: 50\n";
+    let rule = parse_rule(yaml).expect("a regex pattern must parse");
+
+    let event = |path: &str| {
+        let mut map = serde_yaml::Mapping::new();
+        map.insert("kind".into(), Value::String("file.read".into()));
+        map.insert("path".into(), Value::String(path.into()));
+        Value::Mapping(map)
+    };
+
+    assert!(evaluate_rule(&rule, &event("/etc/shadow")), "alternation");
+    assert!(evaluate_rule(&rule, &event("/etc/passwd")));
+}
+
+/// Negative: text that contains the pattern's words as a substring must not match an anchored
+/// pattern — substring matching was the bug.
+#[test]
+fn matcher_does_not_match_a_lookalike_substring() {
+    let yaml = "id: TEST-021\ntitle: Anchored path\ntier: D3\nseverity: high\non: event\nmatch:\n  kind: file.read\n  path: { matches: '^/etc/(passwd|shadow)$' }\nscore: 50\n";
+    let rule = parse_rule(yaml).expect("a regex pattern must parse");
+
+    let event = |path: &str| {
+        let mut map = serde_yaml::Mapping::new();
+        map.insert("kind".into(), Value::String("file.read".into()));
+        map.insert("path".into(), Value::String(path.into()));
+        Value::Mapping(map)
+    };
+
+    assert!(
+        !evaluate_rule(&rule, &event("/home/x/etc/shadow")),
+        "a leading prefix must not match an anchored pattern"
+    );
+    assert!(
+        !evaluate_rule(&rule, &event("/etc/shadow.bak")),
+        "a suffix must not match an anchored pattern"
+    );
+    assert!(
+        !evaluate_rule(&rule, &event("/etc/passwd)\n")),
+        "a line break is not end of value under $"
+    );
+
+    // An unanchored pattern keeps the search behaviour existing rules rely on.
+    let search = "id: TEST-022\ntitle: Unanchored\ntier: D3\nseverity: high\non: event\nmatch:\n  url: { matches: 'api\\.openai\\.com' }\nscore: 50\n";
+    let rule = parse_rule(search).expect("an unanchored pattern must parse");
+    let mut map = serde_yaml::Mapping::new();
+    map.insert(
+        "url".into(),
+        Value::String("https://api.openai.com/v1/chat".into()),
+    );
+    assert!(evaluate_rule(&rule, &Value::Mapping(map)));
+}
+
+/// Negative: an invalid pattern fails at parse time with a typed error, never as a matcher that
+/// silently matches nothing.
+#[test]
+fn parser_rejects_invalid_matches_pattern() {
+    let yaml = "id: TEST-023\ntitle: Bad pattern\ntier: D3\nseverity: high\non: event\nmatch:\n  path: { matches: '(' }\n";
+    let err = parse_rule(yaml).expect_err("an invalid pattern must not parse");
+    assert!(
+        matches!(
+            &err,
+            RuleParseError::PredicateError { predicate, source }
+                if predicate == "matches" && source.contains("invalid pattern")
+        ),
+        "expected a typed PredicateError for matches, got {err:?}"
+    );
+}

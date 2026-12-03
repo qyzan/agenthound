@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-114 landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-115 landed)
 
 ## Now
 
@@ -11,11 +11,11 @@
 |---|---|---|---|
 | T-092 | spike: Tauri PSS + tray on stock GNOME | M | not started — gates T-050/T-054 |
 | T-050 | ui: Tauri shell, socket client, single-instance | M | **partial** — no `tauri` dependency; `ipc_client.ts` returns mock data |
-| T-115…T-122, T-124 | 9 audit defects, cards filed in the backlog | — | not started; every other M0–M4 card is verified green |
+| T-116…T-122, T-124 | 8 audit defects, cards filed in the backlog | — | not started; every other M0–M4 card is verified green |
 
 ## Next
 
-1. Audit triage in ID order: T-115–T-122, T-124 (M2 onward).
+1. Audit triage in ID order: T-116–T-122, T-124 (M2 onward).
 2. T-092 (spike) — unblocks T-050/T-054; then T-050 with a real Tauri 2 shell.
 3. T-012 follow-up: wire `agenthound agents` to the registry.
 
@@ -30,10 +30,10 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-115 | detect: `matches` is an unanchored regex, compiled at load | 2026-12-03 |
 | T-114 | detect: a non-mapping `match:` is an error, not match-all | 2026-12-03 |
 | T-113 | detect: `parse_rule` rejects unknown predicates with their line | 2026-12-03 |
 | T-112 | daemon: `idle_budget` measures a live daemon | 2026-12-03 |
-| T-111 | sensors: config diff reports the deepest changed path | 2026-12-03 |
 | T-123 | workspace: lint test targets, clippy `--all-targets` in CI | 2026-12-03 |
 
 ## Facts a resuming agent needs
@@ -52,7 +52,7 @@
 - Cap eviction can drop rows between survivors, so `verify()` reports `PrevMismatch` after a
   trim; nothing polls it yet, and a future tamper reporter must not call that tampering.
 - The cheap gate drops events whose pid is not in the lineage cache; `parse_rule` rejects unknown
-  predicates and a non-mapping `match:`/`where:` (both with a line), never drops them.
+  predicates and a non-mapping `match:`; `matches` is an unanchored regex (ADR-0007, proposed).
 - `IpcServer::handle_request` refuses `token: None` (`missing token`) and a wrong token
   (`invalid token`); no method is exempt — the spec defines no tokenless handshake.
 - `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`, empty inside the
