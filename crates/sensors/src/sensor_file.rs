@@ -7,14 +7,59 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Secret classification, matching the inventory retention classes.
+/// Retention class of a file event (`ARCHITECTURE.md` §8, `docs/detection-spec.md` §1.2).
+///
+/// `Raw` is the 24 h bucket for plain reads of non-secret paths. A `.env` or a credential
+/// file is `Secret`, never `Raw`: the event is evidence and must outlive the raw tier, while
+/// the value itself is only ever stored as a digest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SecretClass {
-    Raw,
+    Secret,
     D1,
     D2,
+    Raw,
     Incident,
     Unknown,
+}
+
+/// Agent configuration directories from `rules/agents/*.toml` (`config_dirs`).
+const AGENT_CONFIG_DIRS: &[&str] = &[
+    "/.claude/",
+    "/.codex/",
+    "/.cursor/",
+    "/.gemini/",
+    "/.aider/",
+    "/Application Support/Cursor/",
+];
+
+/// Credential files: agent logins, keys and token stores.
+const CREDENTIAL_FILES: &[&str] = &[
+    ".credentials.json",
+    "auth.json",
+    "credentials.json",
+    ".netrc",
+    ".npmrc",
+    ".pgpass",
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+];
+
+impl SecretClass {
+    /// How long an event of this class is kept (`ARCHITECTURE.md` §8).
+    ///
+    /// `Secret` events are evidence (a secret was touched), so they live with the D1/D2
+    /// evidence tier rather than the 24 h raw tier — the value itself is never stored.
+    pub fn retention(self) -> Duration {
+        match self {
+            SecretClass::Incident => Duration::from_secs(90 * 24 * 3600),
+            SecretClass::Secret | SecretClass::D1 | SecretClass::D2 => {
+                Duration::from_secs(30 * 24 * 3600)
+            }
+            SecretClass::Raw | SecretClass::Unknown => Duration::from_secs(24 * 3600),
+        }
+    }
 }
 
 /// A file event detected by the sensor.
@@ -190,21 +235,53 @@ impl SensorFile {
 }
 
 /// Classify a file by its secret class based on path patterns.
+///
+/// A secret outranks everything: `.env`, keys, certificates and credential stores are
+/// `Secret` even inside an agent config directory. A structured file is `D1` only when it is
+/// a configuration file of a recognised agent (`rules/agents/*.toml`); a generic `.json` is
+/// just a path read.
 pub fn classify_file(path: &Path) -> SecretClass {
-    let name = path.file_name().unwrap_or_default().to_str().unwrap_or("");
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_str()
+        .unwrap_or_default();
+    let lower = name.to_ascii_lowercase();
 
-    if name.starts_with(".env") || name.ends_with(".key") || name.ends_with(".pem") {
-        return SecretClass::Raw;
+    let secret_name = lower.starts_with(".env")
+        || lower.ends_with(".key")
+        || lower.ends_with(".pem")
+        || lower.ends_with(".p12")
+        || lower.ends_with(".pfx")
+        || CREDENTIAL_FILES.contains(&lower.as_str());
+    if secret_name {
+        return SecretClass::Secret;
     }
 
-    if path.to_str().unwrap_or("").contains("/config/")
-        || name.ends_with(".json")
-        || name.ends_with(".toml")
-        || name.ends_with(".yaml")
-        || name.ends_with(".yml")
-    {
+    if is_agent_config(path, &lower) {
         return SecretClass::D1;
     }
 
-    SecretClass::Incident
+    SecretClass::Raw
+}
+
+/// Whether this path is a configuration file of a recognised agent family.
+fn is_agent_config(path: &Path, name: &str) -> bool {
+    let structured = name.ends_with(".json")
+        || name.ends_with(".toml")
+        || name.ends_with(".yaml")
+        || name.ends_with(".yml");
+    if !structured {
+        return false;
+    }
+
+    // `~/.aider.conf.yml` is the one config file aider keeps outside its directory.
+    if name == ".aider.conf.yml" {
+        return true;
+    }
+
+    let path = path.to_string_lossy();
+    AGENT_CONFIG_DIRS
+        .iter()
+        .any(|dir| path.contains(dir) || path.starts_with(dir.trim_start_matches('/')))
 }

@@ -48,7 +48,7 @@ fn file_one_write_is_one_event() {
         .recv_timeout(Duration::from_secs(2))
         .expect("the write must be reported");
     assert_eq!(first.path, secret);
-    assert_eq!(first.secret_class, SecretClass::Raw);
+    assert_eq!(first.secret_class, SecretClass::Secret);
 
     // The audit saw one file reported 11 times in 0.9 s; an unchanged file must stay quiet.
     let extra = collect(&rx, Duration::from_millis(900));
@@ -120,20 +120,76 @@ fn file_debounce_interval_is_200ms() {
     assert!(debounce.should_report());
 }
 
+/// Positive: `.env` is `Secret`, and Secret keeps the evidence retention, not the raw tier.
 #[test]
-fn file_classify_env_as_raw() {
-    let path = PathBuf::from("/home/user/.env");
-    assert_eq!(classify_file(&path), SecretClass::Raw);
+fn file_classify_env_as_secret() {
+    for path in [".env", ".env.local", ".env.production"] {
+        let class = classify_file(&PathBuf::from("/home/user/project").join(path));
+        assert_eq!(class, SecretClass::Secret, "{path} must be Secret");
+    }
+    assert_eq!(
+        SecretClass::Secret.retention(),
+        Duration::from_secs(30 * 24 * 3600),
+        "a secret read is evidence, not a 24 h raw event"
+    );
+    assert_eq!(
+        SecretClass::Raw.retention(),
+        Duration::from_secs(24 * 3600),
+        "plain path reads stay on the 24 h tier"
+    );
 }
 
+/// Credentials are secrets even inside an agent's config directory.
 #[test]
-fn file_classify_config_as_d1() {
-    let path = PathBuf::from("/home/user/config/settings.json");
-    assert_eq!(classify_file(&path), SecretClass::D1);
+fn file_classify_credentials_as_secret() {
+    for path in [
+        "/home/user/.claude/.credentials.json",
+        "/home/user/.codex/auth.json",
+        "/home/user/.ssh/id_ed25519",
+        "/home/user/server.pem",
+        "/home/user/.npmrc",
+    ] {
+        assert_eq!(
+            classify_file(&PathBuf::from(path)),
+            SecretClass::Secret,
+            "{path} must be Secret"
+        );
+    }
 }
 
+/// A recognised agent config file is D1.
 #[test]
-fn file_classify_unknown_as_incident() {
-    let path = PathBuf::from("/home/user/random.txt");
-    assert_eq!(classify_file(&path), SecretClass::Incident);
+fn file_classify_agent_config_as_d1() {
+    for path in [
+        "/home/user/.claude/settings.json",
+        "/home/user/.codex/config.toml",
+        "/home/user/.gemini/settings.json",
+        "/home/user/.cursor/mcp.json",
+        "/home/user/.aider.conf.yml",
+    ] {
+        assert_eq!(
+            classify_file(&PathBuf::from(path)),
+            SecretClass::D1,
+            "{path} is an agent config"
+        );
+    }
+}
+
+/// Negative: a generic `.json` is not promoted to D1 — it is a plain path read.
+#[test]
+fn file_classify_generic_json_is_not_d1() {
+    for path in [
+        "/home/user/project/package.json",
+        "/home/user/config/settings.json",
+        "/home/user/data/notes.json",
+        "/home/user/random.txt",
+    ] {
+        let class = classify_file(&PathBuf::from(path));
+        assert_ne!(class, SecretClass::D1, "{path} must not be D1");
+        assert_eq!(
+            class,
+            SecretClass::Raw,
+            "{path} is a plain read of a non-secret path"
+        );
+    }
 }
