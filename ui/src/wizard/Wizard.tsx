@@ -1,4 +1,7 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
+
+import { ipcBackend, type ScanProgress, type ScanSummary, type WizardBackend } from "./backend";
+import type { ChannelType } from "./backend";
 
 export type WizardStep = 1 | 2 | 3 | 4;
 
@@ -6,28 +9,36 @@ export interface WizardState {
     step: WizardStep;
     consentGiven: boolean;
     scanComplete: boolean;
-    scanCounts: { agents: number; sensors: number; gaps: number };
+    scanCounts: ScanSummary;
     scanCancelled: boolean;
+    scanError: string | null;
     channelConfigured: boolean;
-    channelType: "file" | "slack" | "telegram" | "webhook" | null;
+    channelType: ChannelType | null;
     channelTested: boolean;
+    channelError: string | null;
     monitoringStarted: boolean;
 }
 
 export interface WizardProps {
     onComplete?: (state: WizardState) => void;
+    /** Defaults to the real socket; tests pass their own. */
+    backend?: WizardBackend;
 }
 
-export function Wizard({ onComplete }: WizardProps) {
+const EMPTY_SCAN: ScanSummary = { agents: 0, sensors: 0, gaps: 0 };
+
+export function Wizard({ onComplete, backend = ipcBackend }: WizardProps) {
     const [state, setState] = useState<WizardState>({
         step: 1,
         consentGiven: false,
         scanComplete: false,
-        scanCounts: { agents: 0, sensors: 0, gaps: 0 },
+        scanCounts: EMPTY_SCAN,
         scanCancelled: false,
+        scanError: null,
         channelConfigured: false,
         channelType: null,
         channelTested: false,
+        channelError: null,
         monitoringStarted: false,
     });
 
@@ -53,11 +64,13 @@ export function Wizard({ onComplete }: WizardProps) {
         setState(prev => ({ ...prev, ...patch }));
     };
 
+    // Step 3 is the only skippable one; step 2 is not, because the counts on step 4 and the
+    // "monitoring" line are claims about a scan that has to have happened.
     const canProceed = () => {
         switch (state.step) {
             case 1: return state.consentGiven;
             case 2: return state.scanComplete || state.scanCancelled;
-            case 3: return true; // skippable
+            case 3: return true;
             case 4: return true;
             default: return false;
         }
@@ -67,10 +80,11 @@ export function Wizard({ onComplete }: WizardProps) {
         <div style={{ padding: "2rem", fontFamily: "system-ui", maxWidth: "640px", margin: "0 auto" }}>
             <h1 style={{ fontSize: "1.5rem", marginBottom: "1.5rem" }}>First-run wizard</h1>
 
-            <nav style={{ marginBottom: "2rem" }}>
+            <nav aria-label="Wizard progress" style={{ marginBottom: "2rem" }}>
                 {([1, 2, 3, 4] as WizardStep[]).map(s => (
                     <span
                         key={s}
+                        aria-current={state.step === s ? "step" : undefined}
                         style={{
                             display: "inline-block",
                             width: "2rem",
@@ -91,9 +105,9 @@ export function Wizard({ onComplete }: WizardProps) {
 
             <div style={{ minHeight: "300px" }}>
                 {state.step === 1 && <Step1Consent state={state} update={update} />}
-                {state.step === 2 && <Step2Scan state={state} update={update} />}
-                {state.step === 3 && <Step3Channel state={state} update={update} />}
-                {state.step === 4 && <Step4Summary state={state} update={update} />}
+                {state.step === 2 && <Step2Scan state={state} update={update} backend={backend} />}
+                {state.step === 3 && <Step3Channel state={state} update={update} backend={backend} />}
+                {state.step === 4 && <Step4Summary state={state} />}
             </div>
 
             <div style={{ marginTop: "2rem", display: "flex", justifyContent: "space-between" }}>
@@ -161,34 +175,49 @@ function Step1Consent({ state, update }: { state: WizardState; update: (p: Parti
     );
 }
 
-// Step 2: Scan
-function Step2Scan({ state, update }: { state: WizardState; update: (p: Partial<WizardState>) => void }) {
-    const [scanning, setScanning] = React.useState(false);
-    const [progress, setProgress] = React.useState(0);
+// Step 2: Scan — a real COLD pass, cancellable, with whatever progress the daemon reports.
+function Step2Scan({
+    state,
+    update,
+    backend,
+}: {
+    state: WizardState;
+    update: (p: Partial<WizardState>) => void;
+    backend: WizardBackend;
+}) {
+    const [busy, setBusy] = useState(false);
+    const [progress, setProgress] = useState<ScanProgress | null>(null);
+    // A scan that was cancelled or unmounted must not write its counts into the next one.
+    const run = useRef(0);
 
-    const startScan = () => {
-        setScanning(true);
-        setProgress(0);
-        // Simulate scan progress (in production, this would call scan.start IPC)
-        const interval = setInterval(() => {
-            setProgress(p => {
-                if (p >= 100) {
-                    clearInterval(interval);
-                    setScanning(false);
-                    update({
-                        scanComplete: true,
-                        scanCounts: { agents: 3, sensors: 7, gaps: 1 },
-                    });
-                    return 100;
-                }
-                return p + 10;
+    const startScan = async () => {
+        const id = ++run.current;
+        setBusy(true);
+        setProgress(null);
+        update({ scanError: null, scanCancelled: false });
+        try {
+            const summary = await backend.startScan(p => {
+                if (run.current === id) setProgress(p);
             });
-        }, 200);
+            if (run.current !== id) return;
+            update({ scanComplete: true, scanCounts: summary });
+        } catch (error) {
+            if (run.current !== id) return;
+            update({ scanError: String(error) });
+        } finally {
+            if (run.current === id) setBusy(false);
+        }
     };
 
-    const cancelScan = () => {
-        setScanning(false);
-        update({ scanCancelled: true });
+    const cancelScan = async () => {
+        run.current++;
+        setBusy(false);
+        try {
+            await backend.cancelScan();
+            update({ scanCancelled: true });
+        } catch (error) {
+            update({ scanError: String(error) });
+        }
     };
 
     return (
@@ -199,24 +228,38 @@ function Step2Scan({ state, update }: { state: WizardState; update: (p: Partial<
                 configuration. This takes a few seconds.
             </p>
 
-            {!state.scanComplete && !state.scanCancelled && (
-                <>
-                    {!scanning ? (
-                        <button onClick={startScan} style={{ padding: "0.5rem 1rem", cursor: "pointer" }}>
-                            Start scan
-                        </button>
-                    ) : (
-                        <div>
-                            <div style={{ width: "100%", height: "0.5rem", backgroundColor: "#e0e0e0", borderRadius: "0.25rem", marginBottom: "0.5rem" }}>
-                                <div style={{ width: `${progress}%`, height: "100%", backgroundColor: "#007bff", borderRadius: "0.25rem" }} />
-                            </div>
-                            <span>{progress}%</span>
-                            <button onClick={cancelScan} style={{ marginLeft: "1rem", padding: "0.25rem 0.5rem", cursor: "pointer" }}>
-                                Cancel
-                            </button>
-                        </div>
-                    )}
-                </>
+            {!state.scanComplete && !busy && (
+                <button
+                    onClick={startScan}
+                    style={{ padding: "0.5rem 1rem", cursor: "pointer" }}
+                >
+                    {state.scanCancelled ? "Re-run scan" : "Start scan"}
+                </button>
+            )}
+
+            {busy && (
+                <div>
+                    <div style={{ width: "100%", height: "0.5rem", backgroundColor: "#e0e0e0", borderRadius: "0.25rem", marginBottom: "0.5rem" }}>
+                        <div
+                            style={{
+                                width: progress && progress.total > 0 ? `${Math.min(100, Math.round((progress.scanned / progress.total) * 100))}%` : "100%",
+                                height: "100%",
+                                backgroundColor: progress ? "#007bff" : "#adb5bd",
+                                borderRadius: "0.25rem",
+                            }}
+                        />
+                    </div>
+                    <span>{progress ? `${progress.scanned} of ${progress.total} scanned` : "Scanning…"}</span>
+                    <button onClick={cancelScan} style={{ marginLeft: "1rem", padding: "0.25rem 0.5rem", cursor: "pointer" }}>
+                        Cancel
+                    </button>
+                </div>
+            )}
+
+            {state.scanError && (
+                <p role="alert" style={{ color: "#dc3545", marginTop: "1rem" }}>
+                    The scan did not run: {state.scanError}
+                </p>
             )}
 
             {state.scanComplete && (
@@ -227,30 +270,54 @@ function Step2Scan({ state, update }: { state: WizardState; update: (p: Partial<
                 </div>
             )}
 
-            {state.scanCancelled && (
-                <p style={{ color: "#dc3545" }}>Scan cancelled. You can re-run with --full later.</p>
+            {state.scanCancelled && !busy && (
+                <p style={{ color: "#856404", marginTop: "1rem" }}>
+                    Scan cancelled. Coverage stays incomplete until a scan finishes; you can re-run
+                    it now or with --full later.
+                </p>
             )}
         </div>
     );
 }
 
 // Step 3: Alert channel (skippable)
-function Step3Channel({ state, update }: { state: WizardState; update: (p: Partial<WizardState>) => void }) {
-    const [testing, setTesting] = React.useState(false);
+function Step3Channel({
+    state,
+    update,
+    backend,
+}: {
+    state: WizardState;
+    update: (p: Partial<WizardState>) => void;
+    backend: WizardBackend;
+}) {
+    const [testing, setTesting] = useState(false);
+    const [saving, setSaving] = useState(false);
 
-    const selectChannel = (type: WizardState["channelType"]) => {
-        update({ channelType: type, channelConfigured: type !== null });
+    const selectChannel = (type: ChannelType | null) => {
+        update({ channelType: type, channelConfigured: type !== null, channelTested: false, channelError: null });
+        if (type === null) return;
+        setSaving(true);
+        backend
+            .saveChannel(type)
+            .catch(error => update({ channelError: String(error) }))
+            .finally(() => setSaving(false));
     };
 
-    const sendTest = () => {
+    const sendTest = async () => {
+        if (state.channelType === null) return;
         setTesting(true);
-        setTimeout(() => {
-            setTesting(false);
+        update({ channelError: null });
+        try {
+            await backend.testChannel(state.channelType);
             update({ channelTested: true });
-        }, 1000);
+        } catch (error) {
+            update({ channelError: String(error) });
+        } finally {
+            setTesting(false);
+        }
     };
 
-    const channels: { type: WizardState["channelType"]; label: string }[] = [
+    const channels: { type: ChannelType | null; label: string }[] = [
         { type: null, label: "Skip (no alerts)" },
         { type: "file", label: "File sink (local JSONL)" },
         { type: "slack", label: "Slack webhook" },
@@ -285,8 +352,8 @@ function Step3Channel({ state, update }: { state: WizardState; update: (p: Parti
                 <div style={{ marginBottom: "1rem" }}>
                     <button
                         onClick={sendTest}
-                        disabled={testing}
-                        style={{ padding: "0.5rem 1rem", cursor: testing ? "not-allowed" : "pointer" }}
+                        disabled={testing || saving}
+                        style={{ padding: "0.5rem 1rem", cursor: testing || saving ? "not-allowed" : "pointer" }}
                     >
                         {testing ? "Sending..." : "Send test alert"}
                     </button>
@@ -295,23 +362,25 @@ function Step3Channel({ state, update }: { state: WizardState; update: (p: Parti
                     )}
                 </div>
             )}
+
+            {state.channelError && (
+                <p role="alert" style={{ color: "#dc3545" }}>
+                    {state.channelError}
+                </p>
+            )}
         </div>
     );
 }
 
-// Step 4: Summary
-function Step4Summary({ state, update }: { state: WizardState; update: (p: Partial<WizardState>) => void }) {
-    React.useEffect(() => {
-        update({ monitoringStarted: true });
-    }, []);
-
+// Step 4: Summary — only claims monitoring when a scan actually finished.
+function Step4Summary({ state }: { state: WizardState }) {
     return (
         <div>
             <h2 style={{ fontSize: "1.25rem", marginBottom: "1rem" }}>Summary</h2>
             <div style={{ padding: "1rem", backgroundColor: "#f8f9fa", borderRadius: "0.25rem", marginBottom: "1rem" }}>
-                <p><strong>Agents found:</strong> {state.scanCounts.agents}</p>
-                <p><strong>Sensors active:</strong> {state.scanCounts.sensors}</p>
-                <p><strong>Gaps detected:</strong> {state.scanCounts.gaps}</p>
+                <p><strong>Agents found:</strong> {state.scanComplete ? state.scanCounts.agents : "unknown (scan cancelled)"}</p>
+                <p><strong>Sensors active:</strong> {state.scanComplete ? state.scanCounts.sensors : "unknown (scan cancelled)"}</p>
+                <p><strong>Gaps detected:</strong> {state.scanComplete ? state.scanCounts.gaps : "unknown (scan cancelled)"}</p>
                 <p><strong>Alert channel:</strong> {state.channelType || "None (skipped)"}</p>
                 <p><strong>Channel tested:</strong> {state.channelTested ? "Yes" : "No"}</p>
             </div>
@@ -321,9 +390,15 @@ function Step4Summary({ state, update }: { state: WizardState; update: (p: Parti
                 <li>Sensors require appropriate permissions (some may be degraded)</li>
                 <li>Canary tokens detect exfiltration but not prevent it</li>
             </ul>
-            <p style={{ fontWeight: "bold", color: "#28a745" }}>
-                ✓ Monitoring now active
-            </p>
+            {state.scanComplete ? (
+                <p style={{ fontWeight: "bold", color: "#28a745" }}>
+                    ✓ Monitoring now active
+                </p>
+            ) : (
+                <p style={{ fontWeight: "bold", color: "#856404" }}>
+                    Not monitoring yet — the scan did not finish, so coverage is incomplete.
+                </p>
+            )}
         </div>
     );
 }
