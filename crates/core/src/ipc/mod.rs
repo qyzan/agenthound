@@ -394,10 +394,10 @@ impl<T> Coalescer<T> {
         if self.pending.is_empty() {
             return Vec::new();
         }
-        if let Some(first) = self.first {
-            if first.elapsed() >= self.window {
-                return self.flush();
-            }
+        if let Some(first) = self.first
+            && first.elapsed() >= self.window
+        {
+            return self.flush();
         }
         Vec::new()
     }

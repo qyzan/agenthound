@@ -143,28 +143,26 @@ fn count(entries: &[RegistryEntry]) -> RegistryCounts {
         let is_remnant = e.status == "remnant" || e.status == "candidate";
         if let Some(f) = &e.family {
             install_pairs.insert((f.clone(), e.scope.clone()));
-            if !is_remnant {
-                families.insert(f.clone());
-            }
         }
-        if e.running {
-            if let Some(f) = &e.family {
-                running_families.insert(f.clone());
-            }
+        if !is_remnant && let Some(f) = &e.family {
+            families.insert(f.clone());
         }
-        if !is_remnant {
-            if let Some(surf) = &e.surface {
-                if surf == "cli" || surf == "ide" {
-                    if let Some(f) = &e.family {
-                        shell_families.insert(f.clone());
-                    }
-                }
-            }
+        if e.running
+            && let Some(f) = &e.family
+        {
+            running_families.insert(f.clone());
         }
-        if e.credentialed {
-            if let Some(f) = &e.family {
-                cred_families.insert(f.clone());
-            }
+        if !is_remnant
+            && let Some(surf) = &e.surface
+            && (surf == "cli" || surf == "ide")
+            && let Some(f) = &e.family
+        {
+            shell_families.insert(f.clone());
+        }
+        if e.credentialed
+            && let Some(f) = &e.family
+        {
+            cred_families.insert(f.clone());
         }
         if e.mcp {
             mcp += 1;

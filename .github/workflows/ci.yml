@@ -32,14 +32,38 @@ jobs:
       - name: test
         run: cargo test --workspace
 
-  # MSRV is `rust-version` in Cargo.toml (1.85). The pinned dev toolchain is newer, so the
-  # floor gets its own job: it must compile, and it does not format or lint.
+  # MSRV is `rust-version` in Cargo.toml (1.89: rusqlite 0.41 for RUSTSEC-2026-0459). The
+  # pinned dev toolchain is newer, so the floor gets its own job: it must compile, no fmt/lint.
   msrv:
-    name: MSRV 1.85
+    name: MSRV 1.89
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install the MSRV toolchain
-        run: rustup toolchain install 1.85.0 --profile minimal
+        run: rustup toolchain install 1.89.0 --profile minimal
       - name: check
-        run: cargo +1.85.0 check --workspace --all-targets
+        run: cargo +1.89.0 check --workspace --all-targets
+
+  # ARCHITECTURE §15: license and advisory gates over the whole graph, plus an SBOM per package
+  # that a release can attach. `deny.toml` has no ignore list, so a new advisory fails the PR.
+  supply-chain:
+    name: cargo deny + audit + sbom
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the tools (pinned)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3,cargo-audit@0.23.0,cargo-cyclonedx@0.5.10
+      - name: Lockfile is pinned and current
+        run: cargo metadata --locked --format-version 1 > /dev/null
+      - name: cargo deny
+        run: cargo deny check
+      - name: cargo audit
+        run: cargo audit
+      - name: SBOM (CycloneDX)
+        run: scripts/sbom.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: target/sbom/*.cdx.json

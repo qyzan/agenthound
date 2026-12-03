@@ -277,17 +277,18 @@ impl CheapGate {
     /// Returns `false` if the event is filtered (stored as cheap row only).
     pub fn passes(&self, event: &serde_json::Value) -> bool {
         // 1. Path class check (only when the set is configured)
-        if let Some(class) = event.get("class").and_then(|v| v.as_str()) {
-            if self.path_classes.is_active() && !self.path_classes.contains(class) {
-                return false; // filtered: not a known secret class
-            }
+        if let Some(class) = event.get("class").and_then(|v| v.as_str())
+            && self.path_classes.is_active()
+            && !self.path_classes.contains(class)
+        {
+            return false; // filtered: not a known secret class
         }
 
         // 2. Destination allowlist check
-        if let Some(dest) = extract_destination(event) {
-            if self.allowlist.is_allowlisted(&dest) {
-                return false; // filtered: destination is allowlisted (safe)
-            }
+        if let Some(dest) = extract_destination(event)
+            && self.allowlist.is_allowlisted(&dest)
+        {
+            return false; // filtered: destination is allowlisted (safe)
         }
 
         // A pid the lineage cache does not know is not filtered: the unknown process is the

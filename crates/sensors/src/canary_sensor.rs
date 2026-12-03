@@ -112,15 +112,15 @@ impl CanarySensor {
 
     /// Emit a canary touch event if the marker is registered.
     fn emit_touch_event(&self, canary_id: &str) {
-        if let Some((channel, r#where)) = self.registry.get(canary_id) {
-            if let Some(tx) = &self.tx {
-                let _ = tx.send(CanaryTouchEvent {
-                    canary_id: canary_id.to_string(),
-                    r#where: r#where.clone(),
-                    channel: channel.clone(),
-                    timestamp: Instant::now(),
-                });
-            }
+        if let Some((channel, r#where)) = self.registry.get(canary_id)
+            && let Some(tx) = &self.tx
+        {
+            let _ = tx.send(CanaryTouchEvent {
+                canary_id: canary_id.to_string(),
+                r#where: r#where.clone(),
+                channel: channel.clone(),
+                timestamp: Instant::now(),
+            });
         }
     }
 

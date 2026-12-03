@@ -3,3 +3,6 @@ node_modules/
 ui/dist/
 ui/tsconfig.tsbuildinfo
 *.tsbuildinfo
+# SBOM scratch (scripts/sbom.sh writes into target/sbom)
+.sbom-*.json
+*.cdx.json

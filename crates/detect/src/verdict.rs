@@ -96,20 +96,18 @@ pub fn materialise_episodes(session_id: &str, events: &[serde_yaml::Value]) -> V
         if let Some(ep) = &mut current {
             ep.end_mono = mono;
             // Extract reads
-            if let Some(class) = event.get("class").and_then(|v| v.as_str()) {
-                if event.get("kind").and_then(|v| v.as_str()) == Some("file.read")
-                    && !ep.reads.contains(&class.to_string())
-                {
-                    ep.reads.push(class.to_string());
-                }
+            if let Some(class) = event.get("class").and_then(|v| v.as_str())
+                && event.get("kind").and_then(|v| v.as_str()) == Some("file.read")
+                && !ep.reads.contains(&class.to_string())
+            {
+                ep.reads.push(class.to_string());
             }
             // Extract writes
-            if let Some(path) = event.get("path").and_then(|v| v.as_str()) {
-                if event.get("kind").and_then(|v| v.as_str()) == Some("file.write")
-                    && !ep.writes.contains(&path.to_string())
-                {
-                    ep.writes.push(path.to_string());
-                }
+            if let Some(path) = event.get("path").and_then(|v| v.as_str())
+                && event.get("kind").and_then(|v| v.as_str()) == Some("file.write")
+                && !ep.writes.contains(&path.to_string())
+            {
+                ep.writes.push(path.to_string());
             }
             // Extract egress
             if event.get("kind").and_then(|v| v.as_str()) == Some("net.egress") {
@@ -131,20 +129,19 @@ pub fn materialise_episodes(session_id: &str, events: &[serde_yaml::Value]) -> V
                 });
             }
             // Extract config deltas
-            if event.get("kind").and_then(|v| v.as_str()) == Some("config.change") {
-                if let Some(key) = event.get("key").and_then(|v| v.as_str()) {
-                    if !ep.config_deltas.contains(&key.to_string()) {
-                        ep.config_deltas.push(key.to_string());
-                    }
-                }
+            if event.get("kind").and_then(|v| v.as_str()) == Some("config.change")
+                && let Some(key) = event.get("key").and_then(|v| v.as_str())
+                && !ep.config_deltas.contains(&key.to_string())
+            {
+                ep.config_deltas.push(key.to_string());
             }
             // Extract markers
             if let Some(markers) = event.get("markers").and_then(|v| v.as_sequence()) {
                 for m in markers {
-                    if let Some(s) = m.as_str() {
-                        if !ep.markers.contains(&s.to_string()) {
-                            ep.markers.push(s.to_string());
-                        }
+                    if let Some(s) = m.as_str()
+                        && !ep.markers.contains(&s.to_string())
+                    {
+                        ep.markers.push(s.to_string());
                     }
                 }
             }

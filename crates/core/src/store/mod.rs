@@ -157,12 +157,10 @@ impl Store {
             "SELECT payload FROM events ORDER BY rowid DESC LIMIT 1",
             [],
             |r| r.get::<_, String>(0),
-        ) {
-            if let Ok(ev) = serde_json::from_str::<Event>(&payload) {
-                if let Ok(c) = Chain::after(&ev) {
-                    chain = c;
-                }
-            }
+        ) && let Ok(ev) = serde_json::from_str::<Event>(&payload)
+            && let Ok(c) = Chain::after(&ev)
+        {
+            chain = c;
         }
 
         Ok(Self {

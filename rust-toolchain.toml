@@ -1,6 +1,6 @@
 # Pinned for reproducible fmt/clippy output. Must stay >= rust-analyzer's floor
 # (1.94 at the time of writing) or the editor's proc-macro server dies.
-# MSRV (1.85, Cargo.toml `rust-version`) is verified by the `msrv` CI job instead.
+# MSRV (1.89, Cargo.toml `rust-version`) is verified by the `msrv` CI job instead.
 [toolchain]
 channel = "1.100.1"
 profile = "minimal"

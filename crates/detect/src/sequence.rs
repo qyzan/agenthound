@@ -126,15 +126,15 @@ impl SequenceMatcher {
             if !state.started {
                 // Check if event matches the first non-absent step
                 let first_non_absent = steps.iter().find(|s| !s.absent);
-                if let Some(first_step) = first_non_absent {
-                    if step_matches(first_step, event) {
-                        state.started = true;
-                        state.first_ts = ts;
-                        // A repeating first step counts its own occurrences, so a rule whose
-                        // only step repeats can still reach its threshold.
-                        if first_step.repeat == 0 || state.occurrence(0, first_step.repeat) {
-                            state.required_matched = 1;
-                        }
+                if let Some(first_step) = first_non_absent
+                    && step_matches(first_step, event)
+                {
+                    state.started = true;
+                    state.first_ts = ts;
+                    // A repeating first step counts its own occurrences, so a rule whose
+                    // only step repeats can still reach its threshold.
+                    if first_step.repeat == 0 || state.occurrence(0, first_step.repeat) {
+                        state.required_matched = 1;
                     }
                 }
                 // Check if complete (only if no absent steps to wait for)
@@ -160,15 +160,15 @@ impl SequenceMatcher {
                 // Reset and try to start new sequence with this event
                 state.reset();
                 let first_non_absent = steps.iter().find(|s| !s.absent);
-                if let Some(first_step) = first_non_absent {
-                    if step_matches(first_step, event) {
-                        state.started = true;
-                        state.first_ts = ts;
-                        // A repeating first step counts its own occurrences, so a rule whose
-                        // only step repeats can still reach its threshold.
-                        if first_step.repeat == 0 || state.occurrence(0, first_step.repeat) {
-                            state.required_matched = 1;
-                        }
+                if let Some(first_step) = first_non_absent
+                    && step_matches(first_step, event)
+                {
+                    state.started = true;
+                    state.first_ts = ts;
+                    // A repeating first step counts its own occurrences, so a rule whose
+                    // only step repeats can still reach its threshold.
+                    if first_step.repeat == 0 || state.occurrence(0, first_step.repeat) {
+                        state.required_matched = 1;
                     }
                 }
                 // Check absent for this event

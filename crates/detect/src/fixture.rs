@@ -100,10 +100,10 @@ impl Fixture {
                 let _: Event = serde_json::from_value(ev.clone())
                     .map_err(|e| FixtureError::Event(e.to_string()))?;
             }
-            if let Some(neg) = &self.negative_for {
-                if !neg.starts_with("AI-") {
-                    return Err(FixtureError::Schema("invalid negative_for".to_string()));
-                }
+            if let Some(neg) = &self.negative_for
+                && !neg.starts_with("AI-")
+            {
+                return Err(FixtureError::Schema("invalid negative_for".to_string()));
             }
             if let Some(exp) = &self.expect {
                 for bad in &exp.must_not_emit {

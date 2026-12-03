@@ -12,5 +12,5 @@ name = "agenthoundd"
 path = "src/main.rs"
 
 [dependencies]
-alert = { path = "../alert" }
-core = { path = "../core" }
+alert = { version = "0.1.0", path = "../alert" }
+core = { version = "0.1.0", path = "../core" }

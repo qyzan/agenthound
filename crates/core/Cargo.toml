@@ -15,10 +15,10 @@ name = "agenthound_core"
 path = "src/lib.rs"
 
 [dependencies]
-alert = { path = "../alert" }
+alert = { version = "0.1.0", path = "../alert" }
 libc = "0.2"
 time = { version = "0.3", default-features = false, features = ["std", "parsing", "formatting"] }
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

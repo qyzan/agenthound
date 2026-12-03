@@ -172,10 +172,10 @@ pub fn persist_state(path: &Path, state: &ScanState) -> Result<(), String> {
     }
     // Fall back to JSON under the home directory
     let data = serde_json::to_string(state).map_err(|e| format!("serialize: {e}"))?;
-    if let Some(parent) = path.parent() {
-        if let Err(e) = std::fs::create_dir_all(parent) {
-            return Err(format!("mkdir state dir: {e}"));
-        }
+    if let Some(parent) = path.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        return Err(format!("mkdir state dir: {e}"));
     }
     std::fs::write(path, data).map_err(|e| format!("write state: {e}"))?;
     Ok(())

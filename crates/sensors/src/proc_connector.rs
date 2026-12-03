@@ -158,14 +158,13 @@ impl ProcConnector {
             let read = libc::recv(fd, reply.as_mut_ptr() as *mut libc::c_void, reply.len(), 0);
             if read > 0 {
                 // NLMSG_ERROR carries a negative errno in the first 4 bytes after its header.
-                if read_u16(&reply[..read as usize], 4) == Some(libc::NLMSG_ERROR as u16) {
-                    if let Some(code) = read_i32(&reply[..read as usize], 16) {
-                        if code != 0 {
-                            let error = io::Error::from_raw_os_error(-code);
-                            libc::close(fd);
-                            return Err(error);
-                        }
-                    }
+                if read_u16(&reply[..read as usize], 4) == Some(libc::NLMSG_ERROR as u16)
+                    && let Some(code) = read_i32(&reply[..read as usize], 16)
+                    && code != 0
+                {
+                    let error = io::Error::from_raw_os_error(-code);
+                    libc::close(fd);
+                    return Err(error);
                 }
             }
 

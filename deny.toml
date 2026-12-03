@@ -1,0 +1,42 @@
+# Supply-chain gates over the dependency graph: ARCHITECTURE §15 ("pinned deps, `cargo deny`,
+# `cargo audit`") and the dependency policy in `docs/stack.md`. `cargo deny check` passes with an
+# empty ignore list: an advisory we cannot fix is a design change, not a line to comment out.
+
+[graph]
+# Every target the workspace can build for, so a Windows-only crate is checked too.
+targets = []
+
+[advisories]
+# No ignores. The RustSec database is fetched by the tool (CI caches it), never vendored.
+ignore = []
+
+[licenses]
+# Everything in the tree today and nothing else. Adding a license is a policy decision: say why in
+# `docs/stack.md` in the same commit.
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0", # cssparser/selectors via Tauri's HTML parser: file-scope copyleft, no obligation on
+               # our code, and the alternatives all pull in a browser engine anyway
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.8
+
+[bans]
+# Tauri's ecosystem duplicates a few crates; the count is printed on every run and reviewed in CI.
+multiple-versions = "warn"
+# docs/stack.md: "no `*` requirements".
+wildcards = "deny"
+
+[sources]
+# crates.io only: a git or path dependency has to be argued for here, not slipped in.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

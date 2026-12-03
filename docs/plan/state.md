@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-060 release pipeline landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-04 (T-061 supply-chain gates landed)
 
 ## Now
 
@@ -13,7 +13,7 @@
 
 ## Next
 
-1. T-061 supply-chain gates (`cargo deny`, `cargo audit`, SBOM), then T-124 triage.
+1. T-124 triage (the one audit defect left).
 2. Accept ADR-0008, then replace the YAML rule engine with detectors + TOML.
 
 ## Blocked
@@ -24,11 +24,11 @@ None — T-056 closed the §7 memory question by measurement (see the Memory bul
 
 | ID | Task | Date |
 |---|---|---|
+| T-061 | supply chain: `deny.toml`, `cargo audit`, CycloneDX SBOM, MSRV 1.89 for SQLite fix | 2026-12-04 |
 | T-060 | release: `dist` archives on every OS + Tauri bundles (deb/rpm/AppImage/dmg/msi), cosign | 2026-12-03 |
 | T-056 | ui: a11y pass (`?` sheet, row summaries, relative sizes) + `scripts/measure-pss.sh` inside §7 | 2026-12-03 |
 | T-055 | ui: Doctor — capability matrix, `doctor` exit states, one copy-paste fix per gap | 2026-12-03 |
 | T-054 | ui: tray model/menu/badge, pause, notifications, hide-vs-freeze, `agenthound://` links | 2026-12-03 |
-| T-053 | ui: Timeline (metadata rows, gap markers) and Incident (five lines, evidence, remediation) | 2026-12-03 |
 
 ## Facts a resuming agent needs
 
@@ -43,10 +43,8 @@ None — T-056 closed the §7 memory question by measurement (see the Memory bul
   incidents), then trims the freelist (`auto_vacuum=INCREMENTAL`).
 - Cap eviction can drop rows between survivors, so `verify()` reports `PrevMismatch` after a trim; nothing polls it yet.
 - Gate: unknown pids pass (lineage is attribution only); `Default` filters nothing; `parse_rule` rejects unknown predicates and a non-mapping `match:`; `matches` is unanchored regex (ADR-0007).
-- `IpcServer::handle_request` refuses `token: None` (`missing token`) and a wrong token
-  (`invalid token`); no method is exempt — the spec defines no tokenless handshake.
-- `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`); `publish` holds at
-  most 8192 events, drops the oldest and counts them.
+- `handle_request` refuses `token: None` (`missing token`) and a wrong token (`invalid token`); nothing is exempt.
+- `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`); `publish` holds ≤ 8192, drops the oldest.
 - Fake homes: `tests/fixtures/homes/<family>/` (6); `agenthound agents` scans `$HOME`/`--home`, sorted, nothing when empty, `version` `-` (T-013).
 - `agenthoundd` binds its IPC socket before the delivery loop (readiness; `AGENTHOUNDD_SOCKET`).
 - Sensors: `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, `net.sample_gap`);
@@ -57,18 +55,20 @@ None — T-056 closed the §7 memory question by measurement (see the Memory bul
 - Unmatched files are `Candidate`s (`scan_candidates`), never `Install`s; `counts.installs` is
   distinct `(family, scope)`; checkpoints in `<home>/.inventory_scan_checkpoints.db`, fingerprint =
   one `stat` of mtime + ctime (s+ns) + size + inode.
-- Tray (T-054): red = open critical, amber = degraded sensor/sink/pause; badge counts open critical/high;
-  pause 15 m/1 h/4 h resumes itself; hidden freezes the webview on the next tick; tray off = quit (0 MB).
+- Tray (T-054): red = critical, amber = degraded/pause; badge counts open critical/high; pause 15 m/1 h/4 h
+  resumes itself; hidden freezes the webview on the next tick; tray off = quit (0 MB).
 - Memory (T-056): 125.1 open / 80.5 tray / 0 closed vs 150/90/0; hidden freezes the webview at once and
   the shell sets `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
-- Wizard (T-051): step 2 calls `scan.start`; only a finished scan earns "Monitoring now active"
-  (cancelled says so) and skipping step 3 saves nothing — a real run stops in step 2 today.
-- Release (T-060): `dist-workspace.toml` targets the host only (`--artifacts local` builds configured
-  targets; CI passes `--target`); app bundles + other OSes + cosign live in `release-app.yml`.
+- Wizard (T-051): step 2 calls `scan.start`; only a finished scan earns "Monitoring now active" (cancelled
+  says so) and skipping step 3 saves nothing — a real run stops in step 2 today.
+- Supply chain (T-061): `deny.toml` allows ten licenses, denies wildcards/foreign registries, no
+  advisory ignores; `cargo audit` clean; `scripts/sbom.sh` writes CycloneDX per package.
+- Release (T-060): dist targets the host (`--artifacts local`); app bundles, other OSes and cosign are
+  in `release-app.yml`.
 - A11y (T-056): `?` sheet, Escape + focus return, named controls, row summaries, no px sizes (zoom-safe).
 - Doctor (T-055): static matrix + daemon report; unreported = `unavailable`; one copy-paste fix per gap.
-- Timeline/Incident (T-053): rows expand to the read→socket→destination evidence ids, gaps inline; the
-  incident shows five lines, tier/score/threshold, evidence, reversible remediation. No daemon methods.
+- Timeline/Incident (T-053): rows expand to evidence ids, gaps inline; the incident shows five lines,
+  tier/score/threshold, evidence, reversible remediation. No daemon methods.
 - Settings (T-052): one entry per §3 key; effective value + `source` always shown; invalid windows rejected before `settings.set`; delete-all typed; secrets masked.
 - Shell (T-050): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; token `<socket>.token` `0600`; one shell per session (needs GTK/WebKit headers).
 - Watch rate (T-094): npm install 2.9k events/s (6x the 500/s trigger, peak 14.9k/s, 1.2k paths), cargo ~100/s, editor 203/s; debounce folds 67/58/95 % at depth 6 but not the aggregate.

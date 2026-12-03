@@ -121,14 +121,14 @@ where
         let value: Value = serde_json::from_str(line)?;
         let event = Event::deserialize(&value)?;
 
-        if let Some(expected) = &expected_prev {
-            if expected != &event.prev {
-                replay.issues.push(ChainIssue::PrevMismatch {
-                    row,
-                    expected: expected.clone(),
-                    found: event.prev.clone(),
-                });
-            }
+        if let Some(expected) = &expected_prev
+            && expected != &event.prev
+        {
+            replay.issues.push(ChainIssue::PrevMismatch {
+                row,
+                expected: expected.clone(),
+                found: event.prev.clone(),
+            });
         }
 
         match &event.id {
@@ -146,14 +146,14 @@ where
             None => replay.issues.push(ChainIssue::MissingId { row }),
         }
 
-        if let Some(previous) = previous_mono {
-            if event.mono < previous {
-                replay.issues.push(ChainIssue::MonoRegressed {
-                    row,
-                    previous,
-                    found: event.mono,
-                });
-            }
+        if let Some(previous) = previous_mono
+            && event.mono < previous
+        {
+            replay.issues.push(ChainIssue::MonoRegressed {
+                row,
+                previous,
+                found: event.mono,
+            });
         }
 
         expected_prev = Some(event.id.clone());

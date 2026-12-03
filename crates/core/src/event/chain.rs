@@ -46,13 +46,13 @@ impl Chain {
             return Err(ChainError::AlreadySealed);
         }
 
-        if let Some(previous) = self.last_mono {
-            if event.mono < previous {
-                return Err(ChainError::MonoRegressed {
-                    previous,
-                    next: event.mono,
-                });
-            }
+        if let Some(previous) = self.last_mono
+            && event.mono < previous
+        {
+            return Err(ChainError::MonoRegressed {
+                previous,
+                next: event.mono,
+            });
         }
 
         // `prev` must be part of the hashed payload, so set it before hashing, not after:
