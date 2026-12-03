@@ -338,3 +338,74 @@ score: 50
     assert!(evaluate_rule(&rule, &event(5000)), "gte is inclusive");
     assert!(!evaluate_rule(&rule, &event(4999)));
 }
+
+/// Positive: a mapping `match:` parses and still constrains the rule.
+#[test]
+fn parser_accepts_a_mapping_match() {
+    let yaml = "id: TEST-016\ntitle: Mapping match\ntier: D2\nseverity: high\non: event\nmatch:\n  kind: config.change\nscore: 40\n";
+    let rule = parse_rule(yaml).expect("a mapping match must parse");
+    let clause = rule.match_clause.as_ref().expect("match clause");
+    assert_eq!(clause.required.len(), 1);
+
+    let event = |kind: &str| {
+        let mut map = serde_yaml::Mapping::new();
+        map.insert("kind".into(), Value::String(kind.into()));
+        Value::Mapping(map)
+    };
+    assert!(evaluate_rule(&rule, &event("config.change")));
+    assert!(
+        !evaluate_rule(&rule, &event("file.read")),
+        "a parsed clause must constrain the rule, not match everything"
+    );
+}
+
+/// Negative: `match:` that is not a mapping is a typed error, never an empty clause.
+#[test]
+fn parser_rejects_non_mapping_match() {
+    let yaml =
+        "id: TEST-017\ntitle: String match\ntier: D2\nseverity: high\non: event\nmatch: \"foo\"\n";
+    let err = parse_rule(yaml).expect_err("a string match must not parse");
+    match &err {
+        RuleParseError::NotAMapping {
+            clause,
+            value,
+            line: Some(line),
+        } => {
+            assert_eq!(clause, "match");
+            assert_eq!(value, "\"foo\"");
+            assert_eq!(*line, 6, "the error must point at the match clause");
+        }
+        other => panic!("expected NotAMapping with a line, got {other:?}"),
+    }
+    let message = err.to_string();
+    assert!(
+        message.contains("'match'") && message.contains("\"foo\"") && message.contains("line 6"),
+        "the message must name the clause, the value and the line: {message}"
+    );
+}
+
+/// Negative: a sequence `match:` and a non-mapping `steps[].where` fail the same way.
+#[test]
+fn parser_rejects_non_mapping_clauses() {
+    let sequence_match = "id: TEST-018\ntitle: Sequence match\ntier: D2\nseverity: high\non: event\nmatch:\n  - kind: config.change\n";
+    let err = parse_rule(sequence_match).expect_err("a sequence match must not parse");
+    assert!(
+        matches!(
+            &err,
+            RuleParseError::NotAMapping { clause, value, line: Some(6) }
+                if clause == "match" && value == "a sequence"
+        ),
+        "expected NotAMapping('match', a sequence) at line 6, got {err:?}"
+    );
+
+    let step = "id: TEST-019\ntitle: String where\ntier: D3\nseverity: high\non: sequence\nsteps:\n  - kind: file.read\n    where: \"secret.env\"\n";
+    let err = parse_rule(step).expect_err("a string where must not parse");
+    assert!(
+        matches!(
+            &err,
+            RuleParseError::NotAMapping { clause, value, line: Some(8) }
+                if clause == "where" && value == "\"secret.env\""
+        ),
+        "expected NotAMapping('where', \"secret.env\") at line 8, got {err:?}"
+    );
+}

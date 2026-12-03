@@ -360,7 +360,7 @@ impl ParsedRule {
         let match_clause = if value.get("match").is_none() && value.get("steps").is_none() {
             None
         } else if let Some(match_val) = value.get("match") {
-            Some(parse_match_clause(match_val, source)?)
+            Some(parse_match_clause(match_val, "match", source)?)
         } else {
             // steps clause (sequence/schedule)
             None
@@ -407,6 +407,16 @@ pub enum RuleParseError {
         predicate: String,
         source: String,
     },
+    /// A clause that must be a mapping of predicates was something else. It used to become an
+    /// empty clause, which matches every event, so the rule fired on everything.
+    NotAMapping {
+        /// The clause name: `match`, `where`, …
+        clause: String,
+        /// The offending value, rendered for the message.
+        value: String,
+        /// 1-based line of the clause, when it could be located in the rule text.
+        line: Option<usize>,
+    },
     /// A predicate name the parser does not know. Reported instead of dropped: skipping it
     /// would make the rule match wider than it was written to.
     UnknownPredicate {
@@ -438,6 +448,17 @@ impl fmt::Display for RuleParseError {
             RuleParseError::PredicateError { predicate, source } => {
                 write!(f, "predicate error: {predicate} — {source}")
             }
+            RuleParseError::NotAMapping {
+                clause,
+                value,
+                line,
+            } => match line {
+                Some(line) => write!(
+                    f,
+                    "'{clause}' must be a mapping of predicates, got {value} at line {line}"
+                ),
+                None => write!(f, "'{clause}' must be a mapping of predicates, got {value}"),
+            },
             RuleParseError::UnknownPredicate { predicate, line } => match line {
                 Some(line) => write!(f, "unknown predicate '{predicate}' at line {line}"),
                 None => write!(f, "unknown predicate '{predicate}'"),
@@ -525,7 +546,20 @@ impl MatchClause {
     /// Parse a match clause from a serde_yaml::Value, without rule text: the same parse as
     /// `from_yaml`, but an unknown predicate can only be named, not located.
     pub fn from_value(val: &Value) -> Result<Self, RuleParseError> {
-        parse_match_clause(val, &Source(""))
+        parse_match_clause(val, "match", &Source(""))
+    }
+}
+
+/// Render a clause value for an error message.
+fn describe_value(value: &Value) -> String {
+    match value {
+        Value::String(text) => format!("\"{text}\""),
+        Value::Sequence(_) => "a sequence".to_string(),
+        Value::Null => "null".to_string(),
+        Value::Mapping(_) => "a mapping".to_string(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::Tagged(tagged) => describe_value(&tagged.value),
     }
 }
 
@@ -605,7 +639,7 @@ fn parse_steps(
             continue;
         };
         let where_clause = match map.get("where") {
-            Some(where_value) => Some(parse_match_clause(where_value, source)?),
+            Some(where_value) => Some(parse_match_clause(where_value, "where", source)?),
             None => None,
         };
         steps.push(SequenceStep {
@@ -619,12 +653,27 @@ fn parse_steps(
 }
 
 /// Parse a match clause from a serde_yaml::Value.
-fn parse_match_clause(val: &Value, source: &Source<'_>) -> Result<MatchClause, RuleParseError> {
+///
+/// The clause has to be a mapping: an empty clause matches every event, so anything else is an
+/// error rather than a rule that fires on everything.
+fn parse_match_clause(
+    val: &Value,
+    clause: &str,
+    source: &Source<'_>,
+) -> Result<MatchClause, RuleParseError> {
+    let Some(map) = val.as_mapping() else {
+        return Err(RuleParseError::NotAMapping {
+            clause: clause.to_string(),
+            value: describe_value(val),
+            line: source.line_of(clause),
+        });
+    };
+
     let mut required = Vec::new();
     let mut alternatives = Vec::new(); // Vec of Vec of PredCondition (any_of/one_of branches)
     let mut all_of_branches = Vec::new(); // Vec of Vec of PredCondition (all_of branches)
 
-    if let Some(map) = val.as_mapping() {
+    {
         for (key, value) in map {
             let key_str = key.as_str().unwrap_or("");
 
