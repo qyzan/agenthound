@@ -241,6 +241,13 @@ for the GUI.
 Push, not poll: one subscription per window, server-side coalescing at 250 ms. A hidden
 window drops its subscription, which is why the tray costs no wakeups.
 
+The token is handed over as a file next to the socket, `<socket>.token`, written `0600` by the
+daemon that bound the socket. It proves nothing the socket's mode does not, but it is what makes
+`SO_PEERCRED` insufficient on its own: a process of ours that never read the file is refused.
+
+The app speaks this surface through two shell commands (`daemon_status`, `daemon_request`); when
+there is no socket it renders the degraded state with the reason, never a placeholder verdict.
+
 ---
 
 ## 6. Accessibility and language

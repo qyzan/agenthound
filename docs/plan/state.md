@@ -3,35 +3,34 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-095 spike landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-050 shell landed)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-050 | ui: Tauri shell, socket client, single-instance | M | **partial** — no `tauri` dependency; `ipc_client.ts` returns mock data; T-092 says launch-on-demand (tray is ~140 MB vs 90) |
 | T-124 | 1 audit defect, cards filed in the backlog | — | not started; every other M0–M4 card is verified green |
 
 ## Next
 
 1. Accept ADR-0008, then replace the YAML rule engine with detectors + TOML.
-2. T-124 triage, then T-050/T-054 launch-on-demand (T-092; `docs/desktop.md` §7, ADR-0006 dec. 6).
+2. T-124 triage, then T-054 launch-on-demand (T-092: tray ~140 MB vs the 90 MB budget; `docs/desktop.md` §7).
 
 ## Blocked
 
 | ID | Blocker | Since |
 |---|---|---|
-| T-050 | T-092 measured tray-only at ~140 MB vs the 90 MB budget; the spec still assumes a tray | 2026-12-03 |
+| T-054 | T-092 measured tray-only at ~140 MB vs the 90 MB budget; the spec still assumes a tray | 2026-12-03 |
 
 ## Done (last 5)
 
 | ID | Task | Date |
 |---|---|---|
+| T-050 | ui: Tauri 2 shell (`--features desktop`), real `IpcServer` client, ts-rs types, flock guard | 2026-12-03 |
 | T-095 | spike: two rules fit as Rust + TOML; 13 grammar constructs used, 9 unused; ADR-0008 | 2026-12-03 |
 | T-094 | spike: inotify 2.9k events/s on `npm install` — installs need class-level coalescing | 2026-12-03 |
 | T-092 | spike: shell PSS (open 152 / hidden 150 / tray 151 MB) — tray misses 90 MB | 2026-12-03 |
 | T-012 | cli: `agenthound agents` prints the registry (family, path, version, shadow) | 2026-12-03 |
-| T-114 | detect: a non-mapping `match:` is an error, not match-all | 2026-12-03 |
 
 ## Facts a resuming agent needs
 
@@ -57,21 +56,22 @@
 - Fake homes: `tests/fixtures/homes/<family>/` (6 families); negative home = empty temp dir.
   `agenthound agents` scans `$HOME`/`--home`, sorted table, nothing when empty, `version` `-` (T-013).
 - `agenthoundd` binds its IPC socket before the delivery loop (readiness; `AGENTHOUNDD_SOCKET`).
-- Sensors: `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, flags `net.sample_gap`);
-  `sensor-file` reports a path once then on a stamp change, ≤ 1 per 200 ms, classes `.env`/creds as
-  `Secret` (30 d), agent config `D1`, else `Raw`; `sensor-process` polls `/proc` every 1 s, prefers
-  the netlink connector, rebuilds lineage on exec; `compute_diff` names the deepest changed path.
+- Sensors: `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, `net.sample_gap`);
+  `sensor-file` reports a path once then on a stamp change, ≤ 1 per 200 ms (`.env`/creds `Secret`
+  30 d, agent config `D1`, else `Raw`); `sensor-process` polls `/proc` every 1 s, prefers netlink,
+  rebuilds lineage on exec; `compute_diff` names the deepest changed path.
 - `append` rejects a sealed event with no `prev` (genesis is only ours); `open` resumes a
   stored head but silently restarts at genesis if the last row has no id (`replay` flags it).
 - Unmatched files are `Candidate`s (`scan_candidates`), never `Install`s; `counts.installs` is
-  distinct `(family, scope)` pairs; the checkpoint DB is `<home>/.inventory_scan_checkpoints.db`,
-  never `$HOME`; a fingerprint is one `stat` of mtime + ctime (s+ns) + size + inode.
+  distinct `(family, scope)`; checkpoints in `<home>/.inventory_scan_checkpoints.db`, never `$HOME`;
+  a fingerprint is one `stat` of mtime + ctime (s+ns) + size + inode.
 - Shell PSS (T-092, floor 25.9 MB): open 151.8 / hidden 149.9 / tray 150.6 / destroyed 92.1 MB —
   webview ~126 MB → native ~141 open, ~140 tray (budget 90); GNOME tray unmeasured; `scripts/measure-pss.sh`.
-- Watch rate (T-094, depth 6): npm install 2.9k events/s sustained (6x the 500/s trigger, peak
-  14.9k/s, 1.2k paths), cargo ~100/s, editor 203/s; debounce folds 67/58/95 % but not the aggregate.
-- Rule shape (T-095): the two rules fit as Rust + TOML; of §3.1 13 constructs are used, 9 unused,
-  and `any_of`, `payload_contains`, `requires_*` are not in the grammar. ADR-0008 (proposed).
+- Shell (T-050): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }` (no
+  mock); token `<socket>.token` `0600`; one shell per session; the window needs GTK/WebKit headers.
+- Watch rate (T-094): npm install 2.9k events/s (6x the 500/s trigger, peak 14.9k/s, 1.2k paths), cargo ~100/s, editor 203/s; debounce folds 67/58/95 % at depth 6 but not the aggregate.
+- Rule shape (T-095): the two rules fit as Rust + TOML; of §3.1 13 constructs used, 9 unused, and
+  `any_of`, `payload_contains`, `requires_*` are not in the grammar. ADR-0008 (proposed).
 - Budgets: idle < 0.1 % CPU, ≤ 60 MB RSS, ≤ 0.2 wakeups/s, verdict p99 < 2 s; stack in
   `docs/stack.md`, changing a row needs an ADR.
 

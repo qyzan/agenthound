@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "agenthound",
+  "version": "0.1.0",
+  "identifier": "dev.agenthound.app",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:5173"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "agenthound",
+        "width": 1100,
+        "height": 740
+      }
+    ]
+  }
+}

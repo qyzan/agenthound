@@ -1,27 +1,35 @@
-// IPC socket client for communicating with the agenthound daemon.
-// Mirrors crates/core/src/ipc/mod.rs protocol.
+// The shell's only door to the daemon: two Tauri commands, both of which speak the
+// daemon's own socket protocol (`ui/src/main.rs`, `docs/desktop.md` §5).
+//
+// There is no mock here. When the shell is not running, or the daemon is not running, the
+// result is `degraded` with the reason — a security UI must never invent a clean verdict.
 
-export function connect(socketPath: string): WebSocket | null {
-    // In a browser environment, we can't use Unix sockets directly.
-    // This is a placeholder for the actual IPC implementation.
-    // In Tauri, this would use the Tauri IPC bridge.
+import { invoke } from "@tauri-apps/api/core";
+import type { DaemonState } from "./types.generated";
+
+export type { DaemonState } from "./types.generated";
+
+/** Whether this page runs inside the Tauri shell rather than a plain browser. */
+export function inShell(): boolean {
+    return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+/** `status.get`, as the window renders it. */
+export async function daemonStatus(): Promise<DaemonState> {
+    if (!inShell()) {
+        return { state: "degraded", reason: "not running inside the agenthound shell" };
+    }
     try {
-        // For development, use a local HTTP proxy or WebSocket
-        return null;
-    } catch (e) {
-        console.error("Failed to connect to daemon:", e);
-        return null;
+        return await invoke<DaemonState>("daemon_status");
+    } catch (error) {
+        return { state: "degraded", reason: String(error) };
     }
 }
 
-export async function request(socketPath: string, requestJson: string): Promise<any> {
-    // In a browser environment, we can't use Unix sockets directly.
-    // This is a placeholder for the actual IPC implementation.
-    // In Tauri, this would use the Tauri IPC bridge.
-    return new Promise((resolve, reject) => {
-        // Simulate a response for development
-        setTimeout(() => {
-            resolve({ ok: true, result: JSON.stringify({ verdict: "clean", posture: "good", sensors: ["net", "config"], gaps: [] }) });
-        }, 100);
-    });
+/** Any other method of the IPC surface, unchanged. Throws with the daemon's own reason. */
+export async function daemonRequest<T>(method: string): Promise<T> {
+    if (!inShell()) {
+        throw new Error("not running inside the agenthound shell");
+    }
+    return await invoke<T>("daemon_request", { method });
 }

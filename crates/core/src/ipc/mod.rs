@@ -140,6 +140,36 @@ fn sha256_hex(input: &[u8]) -> String {
     out
 }
 
+/// Where the session token for `socket` lives: `<socket>.token`, same directory, same 0600.
+pub fn token_path(socket: impl AsRef<Path>) -> PathBuf {
+    let mut os = socket.as_ref().as_os_str().to_os_string();
+    os.push(".token");
+    PathBuf::from(os)
+}
+
+fn write_token_file(socket: &Path, token: &str) -> Result<(), IpcError> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = token_path(socket);
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&path)?;
+    file.write_all(token.as_bytes()).map_err(IpcError::Io)?;
+    file.write_all(b"\n").map_err(IpcError::Io)?;
+    Ok(())
+}
+
+/// Read the token a daemon published next to its socket. `None` when the file is absent or
+/// unreadable — a client then has no token, and the daemon refuses it rather than guessing.
+pub fn read_token(socket: impl AsRef<Path>) -> Option<String> {
+    fs::read_to_string(token_path(socket))
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
 /// How many published events may wait for a subscriber. Two peak coalescing windows at
 /// the 20 k events/s budget (ARCHITECTURE §6.9) — a subscriber that falls further behind
 /// loses the oldest events and the count is reported, never hidden (§15, §6.8).
@@ -168,6 +198,12 @@ impl IpcServer {
     pub fn listen(path: impl AsRef<Path>) -> Result<Self, IpcError> {
         Self::bind(path)
     }
+    /// Bind the socket and publish the session token next to it.
+    ///
+    /// The socket's `0600` and `SO_PEERCRED` only prove the peer is one of our processes; the
+    /// token is the authentication, and a client that never holds it cannot call any method
+    /// (`handle_request`). The app and the CLI therefore read it from `<socket>.token`, written
+    /// `0600` by the daemon that owns the socket (`docs/desktop.md` §5, ARCHITECTURE §15).
     pub fn bind_with_token(path: impl AsRef<Path>, token: SessionToken) -> Result<Self, IpcError> {
         let path = path.as_ref().to_path_buf();
         if path.exists() {
@@ -181,6 +217,7 @@ impl IpcServer {
         use std::os::unix::fs::PermissionsExt;
         let perms = std::fs::Permissions::from_mode(0o600);
         let _ = fs::set_permissions(&path, perms);
+        write_token_file(&path, token.as_str())?;
         let owner = owner_uid();
         Ok(Self {
             path,

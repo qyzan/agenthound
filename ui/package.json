@@ -10,6 +10,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@tauri-apps/api": "^2",
     "react": "^18.2.0",
     "react-dom": "^18.2.0"
   },

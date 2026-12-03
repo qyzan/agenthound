@@ -1,22 +1,21 @@
-//! Tauri shell for agenthound.
+//! Tauri shell for agenthound: the socket client, the ts-rs types and the single-instance guard.
 //!
-//! Socket client, ts-rs generated types, single-instance handling.
+//! The window itself (`src/main.rs`) is behind the `desktop` feature because it needs the
+//! GTK/WebKit development packages; everything it does is testable here without them.
 
+pub mod bridge;
 pub mod ipc_client;
+pub mod single_instance;
 pub mod types;
 
 #[cfg(test)]
 mod tests {
     use super::types::*;
 
-    #[test]
-    fn ipc_placeholder() {
-        // smoke test
-    }
-
+    /// Instantiating the types makes ts-rs write `src/types.generated.ts`, the contract the
+    /// UI imports; a type that stops exporting shows up as a diff in that file.
     #[test]
     fn ts_types_exist() {
-        // Instantiate types to trigger ts-rs export
         let _ = IpcError::Io(String::new());
         let _ = Status {
             verdict: String::new(),
@@ -40,6 +39,9 @@ mod tests {
             r#where: String::new(),
             why: String::new(),
             do_next: String::new(),
+        };
+        let _ = DaemonState::Degraded {
+            reason: String::new(),
         };
     }
 }
