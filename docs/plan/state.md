@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-101 landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-102 landed)
 
 ## Now
 
@@ -11,12 +11,12 @@
 |---|---|---|---|
 | T-092 | spike: Tauri PSS + tray on stock GNOME | M | not started — gates T-050/T-054 |
 | T-050 | ui: Tauri shell, socket client, single-instance | M | **partial** — no `tauri` dependency; `ipc_client.ts` returns mock data |
-| T-102…T-124 | 23 audit defects, cards filed in the backlog | — | not started; M0/M1 first, each card has its Verify |
+| T-103…T-124 | 22 audit defects, cards filed in the backlog | — | not started; M0/M1 first, each card has its Verify |
 | — | (idle otherwise) | — | M0–M4 cards verified green except those defects |
 
 ## Next
 
-1. Audit triage in ID order: T-102–T-106 (M0/M1), then T-107–T-124.
+1. Audit triage in ID order: T-103–T-106 (M0/M1), then T-107–T-124.
 2. T-092 (spike) — unblocks T-050/T-054; then T-050 with a real Tauri 2 shell.
 3. T-012 follow-up: wire `agenthound agents` to the registry.
 
@@ -31,11 +31,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-102 | core: every IPC request needs the session token | 2026-12-03 |
 | T-101 | core: reject a sealed event with no `prev` | 2026-12-03 |
 | T-100 | core: store cap counts the WAL footprint | 2026-12-03 |
 | T-015 | inventory: warm/restart scan budget test | 2026-12-03 |
 | T-014 | inventory: fake-home fixtures per family + negative home | 2026-12-03 |
-| T-044 | alert: golden payloads + redaction scan | 2026-12-03 |
 
 ## Facts a resuming agent needs
 
@@ -59,12 +59,12 @@
   trim; nothing polls it yet, and a future tamper reporter must not call that tampering.
 - The cheap gate drops events whose pid is not in the lineage cache — inverted for a
   detector of the unknown.
-- `IpcServer::handle_request` accepts `token: None`; it is only checked when present.
+- `IpcServer::handle_request` refuses `token: None` (`missing token`) and a wrong token
+  (`invalid token`); no method is exempt — the spec defines no tokenless handshake.
 - Fake homes: `tests/fixtures/homes/<family>/` (6 families, one dir each); the negative
   home is an **empty temp dir** (Git cannot store an empty tree); assertions are path-scoped.
-- T-015 measured on the merged corpus: warm max ≈ 10 ms, restart ≈ 33 ms (budgets
-  300/400); `orchestrate` used to `tick()` the filtered list after a resume, wiping
-  `last_tick` so the next restart re-reported the whole home; fixed in `state.rs`.
+- T-015 measured: warm max ≈ 10 ms, restart ≈ 33 ms (budgets 300/400); `orchestrate` used
+  to `tick()` the filtered list after a resume, wiping `last_tick`, so a restart re-reported.
 - `append` rejects a sealed event with no `prev` (genesis is only ours); `open` resumes a
   stored head but silently restarts at genesis if the last row has no id (`replay` flags it).
 - Known gaps from the fixtures: `scan_dir` installs every non-dot file even with no matching

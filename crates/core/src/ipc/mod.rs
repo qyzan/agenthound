@@ -359,14 +359,23 @@ pub struct Response {
 }
 
 pub fn handle_request(server: &IpcServer, req: &Request) -> Response {
-    if let Some(token) = &req.token {
-        if !server.token().verify(token) {
-            return Response {
-                ok: false,
-                result: None,
-                error: Some("invalid token".to_string()),
-            };
-        }
+    // The socket's `0600` and the `SO_PEERCRED` uid check only establish that a peer is
+    // one of our processes; the per-session bearer token is the authentication
+    // (ARCHITECTURE §15). Every method needs it — no tokenless handshake exists in
+    // `docs/desktop.md` §5, so a missing token is refused, not treated as absent.
+    let Some(token) = req.token.as_deref() else {
+        return Response {
+            ok: false,
+            result: None,
+            error: Some("missing token".to_string()),
+        };
+    };
+    if !server.token().verify(token) {
+        return Response {
+            ok: false,
+            result: None,
+            error: Some("invalid token".to_string()),
+        };
     }
     match req.method.as_str() {
         "status.get" => {
