@@ -65,11 +65,11 @@
 - T-015 measured on the merged corpus: warm max ≈ 10 ms, restart ≈ 33 ms (budgets
   300/400); `orchestrate` used to `tick()` the filtered list after a resume, wiping
   `last_tick` so the next restart re-reported the whole home; fixed in `state.rs`.
-- `append` rejects a sealed event with no `prev` (genesis is only ours); `open` resumes.
-- Known gaps from the fixtures: `scan_dir` makes an `Install` of every non-dot file even
-  with no matching family (2228 entries from `/usr/bin`); `persistence::init_pool` resolves
-  its DB from `$HOME`, not the scanned home; fingerprints are `mtime` (1 s) + size + inode,
-  so a same-size rewrite inside one second is invisible.
+- `append` rejects a sealed event with no `prev` (genesis is only ours); `open` resumes a
+  stored head but silently restarts at genesis if the last row has no id (`replay` flags it).
+- Known gaps from the fixtures: `scan_dir` installs every non-dot file even with no matching
+  family (2228 entries from `/usr/bin`); `init_pool` resolves its DB from `$HOME`, not the
+  scanned home; fingerprints are `mtime` (1 s) + size + inode, so a 1 s in-place rewrite hides.
 - Budgets: idle < 0.1 % CPU, ≤ 60 MB RSS, ≤ 0.2 wakeups/s, verdict p99 < 2 s. Stack fixed
   by `docs/stack.md`; changing a row needs an ADR.
 

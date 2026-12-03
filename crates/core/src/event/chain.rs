@@ -78,8 +78,8 @@ pub enum ChainError {
     Unsealed,
     /// The event already carries an `id`; sealing it again would rewrite history.
     AlreadySealed,
-    /// The event is sealed but has no `prev`. Only a chain we seal ourselves may start
-    /// at genesis; accepting a foreign one would let a caller reset the head.
+    /// The event is sealed but has no `prev`, so adopting it would start a new chain
+    /// with a head we did not seal.
     SealedWithoutPrev,
     /// `mono` went backwards, so ordering would no longer be trustworthy.
     MonoRegressed {
@@ -95,7 +95,7 @@ impl fmt::Display for ChainError {
             Self::Unsealed => formatter.write_str("event has no id; it was never sealed"),
             Self::AlreadySealed => formatter.write_str("event is already sealed"),
             Self::SealedWithoutPrev => formatter.write_str(
-                "event is sealed but has no prev; refusing to adopt it as the chain head",
+                "event is sealed but has no prev; only this writer may form the chain head",
             ),
             Self::MonoRegressed { previous, next } => write!(
                 formatter,

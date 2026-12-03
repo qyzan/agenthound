@@ -209,12 +209,12 @@ impl Store {
         if to_store.id.is_none() {
             to_store = chain.seal(to_store)?;
         } else if to_store.prev.is_none() {
-            // Genesis is only ever ours: the first event arrives unsealed and is sealed
-            // here. A caller handing us a sealed `prev: None` event would become the new
-            // head, so it could append any history it liked to our chain.
+            // Genesis is only ever ours. `Chain::after` cannot enforce this: it is also
+            // how `open` resumes a store whose last row *is* our genesis, so the rule
+            // belongs to the only place that takes a head from outside.
             return Err(ChainError::SealedWithoutPrev.into());
-        } else if let Ok(resumed) = Chain::after(&to_store) {
-            *chain = resumed;
+        } else {
+            *chain = Chain::after(&to_store)?;
         }
         let id = to_store.id.clone().unwrap();
         let prev = to_store.prev.as_ref().map(|e| e.as_str().to_string());

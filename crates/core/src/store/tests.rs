@@ -78,6 +78,12 @@ fn store_accepts_first_event_without_prev() {
 
     let store = Store::open(&path).unwrap();
     let first = store.append(&ev(1)).unwrap();
+    assert!(store.read_all().unwrap()[0].prev.is_none());
+
+    // A restart whose last row *is* our genesis must still resume: `open` reads the head
+    // back from the store, which is a different situation from a caller offering one.
+    drop(store);
+    let store = Store::open(&path).unwrap();
     let second = store.append(&ev(2)).unwrap();
 
     let all = store.read_all().unwrap();
@@ -86,16 +92,6 @@ fn store_accepts_first_event_without_prev() {
     assert!(all[0].prev.is_none(), "the first event is genesis");
     assert_eq!(all[1].id.as_ref(), Some(&second));
     assert_eq!(all[1].prev.as_ref(), Some(&first));
-    assert!(store.is_intact().unwrap());
-
-    // Resuming from a genesis-only store still works: that head is ours, unlike a
-    // sealed event handed to `append`.
-    drop(store);
-    let store = Store::open(&path).unwrap();
-    store.append(&ev(3)).unwrap();
-    let all = store.read_all().unwrap();
-    assert_eq!(all.len(), 3);
-    assert_eq!(all[2].prev.as_ref(), Some(&second));
     assert!(store.is_intact().unwrap());
 
     let _ = std::fs::remove_dir_all(&dir);
