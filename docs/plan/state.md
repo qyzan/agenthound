@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-051 wizard landed)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-03 (T-052 settings landed)
 
 ## Now
 
@@ -14,7 +14,7 @@
 ## Next
 
 1. Accept ADR-0008, then replace the YAML rule engine with detectors + TOML.
-2. T-052 settings window, then T-124 triage and T-054 launch-on-demand (T-092: tray ~140 MB vs 90).
+2. T-124 triage, then T-053 timeline/incident and T-054 launch-on-demand (T-092: tray ~140 vs 90 MB).
 
 ## Blocked
 
@@ -27,10 +27,10 @@
 | ID | Task | Date |
 |---|---|---|
 | T-050 | ui: Tauri 2 shell (`--features desktop`), real `IpcServer` client, ts-rs types, flock guard | 2026-12-03 |
+| T-052 | ui: settings window for every §3 key, Protection group, privacy preview | 2026-12-03 |
 | T-051 | ui: first-run wizard (consent → `scan.start` → skippable channel → summary) | 2026-12-03 |
 | T-095 | spike: two rules fit as Rust + TOML; 13 grammar constructs used, 9 unused; ADR-0008 | 2026-12-03 |
 | T-094 | spike: inotify 2.9k events/s on `npm install` — installs need class-level coalescing | 2026-12-03 |
-| T-012 | cli: `agenthound agents` prints the registry (family, path, version, shadow) | 2026-12-03 |
 
 ## Facts a resuming agent needs
 
@@ -44,15 +44,13 @@
 - The cap measures `footprint_bytes()` (DB + `-wal` + `-shm`) after folding the WAL in; a round
   evicts the oldest rows of the cheapest non-empty `class_days` class (raw → D3/D4 → D1/D2 →
   incidents), then trims the freelist (`auto_vacuum=INCREMENTAL`).
-- Cap eviction can drop rows between survivors, so `verify()` reports `PrevMismatch` after a trim;
-  nothing polls it yet, and a future tamper reporter must not call that tampering.
+- Cap eviction can drop rows between survivors, so `verify()` reports `PrevMismatch` after a trim; nothing polls it yet.
 - Gate: unknown pids pass (lineage is attribution only); `Default` filters nothing; `parse_rule` rejects unknown predicates and a non-mapping `match:`; `matches` is unanchored regex (ADR-0007).
 - `IpcServer::handle_request` refuses `token: None` (`missing token`) and a wrong token
   (`invalid token`); no method is exempt — the spec defines no tokenless handshake.
 - `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`); `publish` holds at
   most 8192 events, drops the oldest and counts them.
-- Fake homes: `tests/fixtures/homes/<family>/` (6 families); negative home = empty temp dir.
-  `agenthound agents` scans `$HOME`/`--home`, sorted table, nothing when empty, `version` `-` (T-013).
+- Fake homes: `tests/fixtures/homes/<family>/` (6); `agenthound agents` scans `$HOME`/`--home`, sorted, nothing when empty, `version` `-` (T-013).
 - `agenthoundd` binds its IPC socket before the delivery loop (readiness; `AGENTHOUNDD_SOCKET`).
 - Sensors: `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, `net.sample_gap`);
   `sensor-file` reports a path once then on a stamp change, ≤ 1 per 200 ms (`.env`/creds `Secret`
@@ -63,11 +61,13 @@
 - Unmatched files are `Candidate`s (`scan_candidates`), never `Install`s; `counts.installs` is
   distinct `(family, scope)`; checkpoints in `<home>/.inventory_scan_checkpoints.db`, fingerprint =
   one `stat` of mtime + ctime (s+ns) + size + inode.
-- Shell PSS (T-092, floor 25.9 MB): open 151.8 / hidden 149.9 / tray 150.6 / destroyed 92.1 MB —
-  webview ~126 MB → ~140 tray vs budget 90; GNOME tray unmeasured; `scripts/measure-pss.sh`.
+- Shell PSS (T-092, floor 25.9 MB): open 151.8 / hidden 149.9 / tray 150.6 / destroyed 92.1 MB; GNOME tray unmeasured. Tray ~140 MB vs budget 90. `scripts/measure-pss.sh`.
 - Wizard (T-051): step 2 calls `scan.start`; only a finished scan earns "Monitoring now active"
   (cancelled says so), and skipping step 3 saves nothing. The daemon has no `scan.start`/
   `settings.set`/`sinks.test` yet, so a real run shows its refusal in step 2 and cannot advance.
+- Settings (T-052): one entry per §3 key in `ui/src/settings/schema.ts`; effective value + `source`
+  always shown, no guessed default after a failed load. Bad windows rejected before `settings.set`;
+  delete-all needs the typed phrase; secrets masked; Protection disabled (v0.3); preview per §10.
 - Shell (T-050): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }` (no
   mock); token `<socket>.token` `0600`; one shell per session; the window needs GTK/WebKit headers.
 - Watch rate (T-094): npm install 2.9k events/s (6x the 500/s trigger, peak 14.9k/s, 1.2k paths), cargo ~100/s, editor 203/s; debounce folds 67/58/95 % at depth 6 but not the aggregate.

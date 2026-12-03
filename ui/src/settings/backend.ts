@@ -1,0 +1,50 @@
+// The settings window's door to the daemon: the three methods of `docs/desktop.md` §5 it needs,
+// plus the two actions §3 lists as actions rather than keys. The default implementation is the
+// real socket; a test supplies its own.
+
+import { daemonRequest } from "../ipc_client";
+import type { Source } from "./schema";
+
+export interface SettingsSnapshot {
+    /** Effective value per backing key (§3.1 rule 1). */
+    values: Record<string, unknown>;
+    /** Where each effective value came from: default, file, env, policy. */
+    sources: Record<string, Source>;
+}
+
+export interface SinkTestResult {
+    ok: boolean;
+    /** HTTP status when the channel failed; the spec shows it once. */
+    status?: number;
+    error?: string;
+}
+
+export interface SettingsBackend {
+    load(): Promise<SettingsSnapshot>;
+    /** `settings.set` — the daemon validates with the same schema it loads. */
+    set(path: string, value: unknown): Promise<void>;
+    /** `storage.reset`, behind a typed confirmation. */
+    reset(): Promise<void>;
+    /** `sinks.test` for one channel. */
+    testSink(index: number): Promise<SinkTestResult>;
+    /** *Open in editor* for `app.config_path`. */
+    openConfig(): Promise<void>;
+}
+
+export const ipcSettings: SettingsBackend = {
+    async load() {
+        return await daemonRequest<SettingsSnapshot>("settings.get");
+    },
+    async set() {
+        await daemonRequest("settings.set");
+    },
+    async reset() {
+        await daemonRequest("settings.reset");
+    },
+    async testSink() {
+        return await daemonRequest<SinkTestResult>("sinks.test");
+    },
+    async openConfig() {
+        await daemonRequest("config.open");
+    },
+};
