@@ -1,5 +1,6 @@
 use sensors::{NetEvent, NetEventType, PidDebounce, SensorNet};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -36,9 +37,98 @@ fn net_event_sample_gap() {
 fn net_sensor_lifecycle() {
     let (tx, _rx) = mpsc::channel::<NetEvent>();
     let sensor = SensorNet::new(tx);
+    assert!(!sensor.is_running(), "a fresh sensor is idle");
     sensor.start();
+    assert!(sensor.is_running(), "start must mark the sensor running");
     std::thread::sleep(Duration::from_millis(500));
     sensor.stop();
+    assert!(!sensor.is_running(), "stop must clear the running flag");
+}
+
+/// Positive: one loopback connection owned by a session pid is one sample.
+#[test]
+fn net_sensor_samples_a_loopback_connection_of_a_session_pid() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let remote = listener.local_addr().unwrap();
+    // Connected but never accepted, so this process holds exactly one socket for it: the
+    // client end. That is the inode the sensor maps back to our pid.
+    let client = TcpStream::connect(remote).expect("connect loopback");
+    let local = client.local_addr().unwrap();
+
+    let (tx, rx) = mpsc::channel::<NetEvent>();
+    let sensor = SensorNet::new(tx);
+    sensor.set_session_pids(vec![std::process::id()]);
+
+    sensor.sample_once();
+    let first = drain(&rx);
+    let mine: Vec<&NetEvent> = first
+        .iter()
+        .filter(|event| event.remote_addr == remote && event.local_addr == local)
+        .collect();
+    assert_eq!(
+        mine.len(),
+        1,
+        "one loopback connection of a session pid is one sample: {first:?}"
+    );
+    assert_eq!(mine[0].event_type, NetEventType::Created);
+    assert!(!mine[0].sample_gap);
+    assert_eq!(mine[0].pid, std::process::id());
+
+    // A second tick must not report the same connected socket again.
+    sensor.sample_once();
+    let second = drain(&rx);
+    assert!(
+        !second
+            .iter()
+            .any(|event| event.remote_addr == remote && event.local_addr == local),
+        "an already reported socket is not sampled twice: {second:?}"
+    );
+
+    drop(client);
+    drop(listener);
+}
+
+/// Negative: a connection belonging to a pid outside the session is never reported.
+#[test]
+fn net_sensor_ignores_connections_outside_the_session() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let remote = listener.local_addr().unwrap();
+    // The socket exists and belongs to this test process...
+    let _client = TcpStream::connect(remote).expect("connect loopback");
+
+    // ...but the session set holds a real, unrelated pid instead.
+    let mut outsider = Command::new("sleep")
+        .arg("30")
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn an outsider process");
+    let outsider_pid = outsider.id();
+    assert_ne!(outsider_pid, std::process::id());
+
+    let (tx, rx) = mpsc::channel::<NetEvent>();
+    let sensor = SensorNet::new(tx);
+    sensor.set_session_pids(vec![outsider_pid]);
+
+    assert_eq!(
+        sensor.sample_once(),
+        0,
+        "a socket outside the session pid set is not sampled"
+    );
+    assert!(
+        drain(&rx).is_empty(),
+        "no event may name a pid outside the session"
+    );
+
+    let _ = outsider.kill();
+    let _ = outsider.wait();
+}
+
+fn drain(rx: &mpsc::Receiver<NetEvent>) -> Vec<NetEvent> {
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    events
 }
 
 #[test]

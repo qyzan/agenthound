@@ -1,10 +1,14 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// The sampling period of `sensor-net` (backlog T-022): one `/proc` socket snapshot per tick.
+pub const SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
 
 /// A network event from the sensor-net module.
 #[derive(Clone, Debug)]
@@ -57,70 +61,208 @@ impl PidDebounce {
     }
 }
 
+/// One established socket as `/proc/net/tcp` reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SocketRow {
+    pub local: SocketAddr,
+    pub remote: SocketAddr,
+    /// Kernel socket inode, the key that joins the socket table to a pid's fds.
+    pub inode: u64,
+}
+
 /// A sensor that monitors network sockets with inode-to-pid mapping.
+///
+/// Sampling covers only the pids the caller put in the session set (lineage comes from
+/// `sensor-process`), so a tick walks `/proc/<pid>/fd` for those pids and never the whole
+/// process table. A tick that overruns the sampling period reports `net.sample_gap` instead
+/// of pretending the window was covered.
+#[derive(Clone)]
 pub struct SensorNet {
     /// Channel to send events through.
     tx: mpsc::Sender<NetEvent>,
-    /// Running flag.
+    /// Running flag: set by `start`, cleared by `stop`.
     running: Arc<AtomicBool>,
-    /// Pid debounce tracker.
-    debounce: Arc<Mutex<PidDebounce>>,
-    /// Socket inode → pid mapping (from sensor-process lineage).
-    #[allow(dead_code)]
-    pid_map: HashMap<u32, u32>,
+    /// Pids whose sockets are sampled (the session's set).
+    session_pids: Arc<Mutex<Vec<u32>>>,
+    /// Inodes already reported, so one connection yields one sample, not one per tick.
+    seen: Arc<Mutex<HashSet<u64>>>,
+    /// Sampling period; a tick that takes longer than this is a gap.
+    interval: Duration,
 }
 
 impl SensorNet {
-    /// Create a new sensor-net.
+    /// Create a new sensor-net. It is idle until `start`.
     pub fn new(tx: mpsc::Sender<NetEvent>) -> Self {
         Self {
             tx,
             running: Arc::new(AtomicBool::new(false)),
-            debounce: Arc::new(Mutex::new(PidDebounce::new(250))),
-            pid_map: HashMap::new(),
+            session_pids: Arc::new(Mutex::new(Vec::new())),
+            seen: Arc::new(Mutex::new(HashSet::new())),
+            interval: SAMPLE_INTERVAL,
         }
     }
 
-    /// Start the polling loop.
-    pub fn start(&self) {
-        let running = self.running.clone();
-        let tx = self.tx.clone();
-        let debounce = self.debounce.clone();
-
-        thread::spawn(move || {
-            let scan_interval = Duration::from_millis(250);
-
-            while running.load(Ordering::SeqCst) {
-                // Sample socket inodes and map to pids
-                // Using the pid_map from sensor-process lineage
-                // Emit net.sample_gap when tick overruns
-
-                if let Ok(mut d) = debounce.lock() {
-                    if d.should_report() {
-                        let event = NetEvent {
-                            timestamp: Instant::now(),
-                            local_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 0),
-                            remote_addr: SocketAddr::new(
-                                IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
-                                0,
-                            ),
-                            pid: 0, // will be filled from pid_map
-                            event_type: NetEventType::SampleGap,
-                            sample_gap: true,
-                        };
-                        let _ = tx.send(event);
-                    }
-                }
-
-                thread::sleep(scan_interval);
-            }
-        });
+    /// Whether the sampling loop is running.
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
     }
 
-    /// Stop the polling loop.
+    /// Replace the session's pid set. Only sockets owned by these pids are ever reported.
+    pub fn set_session_pids(&self, pids: Vec<u32>) {
+        if let Ok(mut current) = self.session_pids.lock() {
+            *current = pids;
+        }
+    }
+
+    /// The pids currently sampled.
+    pub fn session_pids(&self) -> Vec<u32> {
+        self.session_pids
+            .lock()
+            .map(|pids| pids.clone())
+            .unwrap_or_default()
+    }
+
+    /// Start the sampling loop. Calling it twice leaves one loop running.
+    pub fn start(&self) {
+        // `swap` makes the transition to running atomic, so a second caller cannot start a
+        // second loop that would double every sample.
+        if self.running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let this = self.clone();
+        thread::spawn(move || this.run());
+    }
+
+    /// Stop the sampling loop.
     pub fn stop(&self) {
         self.running.store(false, Ordering::SeqCst);
     }
+
+    /// The loop body: sample, report an overrunning tick, sleep out the rest of the period.
+    fn run(&self) {
+        while self.is_running() {
+            let tick = Instant::now();
+            self.sample_once();
+            self.emit_gap_if_overrun(tick.elapsed());
+            thread::sleep(self.interval);
+        }
+    }
+
+    /// Take one snapshot of the session's sockets and emit a `Created` event for each socket
+    /// not reported before. Returns the number of events sent.
+    pub fn sample_once(&self) -> usize {
+        let pids = self.session_pids();
+        if pids.is_empty() {
+            return 0;
+        }
+
+        let pid_by_inode = inode_pid_map(&pids);
+        let mut emitted = 0;
+
+        for row in read_tcp_rows() {
+            let Some(&pid) = pid_by_inode.get(&row.inode) else {
+                continue;
+            };
+            // A listening socket has no peer; it is a surface, not a connection.
+            if row.remote.port() == 0 {
+                continue;
+            }
+
+            let first_sight = match self.seen.lock() {
+                Ok(mut seen) => seen.insert(row.inode),
+                Err(_) => return emitted,
+            };
+            if !first_sight {
+                continue;
+            }
+
+            let event = NetEvent {
+                timestamp: Instant::now(),
+                local_addr: row.local,
+                remote_addr: row.remote,
+                pid,
+                event_type: NetEventType::Created,
+                sample_gap: false,
+            };
+            if self.tx.send(event).is_ok() {
+                emitted += 1;
+            }
+        }
+
+        emitted
+    }
+
+    /// Report a sampling gap when a tick took longer than the sampling period, i.e. when the
+    /// snapshot did not cover its window. Returns whether a gap event was sent.
+    pub fn emit_gap_if_overrun(&self, elapsed: Duration) -> bool {
+        if elapsed <= self.interval {
+            return false;
+        }
+        let event = NetEvent {
+            timestamp: Instant::now(),
+            local_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+            remote_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+            pid: 0,
+            event_type: NetEventType::SampleGap,
+            sample_gap: true,
+        };
+        self.tx.send(event).is_ok()
+    }
+}
+
+/// Parse `/proc/net/tcp`, which lists IPv4 sockets with hex addresses and an inode column.
+pub fn read_tcp_rows() -> Vec<SocketRow> {
+    let Ok(text) = fs::read_to_string("/proc/net/tcp") else {
+        return Vec::new();
+    };
+    text.lines().skip(1).filter_map(parse_tcp_row).collect()
+}
+
+fn parse_tcp_row(line: &str) -> Option<SocketRow> {
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    if fields.len() < 10 {
+        return None;
+    }
+    Some(SocketRow {
+        local: parse_proc_addr(fields[1])?,
+        remote: parse_proc_addr(fields[2])?,
+        inode: fields[9].parse().ok()?,
+    })
+}
+
+/// `/proc/net/tcp` prints the IPv4 address as a host-endian `u32` and the port in hex, so the
+/// address bytes are read little-endian (`0100007F` → `127.0.0.1`).
+fn parse_proc_addr(field: &str) -> Option<SocketAddr> {
+    let (ip_hex, port_hex) = field.split_once(':')?;
+    let ip = u32::from_str_radix(ip_hex, 16).ok()?;
+    let port = u16::from_str_radix(port_hex, 16).ok()?;
+    Some(SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::from(ip.to_le_bytes())),
+        port,
+    ))
+}
+
+/// Map socket inode → pid for the given pids, from the `socket:[inode]` links in their fds.
+fn inode_pid_map(pids: &[u32]) -> HashMap<u64, u32> {
+    let mut map = HashMap::new();
+    for &pid in pids {
+        let Ok(entries) = fs::read_dir(format!("/proc/{pid}/fd")) else {
+            continue; // the pid exited between ticks
+        };
+        for entry in entries.flatten() {
+            let Ok(target) = fs::read_link(entry.path()) else {
+                continue;
+            };
+            let Some(rest) = target.to_str().and_then(|t| t.strip_prefix("socket:[")) else {
+                continue;
+            };
+            let Some(inode) = rest.strip_suffix(']').and_then(|n| n.parse().ok()) else {
+                continue;
+            };
+            map.insert(inode, pid);
+        }
+    }
+    map
 }
 
 #[cfg(test)]
@@ -160,9 +302,36 @@ mod tests {
     fn test_sensor_net_lifecycle() {
         let (tx, _rx) = mpsc::channel::<NetEvent>();
         let sensor = SensorNet::new(tx);
+        assert!(!sensor.is_running(), "a fresh sensor is idle");
         sensor.start();
-        std::thread::sleep(Duration::from_millis(500));
+        assert!(sensor.is_running(), "start must mark the sensor running");
+        thread::sleep(Duration::from_millis(500));
         sensor.stop();
+        assert!(!sensor.is_running(), "stop must clear the running flag");
+    }
+
+    #[test]
+    fn net_tick_overrun_emits_one_gap() {
+        let (tx, rx) = mpsc::channel::<NetEvent>();
+        let sensor = SensorNet::new(tx);
+
+        // A tick inside the period covered its window, so nothing is missing.
+        assert!(!sensor.emit_gap_if_overrun(Duration::from_millis(10)));
+        assert!(rx.try_recv().is_err(), "an on-time tick reports no gap");
+
+        // A tick longer than the period left a hole in the coverage.
+        assert!(sensor.emit_gap_if_overrun(sensor.interval + Duration::from_millis(1)));
+        let gap = rx.recv_timeout(Duration::from_secs(1)).expect("gap event");
+        assert_eq!(gap.event_type, NetEventType::SampleGap);
+        assert!(gap.sample_gap);
+        assert_eq!(gap.pid, 0);
+    }
+
+    #[test]
+    fn net_loopback_address_is_parsed_from_proc_format() {
+        // `0100007F:1F90` is 127.0.0.1:8080 as /proc/net/tcp prints it.
+        let addr = parse_proc_addr("0100007F:1F90").expect("parse");
+        assert_eq!(addr, "127.0.0.1:8080".parse().unwrap());
     }
 
     #[test]
