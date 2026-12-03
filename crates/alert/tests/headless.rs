@@ -438,3 +438,96 @@ fn headless_spool_cap_rejects_noncritical_when_full() {
         "non-critical should be rejected when cap full"
     );
 }
+
+/// An alert for a specific rule, at a severity that is not exempt from cooldown.
+fn make_alert(rule_id: &str, alert_id: &str) -> AlertEnvelope {
+    let mut envelope = make_synthetic_critical();
+    envelope.alert_id = alert_id.to_string();
+    envelope.rule.id = rule_id.to_string();
+    envelope.severity = Severity::High;
+    envelope.tier = "D3".to_string();
+    envelope
+}
+
+/// A manager where cooldown is the only thing that can hold an alert back.
+fn manager_with_cooldown() -> DeliveryManager {
+    let spool_config = SpoolConfig {
+        max_total_bytes: 10_000_000,
+        retry_ladder: vec![1_000],
+        dead_man_interval_mono: None,
+        dead_man_url: None,
+        dead_man_secret: None,
+    };
+    let config = DeliveryConfig {
+        cooldown_mono: 60_000,
+        digest_window_mono: None,
+        quiet_hours: None,
+    };
+    DeliveryManager::new(BoundedSpool::new(spool_config), config)
+}
+
+/// Positive: rule A cooling down must not block rule B waiting behind it.
+#[test]
+fn headless_cooldown_is_per_rule() {
+    let mut delivery = manager_with_cooldown();
+    delivery
+        .spool
+        .enqueue(make_alert("AI-EXF-001", "a-1"))
+        .expect("enqueue A");
+
+    let first = delivery.try_deliver(1_000, None).expect("A delivers first");
+    assert_eq!(first.envelope.rule.id, "AI-EXF-001");
+    let idx = delivery.spool.index_of("a-1").expect("A is still spooled");
+    delivery.spool.record_success(idx);
+
+    // A fires again inside its cooldown, then B arrives. A is first in the spool.
+    delivery
+        .spool
+        .enqueue(make_alert("AI-EXF-001", "a-2"))
+        .expect("enqueue A again");
+    delivery
+        .spool
+        .enqueue(make_alert("AI-EXF-002", "b-1"))
+        .expect("enqueue B");
+
+    let next = delivery
+        .try_deliver(2_000, None)
+        .expect("B must deliver while A cools down");
+    assert_eq!(
+        next.envelope.rule.id, "AI-EXF-002",
+        "another rule's cooldown must not block B"
+    );
+    let idx = delivery.spool.index_of("b-1").expect("B is still spooled");
+    delivery.spool.record_success(idx);
+
+    assert!(
+        delivery.try_deliver(2_000, None).is_none(),
+        "only the cooling A is left, and it stays blocked"
+    );
+}
+
+/// Negative: the rule that set the cooldown is still held back, and released when it expires.
+#[test]
+fn headless_cooldown_blocks_the_same_rule() {
+    let mut delivery = manager_with_cooldown();
+    delivery
+        .spool
+        .enqueue(make_alert("AI-EXF-001", "a-1"))
+        .expect("enqueue A");
+    assert!(delivery.try_deliver(1_000, None).is_some());
+    let idx = delivery.spool.index_of("a-1").expect("A is still spooled");
+    delivery.spool.record_success(idx);
+
+    delivery
+        .spool
+        .enqueue(make_alert("AI-EXF-001", "a-2"))
+        .expect("enqueue A again");
+    assert!(
+        delivery.try_deliver(2_000, None).is_none(),
+        "the same rule inside its cooldown is blocked"
+    );
+    assert!(
+        delivery.try_deliver(1_000 + 60_000, None).is_some(),
+        "the alert is delivered once the cooldown elapses"
+    );
+}

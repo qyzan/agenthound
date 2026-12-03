@@ -729,25 +729,20 @@ impl DeliveryManager {
     /// - Low/medium are held for the digest window and released once it elapses;
     ///   `flush_digest` drains what was held.
     /// - `digest_window_mono == None` disables batching entirely.
+    /// - Cooldown is keyed by rule (§8): an entry whose rule is cooling down is skipped, so it
+    ///   never blocks another rule's alert sitting behind it in the spool.
     ///
     /// `minute_of_day` is the local wall clock (0 = midnight) used to evaluate
     /// quiet hours; `None` skips that check.
     pub fn try_deliver(&mut self, mono: u64, minute_of_day: Option<u32>) -> Option<SpoolEntry> {
         let idx = self.spool.entries.iter().position(|e| {
-            e.next_retry_mono <= mono && e.delivery_status != DeliveryStatus::Misconfigured
+            e.next_retry_mono <= mono
+                && e.delivery_status != DeliveryStatus::Misconfigured
+                && !self.in_cooldown(&e.envelope.rule.id, mono)
         })?;
         let entry = self.spool.entries[idx].clone();
         let rule_id = entry.envelope.rule.id.clone();
         let severity = entry.envelope.severity;
-
-        // Cooldown: same key needs `cooldown_mono` between messages (D1/AI-REL* exempt).
-        if !rule_id.starts_with("AI-REL") && !rule_id.starts_with("D1") {
-            if let Some(&last) = self.last_delivery_mono.get(&rule_id) {
-                if mono.saturating_sub(last) < self.config.cooldown_mono {
-                    return None;
-                }
-            }
-        }
 
         // Quiet hours: D1/D2 and criticals still page, everything else waits for
         // the digest. Without a digest window there is nowhere to hold them, so
@@ -784,6 +779,19 @@ impl DeliveryManager {
 
         self.last_delivery_mono.insert(rule_id, mono);
         Some(entry)
+    }
+
+    /// Whether `rule_id` is still inside its cooldown window.
+    ///
+    /// The key is the rule (§8), so a rule that just alerted silences only itself; D1 and
+    /// AI-REL* rules are exempt.
+    fn in_cooldown(&self, rule_id: &str, mono: u64) -> bool {
+        if rule_id.starts_with("AI-REL") || rule_id.starts_with("D1") {
+            return false;
+        }
+        self.last_delivery_mono
+            .get(rule_id)
+            .is_some_and(|&last| mono.saturating_sub(last) < self.config.cooldown_mono)
     }
 
     /// Drain the digest buffer once its window has elapsed.
