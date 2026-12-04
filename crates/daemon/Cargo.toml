@@ -14,3 +14,6 @@ path = "src/main.rs"
 [dependencies]
 alert = { version = "0.1.0", path = "../alert" }
 core = { version = "0.1.0", path = "../core" }
+sensors = { version = "0.1.0", path = "../sensors" }
+# Already in the workspace through `core`; the daemon only needs the RFC 3339 formatter.
+time = { version = "0.3", default-features = false, features = ["std", "formatting"] }
