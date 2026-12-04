@@ -14,7 +14,7 @@ mod chain;
 mod jsonl;
 
 pub use chain::{Chain, ChainError};
-pub use jsonl::{ChainIssue, Replay, from_line, replay, to_line};
+pub use jsonl::{ChainIssue, Replay, from_line, replay, replay_with_evicted, to_line};
 
 use std::collections::BTreeMap;
 use std::fmt;

@@ -329,6 +329,148 @@ fn store_prune_removes_old() {
 }
 
 #[test]
+fn store_evict_reports_a_trim() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-evict-trim");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.db");
+    let _ = std::fs::remove_file(&path);
+
+    // Two classes, interleaved: the cap sheds the raw reads first and leaves holes in
+    // the middle of the chain, where the survivors are D1/D2 evidence.
+    let cap = 256 * 1024;
+    let store = Store::open_with_capacity(&path, cap).unwrap();
+    let payload = "q".repeat(400);
+    for i in 0..750u64 {
+        let mut e = ev(i * 2 + 1);
+        e.path = Some(payload.clone());
+        store.append(&e).unwrap();
+        let mut kept = Event::new(
+            EventKind::CanaryTouch,
+            Sensor::Canary,
+            Fidelity::High,
+            "2026-12-02T09:15:00.000Z",
+            i * 2 + 2,
+        );
+        kept.path = Some(payload.clone());
+        store.append(&kept).unwrap();
+    }
+
+    let replay = store.replay().unwrap();
+    assert!(replay.events.len() < 1_500, "cap evicted nothing");
+    assert!(
+        replay.trims > 0,
+        "no trim was recognised although rows were evicted"
+    );
+    assert!(
+        replay.issues.is_empty(),
+        "eviction read as tampering: {:?}",
+        replay.issues
+    );
+    assert!(store.is_intact().unwrap());
+
+    // The record lives in the store, so a restart must still read the gap as a trim.
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    let replay = store.replay().unwrap();
+    assert!(
+        replay.trims > 0,
+        "the trim record did not survive a restart"
+    );
+    assert!(
+        replay.issues.is_empty(),
+        "restart read the trim as tampering: {:?}",
+        replay.issues
+    );
+
+    // Bounded: one id per survivor whose `prev` points at a removed row, never one
+    // entry per evicted row.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let recorded: i64 = conn
+        .query_row("SELECT COUNT(*) FROM evicted_events", [], |r| r.get(0))
+        .unwrap();
+    drop(conn);
+    assert!(recorded > 0, "the trim left no record");
+    assert!(
+        recorded as usize <= store.count().unwrap(),
+        "{recorded} trim ids for {} live rows",
+        store.count().unwrap()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn store_evict_does_not_hide_tamper() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-evict-tamper");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.db");
+    let _ = std::fs::remove_file(&path);
+
+    let cap = 256 * 1024;
+    let store = Store::open_with_capacity(&path, cap).unwrap();
+    let payload = "w".repeat(400);
+    for i in 0..750u64 {
+        let mut e = ev(i * 2 + 1);
+        e.path = Some(payload.clone());
+        store.append(&e).unwrap();
+        let mut kept = Event::new(
+            EventKind::CanaryTouch,
+            Sensor::Canary,
+            Fidelity::High,
+            "2026-12-02T09:15:00.000Z",
+            i * 2 + 2,
+        );
+        kept.path = Some(payload.clone());
+        store.append(&kept).unwrap();
+    }
+    assert!(store.count().unwrap() > 10, "the cap drained the store");
+    assert!(
+        store.is_intact().unwrap(),
+        "the trim itself must replay clean"
+    );
+
+    // Break the last link out of band: its `prev` names a survivor, not an evicted
+    // row, so it is tampering and has to be reported.
+    let last_prev = store
+        .read_all()
+        .unwrap()
+        .last()
+        .unwrap()
+        .prev
+        .clone()
+        .unwrap();
+    let fabricated = "0".repeat(64);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let last_payload: String = conn
+        .query_row(
+            "SELECT payload FROM events ORDER BY rowid DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let tampered = last_payload.replace(last_prev.as_str(), &fabricated);
+    assert_ne!(last_payload, tampered);
+    conn.execute(
+        "UPDATE events SET payload = ?1 WHERE rowid = (SELECT MAX(rowid) FROM events)",
+        rusqlite::params![tampered],
+    )
+    .unwrap();
+    drop(conn);
+
+    let issues = store.verify().unwrap();
+    assert!(
+        issues.iter().any(|issue| matches!(
+            issue,
+            ChainIssue::PrevMismatch { found, .. }
+                if found.as_ref() == Some(&EventId::new(fabricated.clone()))
+        )),
+        "a real PrevMismatch was swallowed: {issues:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn store_record_tamper_stores_log_tamper() {
     let dir = std::env::temp_dir().join("agenthound-store-test-tamper-record");
     let _ = std::fs::remove_dir_all(&dir);

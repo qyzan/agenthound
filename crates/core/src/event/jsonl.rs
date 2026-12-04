@@ -1,5 +1,6 @@
 //! JSONL encode and verified replay (§1).
 
+use std::collections::HashSet;
 use std::fmt;
 
 use serde::Deserialize;
@@ -25,6 +26,9 @@ pub fn from_line(line: &str) -> Result<Event, serde_json::Error> {
 pub struct Replay {
     pub events: Vec<Event>,
     pub issues: Vec<ChainIssue>,
+    /// Gaps the store explained as a cap eviction: a survivor's `prev` names a row
+    /// that retention removed, so the step is a trim, not a break.
+    pub trims: usize,
 }
 
 impl Replay {
@@ -107,6 +111,19 @@ pub fn replay<'a, I>(lines: I) -> Result<Replay, serde_json::Error>
 where
     I: IntoIterator<Item = &'a str>,
 {
+    replay_with_evicted(lines, &HashSet::new())
+}
+
+/// Parse and verify a JSONL log, treating a gap whose `prev` names an evicted row as
+/// a trim instead of tampering (T-124). Everything else is reported exactly as
+/// [`replay`] does: a genuine `PrevMismatch` still appears in `issues`.
+pub fn replay_with_evicted<'a, I>(
+    lines: I,
+    evicted: &HashSet<EventId>,
+) -> Result<Replay, serde_json::Error>
+where
+    I: IntoIterator<Item = &'a str>,
+{
     let mut replay = Replay::default();
     let mut expected_prev: Option<Option<EventId>> = None;
     let mut previous_mono: Option<u64> = None;
@@ -124,11 +141,21 @@ where
         if let Some(expected) = &expected_prev
             && expected != &event.prev
         {
-            replay.issues.push(ChainIssue::PrevMismatch {
-                row,
-                expected: expected.clone(),
-                found: event.prev.clone(),
-            });
+            // A cap eviction removes rows a survivor still names as its predecessor.
+            // Only a gap that is not accounted for is a break.
+            if event
+                .prev
+                .as_ref()
+                .is_some_and(|found| evicted.contains(found))
+            {
+                replay.trims += 1;
+            } else {
+                replay.issues.push(ChainIssue::PrevMismatch {
+                    row,
+                    expected: expected.clone(),
+                    found: event.prev.clone(),
+                });
+            }
         }
 
         match &event.id {

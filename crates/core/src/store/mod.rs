@@ -7,6 +7,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -15,7 +16,7 @@ use rusqlite::{Connection, params};
 
 use crate::event::{
     Chain, ChainError, ChainIssue, Event, EventId, EventKind, Fidelity, Replay, Sensor, canonical,
-    replay as replay_lines,
+    replay_with_evicted,
 };
 
 const DEFAULT_CAP_BYTES: u64 = 512 * 1024 * 1024;
@@ -144,6 +145,9 @@ impl Store {
             // `rowid` is implicit in every index, so this orders (class_days, rowid).
             "CREATE INDEX IF NOT EXISTS idx_events_evict ON events(class_days);",
         )?;
+        // A cap eviction removes rows from the middle of the chain. Their ids are kept
+        // so `verify` can tell a trim from tampering (T-124).
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS evicted_events (id TEXT PRIMARY KEY);")?;
         // The pragma above only takes effect on a new file; an existing store has to
         // be rewritten once to switch it to incremental auto-vacuum.
         let auto_vacuum: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?;
@@ -303,7 +307,8 @@ impl Store {
             out
         };
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        Ok(replay_lines(refs)?)
+        let evicted = self.evicted_ids()?;
+        Ok(replay_with_evicted(refs, &evicted)?)
     }
     pub fn verify(&self) -> Result<Vec<ChainIssue>, StoreError> {
         Ok(self.replay()?.issues)
@@ -430,17 +435,48 @@ impl Store {
             return Ok(0);
         };
         // `length()` on TEXT counts characters, so cast to BLOB for bytes.
-        let deleted = conn.execute(
-            concat!(
-                "DELETE FROM events WHERE rowid IN (",
-                "SELECT rowid FROM (",
-                "SELECT rowid, SUM(length(CAST(payload AS BLOB))) ",
+        let doomed: Vec<(i64, String)> = {
+            let mut stmt = conn.prepare(concat!(
+                "SELECT rowid, id FROM (",
+                "SELECT rowid, id, SUM(length(CAST(payload AS BLOB))) ",
                 "OVER (ORDER BY rowid ASC) AS cum FROM events WHERE class_days = ?1",
-                ") WHERE cum <= ?2)"
-            ),
-            params![class_days, budget_bytes as i64],
+                ") WHERE cum <= ?2"
+            ))?;
+            let mapped = stmt.query_map(params![class_days, budget_bytes as i64], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?;
+            mapped.collect::<Result<Vec<_>, _>>()?
+        };
+        for (rowid, id) in &doomed {
+            conn.execute("DELETE FROM events WHERE rowid = ?1", params![rowid])?;
+            // Recorded before the file is trimmed: a survivor whose `prev` names this
+            // row must replay as a trim, and a later `record_tamper` caller must not
+            // file it as a break.
+            conn.execute(
+                "INSERT OR IGNORE INTO evicted_events (id) VALUES (?1)",
+                params![id],
+            )?;
+        }
+        // Keep only the ids a surviving row still names: an id no row points at can
+        // never explain a gap, and the table must not keep eating the cap it serves.
+        conn.execute(
+            "DELETE FROM evicted_events \
+             WHERE id NOT IN (SELECT prev FROM events WHERE prev IS NOT NULL)",
+            [],
         )?;
-        Ok(deleted)
+        Ok(doomed.len())
+    }
+
+    /// Ids that a cap eviction removed, used to explain a gap in `replay`.
+    fn evicted_ids(&self) -> Result<HashSet<EventId>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT id FROM evicted_events")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = HashSet::new();
+        for row in rows {
+            out.insert(EventId::new(row?));
+        }
+        Ok(out)
     }
 
     pub fn enforce_cap(&self) -> Result<(), StoreError> {
