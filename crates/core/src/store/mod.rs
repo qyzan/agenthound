@@ -447,6 +447,19 @@ impl Store {
             })?;
             mapped.collect::<Result<Vec<_>, _>>()?
         };
+        // A single row can be larger than the whole budget (a 40 KiB event under a
+        // 64 KiB cap). No batch fits then, but skipping the row would leave the store
+        // permanently above its cap: evict the oldest row of this class alone. The
+        // caller loops on the real footprint, so this still stops as soon as the cap
+        // is met or the store is empty.
+        let doomed = if doomed.is_empty() {
+            match oldest_row_of_class(&conn, class_days)? {
+                Some(row) => vec![row],
+                None => return Ok(0),
+            }
+        } else {
+            doomed
+        };
         for (rowid, id) in &doomed {
             conn.execute("DELETE FROM events WHERE rowid = ?1", params![rowid])?;
             // Recorded before the file is trimmed: a survivor whose `prev` names this
@@ -510,6 +523,20 @@ impl Store {
     }
 
     // ---- close/vacuum ----
+}
+
+/// The oldest row (rowid ascending) of one retention class.
+fn oldest_row_of_class(
+    conn: &Connection,
+    class_days: i64,
+) -> Result<Option<(i64, String)>, StoreError> {
+    let mut stmt = conn
+        .prepare("SELECT rowid, id FROM events WHERE class_days = ?1 ORDER BY rowid ASC LIMIT 1")?;
+    let mut rows = stmt.query(params![class_days])?;
+    match rows.next()? {
+        Some(row) => Ok(Some((row.get(0)?, row.get(1)?))),
+        None => Ok(None),
+    }
 }
 
 /// Recompute `class_days` for rows written before the column existed.

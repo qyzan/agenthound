@@ -261,6 +261,38 @@ fn store_cap_keeps_rows_under_cap() {
 }
 
 #[test]
+fn store_cap_evicts_a_row_bigger_than_the_budget() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-big-row");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.db");
+    let _ = std::fs::remove_file(&path);
+
+    // 40 KiB in a 64 KiB cap: the oldest row alone exceeds the eviction budget
+    // (footprint - cap + slack), so a batch selection finds nothing to delete.
+    let cap = 64 * 1024;
+    let store = Store::open_with_capacity(&path, cap).unwrap();
+    let payload = "b".repeat(40 * 1024);
+    for i in 0..8u64 {
+        let mut e = ev(i + 1);
+        e.path = Some(payload.clone());
+        store
+            .append(&e)
+            .unwrap_or_else(|err| panic!("append {i} failed: {err}"));
+        assert!(
+            store.footprint_bytes() <= cap || store.count().unwrap() == 0,
+            "append {i} left {} bytes over a {cap} cap with {} rows",
+            store.footprint_bytes(),
+            store.count().unwrap()
+        );
+    }
+    // Still a working store afterwards, not a wedged one.
+    store.append(&ev(99)).unwrap();
+    assert!(store.count().unwrap() <= 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn store_cap_shrinks_a_bulk_overflow() {
     let dir = std::env::temp_dir().join("agenthound-store-test-fifo-bulk");
     let _ = std::fs::remove_dir_all(&dir);

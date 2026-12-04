@@ -3,20 +3,19 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-04 (T-124 cap trim)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-04 (T-125 eviction progress)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-125 | cap eviction stops above the cap with big rows | S | not started |
 | T-126 | non-list `any_of:` matches every event | S | not started |
 | T-127 | a second operator on one field is dropped | S | not started |
 
 ## Next
 
 1. Rename decision — the repo cannot go public under `agenthound` (see Blocked).
-2. T-125–T-127 in ID order (the audit defects left; T-124 is done).
+2. T-126–T-127 in ID order (the audit defects left; T-124/T-125 are done).
 3. Accept ADR-0008, then replace the YAML rule engine with detectors + TOML.
 
 ## Blocked
@@ -27,11 +26,11 @@ Going public waits on a rename: `agenthound` is taken on PyPI and by 12 GitHub r
 
 | ID | Task | Date |
 |---|---|---|
+| T-125 | store: a row bigger than the budget is evicted alone, so a huge event cannot wedge the cap | 2026-12-04 |
 | T-124 | store: eviction records the ids a survivor names, so a trim replays as a trim, not a break | 2026-12-04 |
 | T-064 | repo: README status flipped to pre-release, `SECURITY.md`, issue forms; repo still not public | 2026-12-04 |
 | T-063 | licence: `LICENSE` Apache-2.0; name clearance failed (`agenthound` is taken, T-064 waits) | 2026-12-04 |
 | T-062 | detect: detonation suite (`rules/detection/*.yaml`, `detect::run`) over four attacks + benign control | 2026-12-04 |
-| T-061 | supply chain: `deny.toml`, `cargo audit`, CycloneDX SBOM, MSRV 1.89 for SQLite fix | 2026-12-04 |
 
 ## Facts a resuming agent needs
 
@@ -40,7 +39,8 @@ Going public waits on a rename: `agenthound` is taken on PyPI and by 12 GitHub r
 - Verify filters are substring matches, so a test name must carry its prefix (`event_`, `doctor_`, …); alert adapters live in `--test headless`. `xtask check` = CI.
 - **`mono` has no single unit.** `detect` uses ns (`EPISODE_IDLE_THRESHOLD` = 90e9); `alert` uses ms (4 h digest = 14_400_000).
 - The cap measures `footprint_bytes()` (DB + `-wal` + `-shm`) after folding the WAL in; a round evicts
-  the oldest rows of the cheapest `class_days` class (raw → D3/D4 → D1/D2 → incidents), then trims the freelist.
+  the oldest rows of the cheapest `class_days` class (raw → D3/D4 → D1/D2 → incidents), then trims the freelist;
+  a row larger than the whole budget is evicted alone rather than skipped.
 - Cap eviction records evicted ids (`evicted_events`, only those a survivor still names), so `verify()` counts a gap as `Replay.trims`; a genuine `PrevMismatch` still reports.
 - Gate: unknown pids pass (lineage is attribution only); `Default` filters nothing; `parse_rule` rejects unknown predicates and a non-mapping `match:`; `matches` is unanchored regex (ADR-0007).
 - `handle_request` refuses `token: None` (`missing token`) and a wrong token (`invalid token`); nothing is exempt.
