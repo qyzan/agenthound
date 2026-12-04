@@ -37,6 +37,7 @@ impl std::str::FromStr for ScanMode {
 
 /// State tracked between scans for incremental / resume behavior.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ScanState {
     /// Timestamp of the last cold (full) scan (seconds since UNIX_EPOCH).
     pub last_cold: Option<u64>,
@@ -49,6 +50,9 @@ pub struct ScanState {
     /// Fingerprints (mtime at ns + ctime + size + inode) of paths from the last scan, for
     /// cross-process incremental scanning.
     pub fingerprints: HashMap<PathBuf, Fingerprint>,
+    /// The report a status reader scores (ADR-0010): the families of the last completed scan.
+    /// `None` until a scan has finished, which is what makes `"unknown"` a real answer.
+    pub report: Option<crate::posture::PostureReport>,
 }
 
 impl ScanState {
@@ -201,6 +205,21 @@ pub fn load_state(path: &Path) -> Result<ScanState, String> {
     Ok(state)
 }
 
+/// The posture report a finished scan left behind, read without scanning and without creating
+/// anything: `None` is the honest "never scanned" answer (ADR-0010).
+pub fn load_report(home: &Path) -> Option<crate::posture::PostureReport> {
+    if let Some(mut conn) = persistence::open_existing(home)
+        && let Ok(Some(state)) =
+            persistence::load_latest_checkpoint(&mut conn, home, ScanMode::Resume)
+    {
+        return state.report;
+    }
+    let path = home.join(".inventory_state.json");
+    let data = std::fs::read_to_string(&path).ok()?;
+    let state: ScanState = serde_json::from_str(&data).ok()?;
+    state.report
+}
+
 /// High-level orchestrator.
 ///
 /// * `refresh` — if true, forces a full scan (clears incremental state).
@@ -256,6 +275,11 @@ pub fn orchestrate(
         final_state.tick(&installed);
     }
     final_state.mark_cold();
+    final_state.report = Some(crate::posture::PostureReport::from_families(
+        installed
+            .iter()
+            .filter_map(|install| install.family.as_deref()),
+    ));
     persist_state(&state_path, &final_state)?;
 
     Ok((installed, final_state))

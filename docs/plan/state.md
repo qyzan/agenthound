@@ -3,30 +3,30 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-138 done; ADR-0010 accepted, T-137 next)
+**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-137 done; only T-091 blocked)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-137 | daemon: `status.get` reports posture (worst agent, or unknown) | M | next (ADR-0010 accepted) |
+| — | nothing queued | — | — |
 
 ## Next
 
-1. Nothing is queued. T-137 waits on ADR-0010 (posture score semantics); T-091 waits on
-   `claude /login` and a Codex install.
+1. Nothing is queued. T-091 waits on `claude /login` and a Codex install.
 
 ## Blocked
 
 - T-091 (hook payloads): the local `claude` 2.1.278 session fails with "OAuth session expired", and
   no `codex` is installed, so no live `PreToolUse` payload can be captured on this machine.
-- T-137 (`posture` in `status.get`): §7's score needs inputs no code collects (`auth_kinds`, sandbox/
-  YOLO flags, credential mode, endpoint allowlist) and `Status.posture` has no format; ADR-0010.
+- T-137's remaining half: §7's config-side checks (YOLO/sandbox flags, deny rules, credential
+  mode, allowlist) have no collector, so a real scan scores every agent 0 until that card lands.
 
 ## Done (last 5)
 
 | ID | Task | Date |
 |---|---|---|
+| T-137 | daemon: `status.get` reports the worst agent's posture | 2026-12-04 |
 | T-136 | daemon: `net.sample_gap` reaches `Status.gaps` | 2026-12-04 |
 | T-133 | detect: four detectors + TOML, YAML engine deleted (ADR-0008) | 2026-12-04 |
 | T-132 | e2e: a settings write reaches the file sink in < 2 s | 2026-12-04 |

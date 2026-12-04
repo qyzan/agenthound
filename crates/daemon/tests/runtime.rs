@@ -30,6 +30,7 @@ fn config(dir: &Path, watch_dirs: Vec<PathBuf>) -> RunConfig {
         watch_dirs,
         config_files: Vec::new(),
         sinks: Vec::new(),
+        home: None,
         socket_path: None,
         socket_required: false,
         run_for: Some(Duration::from_millis(600)),
@@ -298,6 +299,7 @@ fn runtime_ingest_bad_store_path_exits_nonzero() {
         watch_dirs: Vec::new(),
         config_files: Vec::new(),
         sinks: Vec::new(),
+        home: None,
         socket_path: None,
         socket_required: false,
         run_for: Some(Duration::from_millis(100)),
@@ -416,6 +418,82 @@ fn runtime_config_an_unchanged_file_appends_nothing() {
     assert_eq!(
         changes, 0,
         "a file's first read is a baseline, not a change"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Positive: a persisted scan report is scored, and `status.get` answers the worst agent as
+/// `"<band> <score>"` (ADR-0010).
+#[test]
+fn runtime_posture_reports_the_worst_agent() {
+    let dir = temp_dir("posture-report");
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join(".inventory_state.json"),
+        r#"{"report":{"agents":[
+            {"family":"claude-code","inputs":{"shell_access":true,"old_version":true}},
+            {"family":"cursor","inputs":{"shell_access":true,"auto_approve":true,
+             "sandbox_disabled":true,"no_deny_rule":true,"foreign_endpoint":true}}
+        ]}}"#,
+    )
+    .unwrap();
+
+    let mut config = config(&dir, Vec::new());
+    let socket = dir.join("daemon.sock");
+    config.socket_path = Some(socket.clone());
+    config.home = Some(home.clone());
+    config.run_for = Some(Duration::from_millis(1_500));
+
+    let runner = std::thread::spawn(move || run(&config));
+    let token = wait_for_token(&socket);
+    let status = ask(
+        &socket,
+        &Request {
+            method: "status.get".to_string(),
+            token: Some(token),
+        },
+    );
+    assert!(status.ok, "status.get failed: {status:?}");
+    let result = status.result.expect("status result");
+    assert_eq!(result["posture"].as_str(), Some("critical 85"));
+    runner.join().expect("the loop thread joins").expect("run");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Negative: a home that was never scanned answers `unknown`, and the answer does not create the
+/// checkpoint database as a side effect.
+#[test]
+fn runtime_posture_never_scanned_is_unknown() {
+    let dir = temp_dir("posture-unknown");
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    let mut config = config(&dir, Vec::new());
+    let socket = dir.join("daemon.sock");
+    config.socket_path = Some(socket.clone());
+    config.home = Some(home.clone());
+    config.run_for = Some(Duration::from_millis(1_500));
+
+    let runner = std::thread::spawn(move || run(&config));
+    let token = wait_for_token(&socket);
+    let status = ask(
+        &socket,
+        &Request {
+            method: "status.get".to_string(),
+            token: Some(token),
+        },
+    );
+    assert!(status.ok, "status.get failed: {status:?}");
+    let result = status.result.expect("status result");
+    assert_eq!(result["posture"].as_str(), Some("unknown"));
+    runner.join().expect("the loop thread joins").expect("run");
+
+    assert!(
+        !home.join(".inventory_scan_checkpoints.db").exists(),
+        "answering posture must not create the checkpoint database"
     );
 
     let _ = fs::remove_dir_all(&dir);

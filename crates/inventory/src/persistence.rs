@@ -92,6 +92,21 @@ pub fn init_pool(home: &Path) -> Result<DbConn, Error> {
     Ok(Mutex::new(conn))
 }
 
+/// Open an existing checkpoint database read-only.
+///
+/// `None` when the home has never been scanned: a status reader must not create the database (or
+/// even the home) just to answer `posture` (ADR-0010).
+pub fn open_existing(home: &Path) -> Option<DbConn> {
+    let db_path = home.join(CHECKPOINT_DB_PATH);
+    if !db_path.is_file() {
+        return None;
+    }
+    let conn =
+        rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .ok()?;
+    Some(Mutex::new(conn))
+}
+
 /// Save a scan checkpoint to the local database.
 pub fn save_checkpoint(
     conn: &mut DbConn,

@@ -27,6 +27,7 @@ use alert::{
     SubjectInfo, TelegramSink, WebhookSink,
 };
 use detect::Finding;
+use inventory::posture;
 use sensors::{
     ConfigLeafEvent, FileEvent, NetEvent, NetEventType, ProcessEvent, ProcessEventType,
     SecretClass, SensorConfig, SensorFile, SensorNet, SensorProcess,
@@ -121,6 +122,9 @@ pub struct RunConfig {
     /// Sinks to deliver to, by name (`file`, `slack`, `telegram`, `webhook`). Empty means the
     /// default: the file sink the run already had.
     pub sinks: Vec<String>,
+    /// Home whose persisted inventory report answers `status.get`'s `posture`. `None` reads
+    /// `$HOME`; a test points it at a fake home (ADR-0010).
+    pub home: Option<PathBuf>,
     /// `None` runs without an IPC socket (tests); the daemon passes its socket.
     pub socket_path: Option<PathBuf>,
     /// A socket that cannot bind is fatal (`agenthound up`, T-131). The daemon binary keeps
@@ -157,6 +161,7 @@ impl RunConfig {
             watch_dirs,
             config_files,
             sinks: Vec::new(),
+            home: None,
             socket_path,
             socket_required: false,
             run_for: run_lifetime(),
@@ -244,6 +249,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     // An overrunning sample is a coverage gap, not a quiet success (ARCHITECTURE §6.4).
     let mut gaps: Vec<String> = Vec::new();
 
+    let posture = posture_for(config);
     let started = Instant::now();
     let deadline = config.run_for.map(|window| started + window);
     let mut appended = 0usize;
@@ -265,7 +271,9 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         drain_net(&net_rx, &mut gaps);
         detect_into(&observed, &mut alerted, &mut delivery);
         if let Some(server) = &ipc {
-            server.set_status(live_status(&files, &process, &configs, &net, &gaps));
+            server.set_status(live_status(
+                &files, &process, &configs, &net, &gaps, &posture,
+            ));
             serve_connections(server);
         }
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -459,13 +467,15 @@ fn record_stored(
 
 /// What `status.get` answers: the sensors this run started, and the gaps it knows about.
 ///
-/// `posture` stays empty: the posture score comes from the inventory, not from the run loop.
+/// `posture` is the worst agent from the last persisted scan, `"unknown"` before the first one
+/// (ADR-0010); the run loop never scans.
 fn live_status(
     files: &[SensorFile],
     process: &SensorProcess,
     configs: &SensorConfig,
     net: &SensorNet,
     gaps: &[String],
+    posture: &str,
 ) -> Status {
     let mut sensors = Vec::new();
     let mut degraded = false;
@@ -496,17 +506,31 @@ fn live_status(
         degraded = true;
     }
 
-    status_from(sensors, degraded, gaps)
+    status_from(sensors, degraded, gaps, posture)
 }
 
 /// The answer `status.get` gets: started sensors, the gaps this run knows, and the verdict they
 /// imply.
-fn status_from(sensors: Vec<String>, degraded: bool, gaps: &[String]) -> Status {
+fn status_from(sensors: Vec<String>, degraded: bool, gaps: &[String], posture: &str) -> Status {
     Status {
         verdict: verdict(degraded, gaps).to_string(),
-        posture: String::new(),
+        posture: posture.to_string(),
         sensors,
         gaps: gaps.to_vec(),
+    }
+}
+
+/// What `status.get` reports as `posture`: the worst agent in the last persisted scan report,
+/// `"ok 0"` for a scan that found no agents, `"unknown"` before any scan (ADR-0010). Reading is
+/// read-only: a daemon start never creates the checkpoint database or scans the home.
+fn posture_for(config: &RunConfig) -> String {
+    let home = config
+        .home
+        .clone()
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+    match home {
+        Some(home) => posture::render(inventory::load_report(&home).as_ref()),
+        None => posture::render(None),
     }
 }
 
@@ -985,7 +1009,7 @@ mod tests {
         drain_net(&rx, &mut gaps);
 
         assert_eq!(gaps, vec!["net.sample_gap".to_string()]);
-        let status = status_from(vec!["sensor-net".to_string()], false, &gaps);
+        let status = status_from(vec!["sensor-net".to_string()], false, &gaps, "");
         assert_eq!(status.gaps, vec!["net.sample_gap".to_string()]);
         assert_eq!(status.verdict, "Coverage incomplete");
     }

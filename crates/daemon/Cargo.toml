@@ -15,6 +15,7 @@ path = "src/main.rs"
 alert = { version = "0.1.0", path = "../alert" }
 core = { version = "0.1.0", path = "../core" }
 detect = { version = "0.1.0", path = "../detect" }
+inventory = { version = "0.1.0", path = "../inventory" }
 sensors = { version = "0.1.0", path = "../sensors" }
 serde_json = "1"
 serde_yaml = "0.9"

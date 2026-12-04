@@ -878,6 +878,7 @@ dependencies = [
  "alert",
  "core",
  "detect",
+ "inventory",
  "sensors",
  "serde_json",
  "serde_yaml",
