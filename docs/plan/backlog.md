@@ -9,9 +9,10 @@ big: split it in the log instead of reading more.
 
 Status lives in [`state.md`](state.md); this file is edited on planning only.
 
-**Updated:** 2026-12-03 — the 21 defects confirmed by the audit are filed as T-100–T-123;
-T-124 files the T-100 review finding (a cap trim reads as a chain break). IDs are assigned
-in one batch and stay fixed.
+**Updated:** 2026-12-04 — the re-audit of T-100–T-123 found three more defects: T-125 (cap
+eviction makes no progress) and T-126–T-127 (a non-list `any_of:` and a second operator are
+dropped, widening the clause). Earlier: T-100–T-123 filed 2026-12-03; T-124 files the T-100
+review finding (a cap trim reads as a chain break). IDs are assigned in one batch and stay fixed.
 
 ---
 
@@ -31,6 +32,7 @@ in one batch and stay fixed.
 | T-103 | M | T-005 | `events.subscribe` streams coalesced events instead of answering an empty `{"subscribed":true}`; `publish` uses a bounded buffer with a drop counter | ARCHITECTURE §4/§15, `docs/desktop.md` §5 | `cargo test -p core ipc_` | ✅ |
 | T-123 | S | T-001 | Clean the 32 test-target clippy lints, then add `--all-targets` to `xtask check`/CI — clean first, flag second | `crates/*/tests/`, the CI workflow | `cargo clippy --workspace --all-targets -- -D warnings` | ✅ |
 | T-124 | M | T-100 | Cap eviction must not read as tampering: evicting a whole class leaves gaps *between* survivors, so `verify()` reports `PrevMismatch` after a trim. Record what eviction removed (ids, or a per-class watermark) so replay calls that a trim, and a future `record_tamper` caller never files it as a break — a genuine `PrevMismatch` must still be reported | ARCHITECTURE §8, detection-spec §1; `crates/core/src/store/mod.rs`, `crates/core/src/event/jsonl.rs` | `cargo test -p core store_evict_` |
+| T-125 | S | T-100 | Cap eviction must make progress when the oldest row alone exceeds the remaining budget: with a 64 KiB cap and 40 KiB events, every append ended at a 96 KiB footprint with one row and still returned `Ok`, because a row whose cumulative size passes the budget is never deleted | ARCHITECTURE §8 | `cargo test -p core store_` |
 
 ## M0.5 — spikes (before the cards they gate)
 
@@ -95,6 +97,8 @@ adjustment. Run T-001 alongside T-090/T-093 — the workspace does not depend on
 | T-036 | M | T-032 | Baseline + learn mode per family, never suppressing D1/D2 | detection-spec §5 | `cargo test -p detect baseline_` | ✅ |
 | T-113 | S | T-030 | An unknown predicate name is a typed rule error; today it is silently dropped, so a typo widens the rule | detection-spec §3.1 | `cargo test -p detect --test parser_test` | ✅ |
 | T-114 | S | T-030 | A `match:` that is not a mapping is a typed error; today it parses to an empty clause that matches every event | detection-spec §3.1 | `cargo test -p detect --test parser_test` | ✅ |
+| T-126 | S | T-113, T-114 | A non-list `any_of:`/`all_of:` is a typed rule error; today it is skipped, leaving a clause with no alternatives that matches every event (probe: `any_of: not-a-list` parsed and matched `kind: anything`) | detection-spec §3.1 | `cargo test -p detect --test parser_test` |
+| T-127 | S | T-113 | A field carrying two operators (`score: {gte: 50, lt: 90}`) is a typed rule error; today only the first is kept and the second silently widens the rule (probe: `score: 900` matched) | detection-spec §3.1 | `cargo test -p detect --test parser_test` |
 | T-115 | S | T-030 | `matches` implements the semantics §3.1 documents (regex or glob); substring matching is the bug unless the spec says so, and the choice goes in the log | detection-spec §3.1 | `cargo test -p detect --test parser_test` | ✅ |
 | T-116 | S | T-030 | `canary_label` is computed from the rule and marker, not hardcoded `false` | detection-spec §3.5 | `cargo test -p detect --test parser_test` | ✅ |
 | T-117 | S | T-031 | Sequence `within: 120s` normalises to the unit events carry (ns); today `120` is compared to nanoseconds | detection-spec §3.3 | `cargo test -p detect sequence_` | ✅ |

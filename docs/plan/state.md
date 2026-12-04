@@ -3,18 +3,21 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-04 (backlog verify sweep T-001–T-044)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-04 (re-audit of T-100–T-123: T-125–T-127 filed)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-124 | 1 audit defect, cards filed in the backlog | — | not started; every other M0–M4 card is verified green |
+| T-124 | cap trim reads as a chain break | M | not started |
+| T-125 | cap eviction stops above the cap with big rows | S | not started |
+| T-126 | non-list `any_of:` matches every event | S | not started |
+| T-127 | a second operator on one field is dropped | S | not started |
 
 ## Next
 
 1. Rename decision — the repo cannot go public under `agenthound` (see Blocked).
-2. T-124 triage (the one audit defect left).
+2. T-124–T-127 in ID order (the audit defects left).
 3. Accept ADR-0008, then replace the YAML rule engine with detectors + TOML.
 
 ## Blocked
@@ -34,10 +37,8 @@ Going public waits on a rename: `agenthound` is taken on PyPI and by 12 GitHub r
 ## Facts a resuming agent needs
 
 - **Decisions frozen 2026-12-01; numbers gated by spikes T-090–T-095** (T-092/094/095 all ran).
-- `core` package keeps lib name `agenthound_core` (a crate named `core` breaks derives); bins
-  `agenthound`/`agenthoundd`; toolchain `1.100.1`, MSRV 1.89; `xtask check` = CI gates locally.
-- Verify filters are substring matches, so a test name must carry its prefix (`event_`, `doctor_`, …);
-  alert adapters live in `--test headless`. `xtask check` = CI.
+- `core` package keeps lib name `agenthound_core` (a crate named `core` breaks derives); bins `agenthound`/`agenthoundd`; toolchain `1.100.1`, MSRV 1.89; `xtask check` = CI gates locally.
+- Verify filters are substring matches, so a test name must carry its prefix (`event_`, `doctor_`, …); alert adapters live in `--test headless`. `xtask check` = CI.
 - **`mono` has no single unit.** `detect` uses ns (`EPISODE_IDLE_THRESHOLD` = 90e9); `alert` uses ms (4 h digest = 14_400_000).
 - The cap measures `footprint_bytes()` (DB + `-wal` + `-shm`) after folding the WAL in; a round evicts
   the oldest rows of the cheapest `class_days` class (raw → D3/D4 → D1/D2 → incidents), then trims the freelist.
@@ -58,13 +59,11 @@ Going public waits on a rename: `agenthound` is taken on PyPI and by 12 GitHub r
   resumes itself; hidden freezes the webview on the next tick; tray off = quit (0 MB).
 - Memory (T-056): 125.1 open / 80.5 tray / 0 closed vs 150/90/0; hidden freezes the webview at once and the shell sets `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
 - Wizard (T-051): step 2 calls `scan.start`; only a finished scan earns "Monitoring now active", and a real run stops in step 2 today.
-- Supply chain (T-061): `deny.toml` allows ten licenses, denies wildcards/foreign registries, no
-  advisory ignores; `cargo audit` clean; `scripts/sbom.sh` writes CycloneDX per package.
+- Supply chain (T-061): `deny.toml` allows ten licenses, denies wildcards/foreign registries, no advisory ignores; `cargo audit` clean; `scripts/sbom.sh` writes CycloneDX per package.
 - Release (T-060): dist targets the host (`--artifacts local`); app bundles, other OSes and cosign are in `release-app.yml`.
 - A11y (T-056): `?` sheet, Escape + focus return, named controls, row summaries, no px sizes (zoom-safe).
 - Doctor (T-055): static matrix + daemon report; unreported = `unavailable`; one copy-paste fix per gap.
-- Timeline/Incident (T-053): rows expand to evidence ids, gaps inline; the incident shows five lines,
-  tier/score/threshold, evidence, reversible remediation. No daemon methods.
+- Timeline/Incident (T-053): rows expand to evidence ids, gaps inline; the incident shows five lines, tier/score/threshold, evidence, reversible remediation. No daemon methods.
 - Settings (T-052): one entry per §3 key; effective value + `source` always shown; invalid windows rejected before `settings.set`; delete-all typed; secrets masked.
 - Shell (T-050): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; token `<socket>.token` `0600`; one shell per session (needs GTK/WebKit headers).
 - Watch rate (T-094): npm install 2.9k events/s (6x the 500/s trigger, peak 14.9k/s, 1.2k paths), cargo ~100/s, editor 203/s; debounce folds 67/58/95 % at depth 6 but not the aggregate.
@@ -72,6 +71,7 @@ Going public waits on a rename: `agenthound` is taken on PyPI and by 12 GitHub r
 - Detonation (T-062): shipped rules are `rules/detection/*.yaml` (4 of v0.1), run by `detect::run`
   (event rules + sequence matcher); §9's whole-repo upload and model switch have no scenario yet.
 - Backlog audit (2026-12-04): each Verify of T-001–T-044 ran once, all exit 0; 21 rows gained ✅ (T-012 had one), no new card.
+- Re-audit (2026-12-04): the 13 Verify commands of T-100–T-123 and `clippy --all-targets` all pass; probes found T-125 (64 KiB cap + 40 KiB events → 96 KiB, 1 row, `Ok`) and T-126/T-127 (a non-list `any_of:` and a second operator are accepted silently).
 - Budgets: idle < 0.1 % CPU, ≤ 60 MB RSS, ≤ 0.2 wakeups/s, verdict p99 < 2 s (`docs/stack.md`).
 
 ## Do not
