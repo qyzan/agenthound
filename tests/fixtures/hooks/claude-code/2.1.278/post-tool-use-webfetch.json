@@ -1,0 +1,23 @@
+{
+  "cwd": "<cwd>",
+  "duration_ms": 1344,
+  "hook_event_name": "PostToolUse",
+  "permission_mode": "default",
+  "prompt_id": "<prompt id>",
+  "session_id": "<session id>",
+  "tool_input": {
+    "prompt": "<tool prompt>",
+    "url": "https://example.com/"
+  },
+  "tool_name": "WebFetch",
+  "tool_response": {
+    "bytes": "<tool response>",
+    "code": "<tool response>",
+    "codeText": "<tool response>",
+    "durationMs": "<tool response>",
+    "result": "<tool response>",
+    "url": "<tool response>"
+  },
+  "tool_use_id": "<tool use id>",
+  "transcript_path": "<transcript path>"
+}

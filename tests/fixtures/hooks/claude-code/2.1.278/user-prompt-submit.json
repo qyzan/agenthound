@@ -1,0 +1,9 @@
+{
+  "cwd": "<cwd>",
+  "hook_event_name": "UserPromptSubmit",
+  "permission_mode": "default",
+  "prompt": "<prompt>",
+  "prompt_id": "<prompt id>",
+  "session_id": "<session id>",
+  "transcript_path": "<transcript path>"
+}

@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-137 done; only T-091 blocked)
+**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-091a done; T-091b waits on a Codex install)
 
 ## Now
 
@@ -13,25 +13,22 @@
 
 ## Next
 
-1. Nothing is queued. T-091 waits on `claude /login` and a Codex install.
+1. Nothing is queued. T-091b waits on a Codex install (`which codex`).
 
 ## Blocked
 
-- T-091 (hook payloads): the local `claude` 2.1.278 session fails with "OAuth session expired", and
-  no `codex` is installed, so no live `PreToolUse` payload can be captured on this machine.
-- T-137's remaining half: §7's config-side checks (YOLO/sandbox flags, deny rules, credential
-  mode, allowlist) have no collector, so a real scan scores every agent 0 until that card lands.
+- T-091b (Codex row): no `codex` here (`which codex` empty, no `~/.codex`), so the fixture table says `codex | not installed`; `xtask spike hooks` fills it once Codex exists.
+- T-137's other half: §7's config-side inputs have no collector, so a real scan scores every agent 0.
 
 ## Done (last 5)
 
 | ID | Task | Date |
 |---|---|---|
+| T-091a | xtask: live hook payloads and measured fail-open | 2026-12-04 |
 | T-137 | daemon: `status.get` reports the worst agent's posture | 2026-12-04 |
 | T-136 | daemon: `net.sample_gap` reaches `Status.gaps` | 2026-12-04 |
 | T-133 | detect: four detectors + TOML, YAML engine deleted (ADR-0008) | 2026-12-04 |
 | T-132 | e2e: a settings write reaches the file sink in < 2 s | 2026-12-04 |
-| T-135 | config sensor: one `config.change` row per changed leaf | 2026-12-04 |
-| T-134 | core: per-kind fields ride inside `Event.extras` (ADR-0009) | 2026-12-04 |
 
 ## Facts a resuming agent needs
 
@@ -69,6 +66,9 @@
 - ADR-0009 landed (T-134): `Event.extras` (`#[serde(flatten)]`) is written through `set_extra`, which refuses the 13
   envelope names; chain and redaction covered it. `sensor-config` (T-135) polls the settings files every 250 ms; first
   read = baseline, one `config.change` row per changed leaf, `file` folded to `~/…`.
+- Hooks (T-091a): `PreToolUse` carries `tool_input.url` (`WebFetch`) and `command`/`description` (`Bash`);
+  `PostToolUse` adds `tool_response`+`duration_ms`; `ToolSearch` arrives too; 6.3–9.9 ms; exit-1 and
+  missing hooks both fail open. Fixtures + field table in `tests/fixtures/hooks/`.
 - Rule shape (T-095): rules fit as Rust + TOML; 13 of §3.1's constructs used, 9 unused. ADR-0008 accepted; T-133 does the swap.
 - Detonation (T-062): the fixture corpus replays through the four detectors (`--test detonation`); §9's upload/model switch have no scenario yet.
 - Audits (2026-12-04): every Verify of T-001–T-044 and the 13 of T-100–T-123 exits 0 with `clippy --all-targets`; probes filed T-125 (64 KiB cap + 40 KiB events → 96 KiB, 1 row, `Ok`) and T-126/T-127 (non-list `any_of:`, second operator accepted).

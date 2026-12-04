@@ -1,0 +1,22 @@
+{
+  "cwd": "<cwd>",
+  "duration_ms": 223,
+  "hook_event_name": "PostToolUse",
+  "permission_mode": "default",
+  "prompt_id": "<prompt id>",
+  "session_id": "<session id>",
+  "tool_input": {
+    "command": "curl -sI https://example.com/ | head -1",
+    "description": "Fetch HTTP headers from example.com"
+  },
+  "tool_name": "Bash",
+  "tool_response": {
+    "interrupted": "<tool response>",
+    "isImage": "<tool response>",
+    "noOutputExpected": "<tool response>",
+    "stderr": "<tool response>",
+    "stdout": "<tool response>"
+  },
+  "tool_use_id": "<tool use id>",
+  "transcript_path": "<transcript path>"
+}

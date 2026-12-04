@@ -4,6 +4,7 @@
 //! (`spike egress`, `spike hooks`, `spike inotify`); nothing is stubbed before then.
 
 mod spike_egress;
+mod spike_hooks;
 mod spike_inotify;
 
 use std::env;
@@ -54,6 +55,29 @@ fn main() -> ExitCode {
                 }
                 spike_egress::run(requests)
             }
+            Some("hooks") => {
+                let mut out = std::path::PathBuf::from("tests/fixtures/hooks");
+                let mut index = 2;
+                while index < args.len() {
+                    match args[index].as_str() {
+                        "--out" => match args.get(index + 1) {
+                            Some(path) => {
+                                out = std::path::PathBuf::from(path);
+                                index += 2;
+                            }
+                            None => {
+                                eprintln!("xtask: --out needs a directory");
+                                return ExitCode::FAILURE;
+                            }
+                        },
+                        other => {
+                            eprintln!("xtask: unknown spike hooks argument `{other}`");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+                spike_hooks::run(&out)
+            }
             Some("inotify") => {
                 let mut workloads = String::from("npm,cargo,editor");
                 let mut dump_paths = false;
@@ -82,7 +106,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
             None => {
-                eprintln!("xtask: spike needs a name (inotify)");
+                eprintln!("xtask: spike needs a name (egress, hooks, inotify)");
                 usage();
                 ExitCode::FAILURE
             }
@@ -106,6 +130,7 @@ fn usage() {
     println!(
         "  spike egress --requests 50                 short-connection attribution spike (T-090)"
     );
+    println!("  spike hooks --out tests/fixtures/hooks/   live hook payloads + fail-open (T-091)");
     println!("  spike inotify --workload npm,cargo,editor   event-rate spike (T-094)");
 }
 

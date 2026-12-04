@@ -1,0 +1,20 @@
+{
+  "cwd": "<cwd>",
+  "duration_ms": 1,
+  "hook_event_name": "PostToolUse",
+  "permission_mode": "default",
+  "prompt_id": "<prompt id>",
+  "session_id": "<session id>",
+  "tool_input": {
+    "max_results": 1,
+    "query": "select:WebFetch"
+  },
+  "tool_name": "ToolSearch",
+  "tool_response": {
+    "matches": "<tool response>",
+    "query": "<tool response>",
+    "total_deferred_tools": "<tool response>"
+  },
+  "tool_use_id": "<tool use id>",
+  "transcript_path": "<transcript path>"
+}
