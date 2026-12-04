@@ -1,6 +1,6 @@
 # ADR-0007 — `matches` is a regular expression, searched unanchored
 
-**Status:** proposed · **Date:** 2026-12-03
+**Status:** accepted (2026-12-04) · **Date:** 2026-12-03
 
 ## Context
 

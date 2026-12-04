@@ -1,6 +1,6 @@
 # ADR-0008 — Rules are detectors plus data, not a DSL
 
-**Status:** proposed · **Date:** 2026-12-03
+**Status:** accepted (2026-12-04) · **Date:** 2026-12-03
 
 ## Context
 

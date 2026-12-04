@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 code complete; M6.5 runtime wiring open · **Updated:** 2026-12-04 (runtime first; name kept)
+**Milestone:** M0–M6 code complete; M6.5 runtime wiring open · **Updated:** 2026-12-04 (runtime first; name kept; ADR-0008 accepted)
 
 ## Now
 
@@ -18,7 +18,7 @@
 ## Next
 
 1. Spikes T-090 → T-091 → T-093, after T-132; they may run on this machine (redacted payloads only).
-2. ADR-0008: accept or defer, then replace the YAML rule engine with detectors + TOML.
+2. T-133 after the spikes: replace the YAML rule engine with detectors + TOML (ADR-0008 accepted).
 
 ## Blocked
 
@@ -44,7 +44,7 @@
   the oldest rows of the cheapest `class_days` class (raw → D3/D4 → D1/D2 → incidents), then trims the freelist;
   a row larger than the whole budget is evicted alone rather than skipped.
 - Cap eviction records evicted ids (`evicted_events`, only those a survivor still names), so `verify()` counts a gap as `Replay.trims`; a genuine `PrevMismatch` still reports.
-- Gate: unknown pids pass (lineage is attribution only); `Default` filters nothing; `parse_rule` rejects unknown predicates and a non-mapping `match:`; a non-list `any_of`/`one_of`/`all_of` is a `NotASequence` (T-126, empty list still adds no constraint — spec silent); two operators on one field are an `InvalidField` (T-127); `matches` is unanchored regex (ADR-0007).
+- Gate: unknown pids pass (lineage is attribution only); `Default` filters nothing; `parse_rule` rejects unknown predicates and a non-mapping `match:`; a non-list `any_of`/`one_of`/`all_of` is a `NotASequence` (T-126, empty list still adds no constraint — spec silent); two operators on one field are an `InvalidField` (T-127); `matches` is unanchored regex (ADR-0007, accepted).
 - `handle_request` refuses `token: None` (`missing token`) and a wrong token (`invalid token`); nothing is exempt.
 - `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`); `publish` holds ≤ 8192, drops the oldest.
 - Fake homes: `tests/fixtures/homes/<family>/` (6); `agenthound agents` scans `$HOME`/`--home`, sorted, nothing when empty, `version` `-` (T-013).
@@ -68,7 +68,7 @@
 - Settings (T-052): one entry per §3 key; effective value + `source` always shown; invalid windows rejected before `settings.set`; delete-all typed; secrets masked.
 - Shell (T-050): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; token `<socket>.token` `0600`; one shell per session (needs GTK/WebKit headers).
 - Watch rate (T-094): npm install 2.9k events/s (6x the 500/s trigger, peak 14.9k/s, 1.2k paths), cargo ~100/s, editor 203/s; debounce folds 67/58/95 % at depth 6 but not the aggregate.
-- Rule shape (T-095): rules fit as Rust + TOML; 13 of §3.1's constructs used, 9 unused. ADR-0008 (proposed).
+- Rule shape (T-095): rules fit as Rust + TOML; 13 of §3.1's constructs used, 9 unused. ADR-0008 accepted; T-133 does the swap.
 - Detonation (T-062): shipped rules are `rules/detection/*.yaml` (4 of v0.1), run by `detect::run`
   (event rules + sequence matcher); §9's whole-repo upload and model switch have no scenario yet.
 - Audits (2026-12-04): every Verify of T-001–T-044 and the 13 of T-100–T-123 exits 0 with `clippy --all-targets`; probes filed T-125 (64 KiB cap + 40 KiB events → 96 KiB, 1 row, `Ok`) and T-126/T-127 (non-list `any_of:`, second operator accepted).

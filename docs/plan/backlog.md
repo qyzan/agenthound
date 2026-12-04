@@ -14,7 +14,8 @@ eviction makes no progress) and T-126–T-127 (a non-list `any_of:` and a second
 dropped, widening the clause). Earlier: T-100–T-123 filed 2026-12-03; T-124 files the T-100
 review finding (a cap trim reads as a chain break). Planning 2026-12-04: T-124–T-127 are done,
 so T-128–T-132 are filed for the runtime wiring (M6.5) — the unit calls `agenthound up`, which
-the CLI does not have, and the daemon runs no sensor, detector or accept loop. IDs are assigned
+the CLI does not have, and the daemon runs no sensor, detector or accept loop. ADR-0008 was
+accepted 2026-12-04, so T-133 files the engine swap it commits to. IDs are assigned
 in one batch and stay fixed.
 
 ---
@@ -159,6 +160,17 @@ delivery loop with no sensor, detector or accept loop — so no event ever becom
 | T-130 | M | T-005, T-128 | The loop calls `IpcServer::accept` (the socket stays bound before the sensors start), serves each connection through `handle_request` until it closes, publishes appended events into the 250 ms coalescer, sets `Status` from the live sensors and gaps, and removes the socket on shutdown | `docs/desktop.md` §5, ARCHITECTURE §4/§15, `crates/core/src/ipc/mod.rs` | `cargo test -p daemon runtime_ipc_` |
 | T-131 | M | T-130, T-043 | `agenthound up --headless [--socket PATH] [--sink LIST]` calls `daemon::run` (T-128's library), so `contrib/agenthound.service`'s `ExecStart` is the real command; a socket that cannot bind exits nonzero and names the path, and `contrib/` is unchanged | `docs/alerting.md` §2, `crates/cli/src/main.rs`, `contrib/agenthound.service` | `cargo test -p cli up_` |
 | T-132 | M | T-129, T-131, T-062 | End to end: scan `tests/fixtures/homes/claude-code/`, start `up --headless` on a temp socket, write the settings change that fires AI-REL-001, and see one line in the file sink within 2 s (verdict p99 budget) with no real paths; an unchanged home writes nothing | detection-spec §9, `tests/fixtures/homes/`, `docs/alerting.md` §4 | `cargo test -p daemon --test e2e` |
+
+---
+
+## M7 — rule engine (ADR-0008, accepted 2026-12-04)
+
+ADR-0008 commits to detectors plus data instead of the YAML DSL; the shipped rules stay at four
+and the pipeline is unchanged until this lands.
+
+| ID | S | Dep | Deliverable | Read | Verify |
+|---|---|---|---|---|---|
+| T-133 | L | T-095, T-132 | ADR-0008 lands: the §3.1–§3.4 YAML engine becomes Rust detectors plus TOML data for the four shipped rules (AI-EXF-014, AI-MCP-001, AI-REL-001, AI-SUP-003), `detect::run` keeps its event-stream entry point, and the parser surface the rules no longer use is deleted; split the card before starting if both halves do not fit one turn | ADR-0008, detection-spec §3.1–§3.7, `rules/detection/` | `cargo test -p detect` |
 
 ---
 
