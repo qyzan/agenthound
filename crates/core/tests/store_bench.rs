@@ -5,7 +5,7 @@
 //!   cargo test -p core --test store_bench -- --ignored --nocapture
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use agenthound_core::event::{Chain, Event, EventKind, Fidelity, Sensor};
@@ -22,8 +22,11 @@ struct Row {
 }
 
 fn bench(n: usize) -> Row {
-    // Real disk (ext4), not tmpfs: agenthound stores under XDG data home.
-    let db_path = PathBuf::from(format!("/home/eric/Riset/agenthound/.bench-store-{}.db", n));
+    // Cargo's temp dir under `target/`: the same real disk as the data home, no user path in the
+    // fixture, and the files are removed at the end of the run.
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("store-bench");
+    fs::create_dir_all(&dir).expect("bench dir");
+    let db_path = dir.join(format!("bench-{n}.db"));
     // Clean any leftover from a previous run.
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let _ = fs::remove_file(format!("{}{}", db_path.display(), suffix));

@@ -26,6 +26,7 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-093 | spike: the store holds ≈14.5 k events/s with a p99 of 0.12 ms | 2026-12-04 |
 | T-090 | spike: 250 ms sampling attributes 98 % of 200–800 ms connections at 2.7 % CPU | 2026-12-04 |
 | T-131 | cli: `agenthound up --headless` runs the daemon loop the unit calls | 2026-12-04 |
 | T-130 | daemon: the run loop serves the IPC surface from the live sensors | 2026-12-04 |
