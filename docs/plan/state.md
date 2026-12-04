@@ -26,9 +26,9 @@
 |---|---|---|
 | T-144 | ui: root App, Overview, screen routing, §8 notice + *Start monitoring* | 2026-12-04 |
 | T-143 | ui: desktop shell builds and renders (tray-icon, deep link, icons, Vite entry) | 2026-12-04 |
+| T-142 | inventory: §7 config collector (posture beyond `ok 0`) | 2026-12-04 |
 | T-140 | settings: 17 seeded families as allowlist pickers | 2026-12-04 |
 | T-141 | inventory: Freebuff family (`~/.config/manicode`) | 2026-12-04 |
-| T-091b | xtask: Codex hook row (Bash, apply_patch, fail-open) | 2026-12-04 |
 
 ## Facts a resuming agent needs
 
@@ -64,7 +64,6 @@
 - Timeline/Incident (T-053): rows expand to evidence ids, gaps inline; the incident shows five lines, tier/score/threshold, evidence, reversible remediation. No daemon methods.
 - Settings (T-052): one entry per §3 key; effective value + `source` always shown; invalid windows rejected before `settings.set`; delete-all typed; secrets masked. The allowlist (T-140) offers the 17 seeded families as pickers with display name + default dirs, writes the family id only, and still takes a typed custom id.
 - Shell (T-050/T-143): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; token `<socket>.token` `0600`; one shell per session; build with `npm --prefix ui run build` first, then `cargo build -p ui --features desktop` (GTK/WebKit headers, `tray-icon` feature, icon in `ui/icons/`).
-- Watch rate (T-094): npm install 2.9k events/s (6x the 500/s trigger, peak 14.9k/s, 1.2k paths), cargo ~100/s, editor 203/s; debounce folds 67/58/95 % at depth 6 but not the aggregate.
 - Posture (T-142): `posture::collect` reads Claude's `settings.json` (`defaultMode`, `.env` deny) + `~/.claude.json`
   `mcpServers`, Codex `approval_policy`/`sandbox_mode`/`default_permissions`/`sandbox_workspace_write.network_access`,
   plus credential mode and shared-key digests; unread stays 0; a resume rebuilds from the full install list.
