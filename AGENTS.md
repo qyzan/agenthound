@@ -6,8 +6,10 @@ you should read only the parts a task names.
 
 ## Current state
 
-Design is complete; the code is a skeleton until the cards fill it in — the crates
-compile and gate, but no feature is implemented. Live board: [`docs/plan/state.md`](docs/plan/state.md).
+Design is complete; every card through M5 is implemented and verified by its own command.
+M6.5 (runtime wiring) is open: the daemon still runs no sensor, detector or accept loop, and
+`agenthound up` — the command `contrib/` calls — does not exist yet. Live board:
+[`docs/plan/state.md`](docs/plan/state.md).
 Task list: [`docs/plan/backlog.md`](docs/plan/backlog.md). Next task: the first row of
 **Now** on the board.
 

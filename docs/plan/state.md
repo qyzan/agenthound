@@ -3,18 +3,20 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-04 (T-127 one operator per field)
+**Milestone:** M0–M6 code complete; M6.5 runtime wiring open · **Updated:** 2026-12-04 (planning: T-128–T-132 filed)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| — | no card queued; the next planning turn owns the board | — | — |
+| T-090 | spike: egress attribution coverage and its CPU/wakeup cost | L | queued |
+| T-091 | spike: what Claude Code and Codex hooks actually emit | M | queued |
+| T-093 | spike: store insert rate and p99 latency | M | queued |
 
 ## Next
 
-1. Rename decision — the repo cannot go public under `agenthound` (see Blocked).
-2. Planning turn: reconcile the backlog now that T-124–T-127 are all done.
+1. Runtime wiring T-128–T-132 (filed 2026-12-04; release blocker — `contrib/` calls `up`, the CLI lacks it, and the daemon runs no sensor, detector or accept loop); starts after the spikes.
+2. Rename decision — the repo cannot go public under `agenthound` (see Blocked).
 3. Accept ADR-0008, then replace the YAML rule engine with detectors + TOML.
 
 ## Blocked

@@ -12,7 +12,10 @@ Status lives in [`state.md`](state.md); this file is edited on planning only.
 **Updated:** 2026-12-04 — the re-audit of T-100–T-123 found three more defects: T-125 (cap
 eviction makes no progress) and T-126–T-127 (a non-list `any_of:` and a second operator are
 dropped, widening the clause). Earlier: T-100–T-123 filed 2026-12-03; T-124 files the T-100
-review finding (a cap trim reads as a chain break). IDs are assigned in one batch and stay fixed.
+review finding (a cap trim reads as a chain break). Planning 2026-12-04: T-124–T-127 are done,
+so T-128–T-132 are filed for the runtime wiring (M6.5) — the unit calls `agenthound up`, which
+the CLI does not have, and the daemon runs no sensor, detector or accept loop. IDs are assigned
+in one batch and stay fixed.
 
 ---
 
@@ -139,6 +142,23 @@ adjustment. Run T-001 alongside T-090/T-093 — the workspace does not depend on
 | T-062 | M | T-033, T-043 | Detonation suite: relay, npm stealer, MCP exfil, read-then-POST, benign control | detection-spec §9 | `cargo test --test detonation -- --nocapture` | ✅
 | T-063 | S | T-062 | `LICENSE` (Apache-2.0), name clearance (npm/GitHub/trademark) recorded in the log | ARCHITECTURE §21 | manual checklist in the log entry | ✅
 | T-064 | S | T-063 | Public repo prep: README status flip, `SECURITY.md`, issue templates | README, `docs/alerting.md` | `git status` clean, links resolve | ✅
+
+---
+
+## M6.5 — runtime wiring (release blocker)
+
+`contrib/agenthound.service` calls `agenthound up --headless`, which does not exist: the CLI has
+only `agents` and `config`, and `agenthoundd` is a 145-line skeleton that runs a two-second
+delivery loop with no sensor, detector or accept loop — so no event ever becomes an alert. Filed
+2026-12-04, five cards, in this order.
+
+| ID | S | Dep | Deliverable | Read | Verify |
+|---|---|---|---|---|---|
+| T-128 | M | T-004, T-020, T-021 | The run loop leaves `main.rs` for `crates/daemon/src/lib.rs` (`pub fn run()`): it starts `SensorFile` and `SensorProcess`, turns each event into the `Event` envelope and appends it to the `Store`, and serves until shutdown instead of exiting after `AGENTHOUNDD_RUN_MS` (that override stays, for `idle_budget`); an unopenable store is exit 1 naming the path | ARCHITECTURE §4, `crates/daemon/src/main.rs`, `crates/sensors/src/lib.rs` | `cargo test -p daemon runtime_ingest_` |
+| T-129 | M | T-128, T-032, T-040 | The loop feeds the stored events to `detect::run` with the shipped rules, then builds an `AlertEnvelope` from each `Finding` plus its episode — evidence ids, agent, subject, machine, which `Finding` does not carry today — and enqueues it in the `BoundedSpool` the delivery loop already drains; no finding, no envelope | detection-spec §6, `crates/detect/src/run.rs`, `crates/alert/src/lib.rs` | `cargo test -p daemon runtime_detect_` |
+| T-130 | M | T-005, T-128 | The loop calls `IpcServer::accept` (the socket stays bound before the sensors start), serves each connection through `handle_request` until it closes, publishes appended events into the 250 ms coalescer, sets `Status` from the live sensors and gaps, and removes the socket on shutdown | `docs/desktop.md` §5, ARCHITECTURE §4/§15, `crates/core/src/ipc/mod.rs` | `cargo test -p daemon runtime_ipc_` |
+| T-131 | M | T-130, T-043 | `agenthound up --headless [--socket PATH] [--sink LIST]` calls `daemon::run` (T-128's library), so `contrib/agenthound.service`'s `ExecStart` is the real command; a socket that cannot bind exits nonzero and names the path, and `contrib/` is unchanged | `docs/alerting.md` §2, `crates/cli/src/main.rs`, `contrib/agenthound.service` | `cargo test -p cli up_` |
+| T-132 | M | T-129, T-131, T-062 | End to end: scan `tests/fixtures/homes/claude-code/`, start `up --headless` on a temp socket, write the settings change that fires AI-REL-001, and see one line in the file sink within 2 s (verdict p99 budget) with no real paths; an unchanged home writes nothing | detection-spec §9, `tests/fixtures/homes/`, `docs/alerting.md` §4 | `cargo test -p daemon --test e2e` |
 
 ---
 
