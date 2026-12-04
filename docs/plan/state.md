@@ -11,22 +11,24 @@
 
 ## Next
 
-1. Spikes T-090 → T-091 → T-093; they may run on this machine (redacted payloads only).
+1. T-091 after a `claude /login` (and a Codex install): capture the tool payloads.
 2. T-133 after T-132: replace the YAML rule engine with detectors + TOML (ADR-0008 accepted).
 
 ## Blocked
 
 - T-132 (e2e relay → sink): nothing emits `config.change`, and `core::Event` cannot carry `file`/
   `delta`; needs ADR-0009 (proposed) plus a config-sensor card. T-133 waits on it.
+- T-091 (hook payloads): the local `claude` 2.1.278 session fails with "OAuth session expired", and
+  no `codex` is installed, so no live `PreToolUse` payload can be captured on this machine.
 - Rename decided 2026-12-04: keep `agenthound`; the PyPI/GitHub collision is accepted (T-064).
 
 ## Done (last 5)
 
 | ID | Task | Date |
 |---|---|---|
+| T-090 | spike: 250 ms sampling attributes 98 % of 200–800 ms connections at 2.7 % CPU | 2026-12-04 |
 | T-131 | cli: `agenthound up --headless` runs the daemon loop the unit calls | 2026-12-04 |
 | T-130 | daemon: the run loop serves the IPC surface from the live sensors | 2026-12-04 |
-| T-129 | daemon: a stored event that fires a rule becomes an envelope in the spool | 2026-12-04 |
 | T-128 | daemon: the run loop starts the sensors and appends their events to the store | 2026-12-04 |
 | T-126 | detect: a non-list `any_of`/`one_of`/`all_of` is a typed `NotASequence` error, not a widened clause | 2026-12-04 |
 

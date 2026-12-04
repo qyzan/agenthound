@@ -24,4 +24,13 @@ Run:
 Note: the sampler must handle SIGTERM (the harness stops it that way); without a handler
 no summary is printed and every CPU number comes back null.
 
-Result and conclusion: `docs/plan/log/2026-12-01.md`, section "Spike S1".
+The Verify the backlog card now names runs the same measurement from the workspace:
+
+    cargo run -p xtask -- spike egress --requests 50
+
+It measures every interval in one table (2 s, 500 ms, 250 ms, 100 ms), prints coverage, tick
+cost, sampler CPU, wakeups and RSS, and exits nonzero below 90 % coverage at the 250 ms WARM
+interval (`xtask/src/spike_egress.rs`).
+
+Result and conclusion: `docs/plan/log/2026-12-01.md`, section "Spike S1"; re-measured
+2026-12-04 in the T-090 log entry.

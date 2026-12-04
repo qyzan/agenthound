@@ -3,6 +3,7 @@
 //! Tasks are one line each on purpose. Spikes add their subcommand when their card runs
 //! (`spike egress`, `spike hooks`, `spike inotify`); nothing is stubbed before then.
 
+mod spike_egress;
 mod spike_inotify;
 
 use std::env;
@@ -30,6 +31,29 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("spike") => match args.get(1).map(String::as_str) {
+            Some("egress") => {
+                let mut requests = 50usize;
+                let mut index = 2;
+                while index < args.len() {
+                    match args[index].as_str() {
+                        "--requests" => {
+                            match args.get(index + 1).and_then(|n| n.parse::<usize>().ok()) {
+                                Some(count) => requests = count,
+                                None => {
+                                    eprintln!("xtask: --requests needs a number");
+                                    return ExitCode::FAILURE;
+                                }
+                            }
+                            index += 2;
+                        }
+                        other => {
+                            eprintln!("xtask: unknown spike egress argument `{other}`");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+                spike_egress::run(requests)
+            }
             Some("inotify") => {
                 let mut workloads = String::from("npm,cargo,editor");
                 let mut dump_paths = false;
@@ -79,6 +103,9 @@ fn main() -> ExitCode {
 fn usage() {
     println!("usage: cargo run -p xtask -- <task>");
     println!("  check   fmt --check, clippy --all-targets -D warnings, test (same gates as CI)");
+    println!(
+        "  spike egress --requests 50                 short-connection attribution spike (T-090)"
+    );
     println!("  spike inotify --workload npm,cargo,editor   event-rate spike (T-094)");
 }
 
