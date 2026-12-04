@@ -27,8 +27,8 @@ use alert::{
 };
 use detect::Finding;
 use sensors::{
-    ConfigLeafEvent, FileEvent, ProcessEvent, ProcessEventType, SecretClass, SensorConfig,
-    SensorFile, SensorProcess,
+    ConfigLeafEvent, FileEvent, NetEvent, NetEventType, ProcessEvent, ProcessEventType,
+    SecretClass, SensorConfig, SensorFile, SensorNet, SensorProcess,
 };
 use serde_yaml::Value;
 use time::OffsetDateTime;
@@ -42,6 +42,9 @@ pub const RETRY_LADDER_MONO: [u64; 5] = [1_000, 5_000, 30_000, 120_000, 600_000]
 
 /// One drain per 250 ms keeps an idle daemon inside the wakeup budget (ARCHITECTURE §6.9).
 const TICK: Duration = Duration::from_millis(250);
+
+/// How many pids the net sampler walks: a session's set, never the whole process table (§6.4).
+const NET_SESSION_MAX: usize = 64;
 
 /// Agent config directories, relative to `$HOME`, that `sensor-file` watches.
 const WATCH_DIRS: [&str; 5] = [".claude", ".codex", ".cursor", ".gemini", ".aider"];
@@ -205,6 +208,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     let (file_tx, file_rx) = mpsc::channel();
     let (process_tx, process_rx) = mpsc::channel();
     let (config_tx, config_rx) = mpsc::channel();
+    let (net_tx, net_rx) = mpsc::channel();
     let mut files: Vec<SensorFile> = config
         .watch_dirs
         .iter()
@@ -218,6 +222,13 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     process.start();
     let mut configs = SensorConfig::new(config.config_files.clone(), config_tx);
     configs.start();
+    // §6.4: network sampling is scoped to the pids this run has seen execute; the sensor starts
+    // with an empty set, so an idle run samples nothing.
+    let net = SensorNet::new(net_tx);
+    net.start();
+    let mut session_pids: Vec<u32> = Vec::new();
+    // An overrunning sample is a coverage gap, not a quiet success (ARCHITECTURE §6.4).
+    let mut gaps: Vec<String> = Vec::new();
 
     let started = Instant::now();
     let deadline = config.run_for.map(|window| started + window);
@@ -228,11 +239,19 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     let mut alerted: HashSet<String> = HashSet::new();
     loop {
         appended += drain_files(&file_rx, &store, &mut observed, ipc.as_ref())?;
-        appended += drain_processes(&process_rx, &store, &mut observed, ipc.as_ref())?;
+        appended += drain_processes(
+            &process_rx,
+            &store,
+            &mut observed,
+            ipc.as_ref(),
+            &mut session_pids,
+        )?;
         appended += drain_configs(&config_rx, &store, &mut observed, ipc.as_ref())?;
+        net.set_session_pids(session_pids.clone());
+        drain_net(&net_rx, &mut gaps);
         detect_into(&observed, &mut alerted, &mut delivery);
         if let Some(server) = &ipc {
-            server.set_status(live_status(&files, &process, &configs));
+            server.set_status(live_status(&files, &process, &configs, &net, &gaps));
             serve_connections(server);
         }
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -251,6 +270,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     }
     process.stop();
     configs.stop();
+    net.stop();
     if let Some(server) = &ipc {
         server.remove_socket();
     }
@@ -280,9 +300,25 @@ fn drain_processes(
     store: &Store,
     observed: &mut Vec<Value>,
     ipc: Option<&IpcServer>,
+    session_pids: &mut Vec<u32>,
 ) -> Result<usize, RuntimeError> {
     let mut appended = 0;
     while let Ok(event) = rx.try_recv() {
+        match event.event_type {
+            ProcessEventType::Exited | ProcessEventType::Signaled => {
+                session_pids.retain(|pid| *pid != event.pid);
+            }
+            _ => {
+                if !session_pids.contains(&event.pid) {
+                    // Bounded: the set the sampler walks every 250 ms must stay the size of a
+                    // session, not the size of the process table.
+                    if session_pids.len() >= NET_SESSION_MAX {
+                        session_pids.remove(0);
+                    }
+                    session_pids.push(event.pid);
+                }
+            }
+        }
         let id = store
             .append(&process_event(&event))
             .map_err(|error| RuntimeError::Append { error })?;
@@ -290,6 +326,21 @@ fn drain_processes(
         appended += 1;
     }
     Ok(appended)
+}
+
+/// Collect `net.sample_gap` from the sensor: a tick that overran its window means the sampler
+/// cannot claim coverage, and `status.get` has to say so.
+///
+/// Connection events are not stored yet: this run loop has no bytes or first-seen state to put
+/// on a `net.egress` row, and a row without them would be a weaker claim than no row.
+fn drain_net(rx: &Receiver<NetEvent>, gaps: &mut Vec<String>) {
+    while let Ok(event) = rx.try_recv() {
+        if event.event_type == NetEventType::SampleGap
+            && !gaps.iter().any(|gap| gap == "net.sample_gap")
+        {
+            gaps.push("net.sample_gap".to_string());
+        }
+    }
 }
 
 /// One `config.change` row per changed leaf: the only place this process appends one.
@@ -395,7 +446,13 @@ fn record_stored(
 /// What `status.get` answers: the sensors this run started, and the gaps it knows about.
 ///
 /// `posture` stays empty: the posture score comes from the inventory, not from the run loop.
-fn live_status(files: &[SensorFile], process: &SensorProcess, configs: &SensorConfig) -> Status {
+fn live_status(
+    files: &[SensorFile],
+    process: &SensorProcess,
+    configs: &SensorConfig,
+    net: &SensorNet,
+    gaps: &[String],
+) -> Status {
     let mut sensors = Vec::new();
     let mut degraded = false;
     for sensor in files {
@@ -418,20 +475,33 @@ fn live_status(files: &[SensorFile], process: &SensorProcess, configs: &SensorCo
         sensors.push("sensor-config:stopped".to_string());
         degraded = true;
     }
+    if net.is_running() {
+        sensors.push("sensor-net".to_string());
+    } else {
+        sensors.push("sensor-net:stopped".to_string());
+        degraded = true;
+    }
 
-    // No sensor reports a gap into this loop yet (`net.sample_gap` is not wired here).
-    let gaps: Vec<String> = Vec::new();
-    let verdict = if degraded || !gaps.is_empty() {
+    status_from(sensors, degraded, gaps)
+}
+
+/// The answer `status.get` gets: started sensors, the gaps this run knows, and the verdict they
+/// imply.
+fn status_from(sensors: Vec<String>, degraded: bool, gaps: &[String]) -> Status {
+    Status {
+        verdict: verdict(degraded, gaps).to_string(),
+        posture: String::new(),
+        sensors,
+        gaps: gaps.to_vec(),
+    }
+}
+
+/// §6.4: an uncovered window is a coverage failure, not a quiet success.
+fn verdict(degraded: bool, gaps: &[String]) -> &'static str {
+    if degraded || !gaps.is_empty() {
         "Coverage incomplete"
     } else {
         "Watching, nothing suspicious"
-    };
-
-    Status {
-        verdict: verdict.to_string(),
-        posture: String::new(),
-        sensors,
-        gaps,
     }
 }
 
@@ -797,6 +867,7 @@ fn run_lifetime() -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     /// The `file` extra is the form the shipped rules name, never an account path.
     #[test]
@@ -812,5 +883,46 @@ mod tests {
             "/outside/config.toml",
             "a path outside home stays absolute"
         );
+    }
+
+    fn net_event(kind: NetEventType) -> NetEvent {
+        let none = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
+        NetEvent {
+            timestamp: Instant::now(),
+            local_addr: none,
+            remote_addr: none,
+            pid: 0,
+            sample_gap: kind == NetEventType::SampleGap,
+            event_type: kind,
+        }
+    }
+
+    /// The overrun the sensor reports reaches `Status.gaps` and degrades the verdict: it is not
+    /// dropped between the sensor and `status.get`.
+    #[test]
+    fn runtime_gap_a_sample_gap_reaches_the_status() {
+        let (tx, rx) = mpsc::channel();
+        let mut gaps = Vec::new();
+
+        tx.send(net_event(NetEventType::SampleGap)).unwrap();
+        drain_net(&rx, &mut gaps);
+
+        assert_eq!(gaps, vec!["net.sample_gap".to_string()]);
+        let status = status_from(vec!["sensor-net".to_string()], false, &gaps);
+        assert_eq!(status.gaps, vec!["net.sample_gap".to_string()]);
+        assert_eq!(status.verdict, "Coverage incomplete");
+    }
+
+    /// A sampled connection is not a gap: coverage stays clean.
+    #[test]
+    fn runtime_gap_a_connection_is_not_a_gap() {
+        let (tx, rx) = mpsc::channel();
+        let mut gaps = Vec::new();
+
+        tx.send(net_event(NetEventType::Created)).unwrap();
+        drain_net(&rx, &mut gaps);
+
+        assert!(gaps.is_empty(), "no overrun, no gap: {gaps:?}");
+        assert_eq!(verdict(false, &gaps), "Watching, nothing suspicious");
     }
 }
