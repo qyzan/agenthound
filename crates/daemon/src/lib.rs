@@ -16,8 +16,11 @@ use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
+use agenthound_core::ipc::{IpcConnection, Request, Response, handle_request};
 use agenthound_core::settings::{Document, Settings, Sink, config_path};
-use agenthound_core::{Event, EventKind, Fidelity, IpcServer, Proc, Sensor, Store, StoreError};
+use agenthound_core::{
+    Event, EventKind, Fidelity, IpcServer, Proc, Sensor, Status, Store, StoreError,
+};
 use alert::{
     AgentInfo, AlertEnvelope, AlertSink, BoundedSpool, Confidence, DeliveryLoop, DeliveryStatus,
     FileSink, MachineInfo, PrivacyLevel, RuleRef, Severity, SpoolConfig, SubjectInfo,
@@ -139,8 +142,9 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         error,
     })?;
 
-    // Readiness first: the socket exists only while the daemon is able to serve.
-    let _ipc = config.socket_path.as_deref().and_then(bind_ipc_socket);
+    // Readiness first: the socket exists only while the daemon is able to serve it, and it is
+    // bound non-blocking so the run loop polls it instead of blocking inside `accept` (T-130).
+    let ipc = config.socket_path.as_deref().and_then(bind_ipc_socket);
 
     let settings = load_settings();
     let file = FileSink::new(&config.alert_path).map_err(|error| RuntimeError::Sink {
@@ -183,9 +187,13 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     let mut observed: Vec<Value> = Vec::new();
     let mut alerted: HashSet<String> = HashSet::new();
     loop {
-        appended += drain_files(&file_rx, &store, &mut observed)?;
-        appended += drain_processes(&process_rx, &store, &mut observed)?;
+        appended += drain_files(&file_rx, &store, &mut observed, ipc.as_ref())?;
+        appended += drain_processes(&process_rx, &store, &mut observed, ipc.as_ref())?;
         detect_into(&config.rules, &observed, &mut alerted, &mut delivery);
+        if let Some(server) = &ipc {
+            server.set_status(live_status(&files, &process));
+            serve_connections(server);
+        }
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         // Quiet hours need a local wall clock; it is not wired yet, and `None` leaves that
         // check off (digest batching does not depend on it).
@@ -201,6 +209,9 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         sensor.stop();
     }
     process.stop();
+    if let Some(server) = &ipc {
+        server.remove_socket();
+    }
     Ok(RunReport { appended })
 }
 
@@ -209,13 +220,14 @@ fn drain_files(
     rx: &Receiver<FileEvent>,
     store: &Store,
     observed: &mut Vec<Value>,
+    ipc: Option<&IpcServer>,
 ) -> Result<usize, RuntimeError> {
     let mut appended = 0;
     while let Ok(event) = rx.try_recv() {
         let id = store
             .append(&file_event(&event))
             .map_err(|error| RuntimeError::Append { error })?;
-        observed.push(stored_event(store, &id)?);
+        record_stored(store, ipc, &id, observed)?;
         appended += 1;
     }
     Ok(appended)
@@ -225,29 +237,125 @@ fn drain_processes(
     rx: &Receiver<ProcessEvent>,
     store: &Store,
     observed: &mut Vec<Value>,
+    ipc: Option<&IpcServer>,
 ) -> Result<usize, RuntimeError> {
     let mut appended = 0;
     while let Ok(event) = rx.try_recv() {
         let id = store
             .append(&process_event(&event))
             .map_err(|error| RuntimeError::Append { error })?;
-        observed.push(stored_event(store, &id)?);
+        record_stored(store, ipc, &id, observed)?;
         appended += 1;
     }
     Ok(appended)
 }
 
 /// The stored row, as the detector reads it: the sealed event with its id and chain link.
-fn stored_event(store: &Store, id: &agenthound_core::EventId) -> Result<Value, RuntimeError> {
+///
+/// The same row goes into the subscriber coalescer, so `events.subscribe` sees exactly what
+/// the store accepted, in order (T-130).
+fn record_stored(
+    store: &Store,
+    ipc: Option<&IpcServer>,
+    id: &agenthound_core::EventId,
+    observed: &mut Vec<Value>,
+) -> Result<(), RuntimeError> {
     let event = store
         .get(id.as_str())
         .map_err(|error| RuntimeError::Append { error })?
         .ok_or_else(|| RuntimeError::MissingEvent {
             id: id.as_str().to_string(),
         })?;
-    serde_yaml::to_value(&event).map_err(|error| RuntimeError::Encode {
-        error: error.to_string(),
-    })
+    if let Some(server) = ipc {
+        server.publish(event.clone());
+    }
+    observed.push(
+        serde_yaml::to_value(&event).map_err(|error| RuntimeError::Encode {
+            error: error.to_string(),
+        })?,
+    );
+    Ok(())
+}
+
+/// What `status.get` answers: the sensors this run started, and the gaps it knows about.
+///
+/// `posture` stays empty: the posture score comes from the inventory, not from the run loop.
+fn live_status(files: &[SensorFile], process: &SensorProcess) -> Status {
+    let mut sensors = Vec::new();
+    let mut degraded = false;
+    for sensor in files {
+        if sensor.is_running() {
+            sensors.push("sensor-file".to_string());
+        } else {
+            sensors.push("sensor-file:stopped".to_string());
+            degraded = true;
+        }
+    }
+    if process.is_running() {
+        sensors.push("sensor-process".to_string());
+    } else {
+        sensors.push("sensor-process:stopped".to_string());
+        degraded = true;
+    }
+
+    // No sensor reports a gap into this loop yet (`net.sample_gap` is not wired here).
+    let gaps: Vec<String> = Vec::new();
+    let verdict = if degraded || !gaps.is_empty() {
+        "Coverage incomplete"
+    } else {
+        "Watching, nothing suspicious"
+    };
+
+    Status {
+        verdict: verdict.to_string(),
+        posture: String::new(),
+        sensors,
+        gaps,
+    }
+}
+
+/// Serve every connection waiting this tick; `WouldBlock` just ends the round.
+fn serve_connections(server: &IpcServer) {
+    loop {
+        match server.try_accept() {
+            Ok(Some(connection)) => serve_connection(server, connection),
+            // A peer that is not the owner is refused, and the round continues.
+            Err(agenthound_core::IpcError::NotOwner) => continue,
+            Ok(None) => break,
+            Err(error) => {
+                eprintln!("agenthoundd: cannot accept on the ipc socket: {error}");
+                break;
+            }
+        }
+    }
+}
+
+/// One connection, served through `handle_request` until the peer closes or goes quiet.
+fn serve_connection(server: &IpcServer, mut connection: IpcConnection) {
+    // A peer that connects and never sends must not hold the run loop: the read times out and
+    // the connection closes (the client can reconnect).
+    let _ = connection
+        .stream
+        .set_read_timeout(Some(Duration::from_millis(200)));
+    loop {
+        let line = match connection.read_line() {
+            Ok(line) if line.trim().is_empty() => break,
+            Ok(line) => line,
+            Err(_) => break,
+        };
+        let response = match serde_json::from_str::<Request>(&line) {
+            Ok(request) => handle_request(server, &request),
+            Err(_) => Response {
+                ok: false,
+                result: None,
+                error: Some("bad request".to_string()),
+            },
+        };
+        let text = serde_json::to_string(&response).unwrap_or_default();
+        if connection.write_line(&text).is_err() {
+            break;
+        }
+    }
 }
 
 /// Feed every stored event of this run through the rule set and spool one envelope per firing.
@@ -483,7 +591,15 @@ impl AlertSink for FileAlertSink {
 /// owns the accept loop and its lifecycle.
 fn bind_ipc_socket(path: &Path) -> Option<IpcServer> {
     match IpcServer::bind(path) {
-        Ok(server) => Some(server),
+        Ok(server) => {
+            if let Err(error) = server.set_nonblocking() {
+                eprintln!(
+                    "agenthoundd: ipc socket {} stays blocking: {error}",
+                    path.display()
+                );
+            }
+            Some(server)
+        }
         Err(error) => {
             eprintln!("agenthoundd: no ipc socket at {}: {error}", path.display());
             None

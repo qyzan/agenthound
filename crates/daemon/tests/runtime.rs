@@ -2,10 +2,12 @@
 //! T-129: the detector turns a stored event into an envelope in the alert file.
 
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use agenthound_core::Store;
+use agenthound_core::ipc::{Request, Response};
 use daemon::{RunConfig, run};
 use detect::parse_rule;
 
@@ -30,6 +32,50 @@ fn config(dir: &Path, watch_dirs: Vec<PathBuf>) -> RunConfig {
         rules: Vec::new(),
         socket_path: None,
         run_for: Some(Duration::from_millis(600)),
+    }
+}
+
+/// One request over the daemon's socket, with a read timeout so a daemon that never answers
+/// fails the test instead of hanging it.
+fn ask(socket: &Path, request: &Request) -> Response {
+    let mut stream = agenthound_core::ipc::connect(socket).expect("connect to the daemon");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("read timeout");
+    let line = serde_json::to_string(request).expect("request json");
+    stream.write_all(line.as_bytes()).expect("write request");
+    stream.write_all(b"\n").expect("write newline");
+
+    let mut buf = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        match stream.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => {
+                buf.push(byte[0]);
+                if byte[0] == b'\n' {
+                    break;
+                }
+            }
+            Err(error) => panic!("no answer from the daemon: {error}"),
+        }
+    }
+    serde_json::from_slice(&buf).expect("the answer is a Response")
+}
+
+/// Poll until the daemon has bound its socket and published its token.
+fn wait_for_token(socket: &Path) -> String {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Some(token) = agenthound_core::ipc::read_token(socket) {
+            return token;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the daemon never published a token at {}",
+            socket.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -121,6 +167,117 @@ fn runtime_detect_no_finding_writes_no_envelope() {
     assert!(
         written.is_empty(),
         "no finding may produce an envelope: {written}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Positive: `status.get` answers from the sensors this run started, and `events.subscribe`
+/// carries the event the store just accepted.
+#[test]
+fn runtime_ipc_status_and_events_come_from_the_live_loop() {
+    let dir = temp_dir("ipc-status");
+    let watch = dir.join("home").join(".claude");
+    fs::create_dir_all(&watch).unwrap();
+    fs::write(watch.join("settings.json"), "{}\n").unwrap();
+
+    let mut config = config(&dir, vec![watch]);
+    let socket = dir.join("daemon.sock");
+    config.socket_path = Some(socket.clone());
+    config.run_for = Some(Duration::from_millis(1_500));
+
+    let runner = std::thread::spawn(move || run(&config));
+    let token = wait_for_token(&socket);
+
+    let status = ask(
+        &socket,
+        &Request {
+            method: "status.get".to_string(),
+            token: Some(token.clone()),
+        },
+    );
+    assert!(status.ok, "status.get failed: {status:?}");
+    let result = status.result.expect("status result");
+    assert_eq!(
+        result["verdict"].as_str(),
+        Some("Watching, nothing suspicious")
+    );
+    let sensors = result["sensors"].as_array().expect("sensors array");
+    assert!(
+        sensors.iter().any(|s| s.as_str() == Some("sensor-file")),
+        "the file sensor must be reported live: {sensors:?}"
+    );
+    assert!(
+        sensors.iter().any(|s| s.as_str() == Some("sensor-process")),
+        "the process sensor must be reported live: {sensors:?}"
+    );
+
+    // The coalescer holds the appended event until its 250 ms window closes.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let batch = ask(
+            &socket,
+            &Request {
+                method: "events.subscribe".to_string(),
+                token: Some(token.clone()),
+            },
+        );
+        let result = batch.result.expect("subscribe result");
+        if let Some(events) = result["events"].as_array()
+            && !events.is_empty()
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no event was published to the subscriber within 2 s"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    runner
+        .join()
+        .expect("the loop thread joins")
+        .expect("the run succeeds");
+    assert!(
+        !socket.exists(),
+        "the socket must be removed on shutdown: {}",
+        socket.display()
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Negative: a request without a token is refused, and shutdown removes the socket.
+#[test]
+fn runtime_ipc_refuses_a_tokenless_request_and_removes_the_socket() {
+    let dir = temp_dir("ipc-token");
+    let mut config = config(&dir, Vec::new());
+    let socket = dir.join("daemon.sock");
+    config.socket_path = Some(socket.clone());
+    config.run_for = Some(Duration::from_millis(800));
+
+    let runner = std::thread::spawn(move || run(&config));
+    wait_for_token(&socket);
+
+    let response = ask(
+        &socket,
+        &Request {
+            method: "status.get".to_string(),
+            token: None,
+        },
+    );
+    assert!(!response.ok, "a tokenless request must be refused");
+    assert_eq!(response.error.as_deref(), Some("missing token"));
+
+    runner
+        .join()
+        .expect("the loop thread joins")
+        .expect("the run succeeds");
+    assert!(
+        !socket.exists(),
+        "the socket must be removed on shutdown: {}",
+        socket.display()
     );
 
     let _ = fs::remove_dir_all(&dir);

@@ -232,6 +232,11 @@ impl SensorFile {
     pub fn stop(&mut self) {
         self.running.store(false, Ordering::SeqCst);
     }
+
+    /// Whether the polling loop is still running, for `status.get` (T-130).
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
 }
 
 /// Classify a file by its secret class based on path patterns.

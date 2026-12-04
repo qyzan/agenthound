@@ -249,6 +249,35 @@ impl IpcServer {
         Ok(IpcConnection { stream, uid })
     }
 
+    /// Make `accept` return instead of blocking, so a caller can poll the listener from its
+    /// own tick loop (T-130).
+    pub fn set_nonblocking(&self) -> Result<(), IpcError> {
+        self.listener.set_nonblocking(true)?;
+        Ok(())
+    }
+
+    /// A connection if one is waiting, `Ok(None)` when the listener would block.
+    pub fn try_accept(&self) -> Result<Option<IpcConnection>, IpcError> {
+        match self.listener.accept() {
+            Ok((stream, _)) => {
+                let uid = peer_uid(&stream)?;
+                if uid != self.owner {
+                    return Err(IpcError::NotOwner);
+                }
+                Ok(Some(IpcConnection { stream, uid }))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+            Err(error) => Err(IpcError::Io(error)),
+        }
+    }
+
+    /// Remove the socket and its token file after the loop stops, so the next start is not
+    /// refused by a stale socket (T-130).
+    pub fn remove_socket(&self) {
+        let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_file(token_path(&self.path));
+    }
+
     pub fn status(&self) -> Status {
         self.status.lock().unwrap().clone()
     }

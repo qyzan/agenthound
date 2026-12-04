@@ -826,6 +826,7 @@ dependencies = [
  "core",
  "detect",
  "sensors",
+ "serde_json",
  "serde_yaml",
  "time",
 ]
