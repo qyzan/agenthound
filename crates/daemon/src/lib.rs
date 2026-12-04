@@ -23,7 +23,8 @@ use agenthound_core::{
 };
 use alert::{
     AgentInfo, AlertEnvelope, AlertSink, BoundedSpool, Confidence, DeliveryLoop, DeliveryStatus,
-    FileSink, MachineInfo, PrivacyLevel, RuleRef, Severity, SpoolConfig, SubjectInfo,
+    FileSink, MachineInfo, PrivacyLevel, RuleRef, Severity, SinkSet, SlackSink, SpoolConfig,
+    SubjectInfo, TelegramSink, WebhookSink,
 };
 use detect::Finding;
 use sensors::{
@@ -60,6 +61,7 @@ pub enum RuntimeError {
     Append { error: StoreError },
     MissingEvent { id: String },
     Encode { error: String },
+    UnconfiguredSink { name: String },
 }
 
 impl std::fmt::Display for RuntimeError {
@@ -84,6 +86,10 @@ impl std::fmt::Display for RuntimeError {
             }
             Self::Append { error } => write!(formatter, "cannot append event: {error}"),
             Self::MissingEvent { id } => write!(formatter, "cannot read back event {id}"),
+            Self::UnconfiguredSink { name } => write!(
+                formatter,
+                "sink `{name}` is requested but no such sink is configured under alerts.sinks"
+            ),
             Self::Encode { error } => write!(formatter, "cannot encode event: {error}"),
         }
     }
@@ -96,7 +102,8 @@ impl std::error::Error for RuntimeError {
             Self::Sink { .. }
             | Self::Socket { .. }
             | Self::MissingEvent { .. }
-            | Self::Encode { .. } => None,
+            | Self::Encode { .. }
+            | Self::UnconfiguredSink { .. } => None,
         }
     }
 }
@@ -111,6 +118,9 @@ pub struct RunConfig {
     pub watch_dirs: Vec<PathBuf>,
     /// Agent settings files polled by `sensor-config`. Empty is a valid run.
     pub config_files: Vec<PathBuf>,
+    /// Sinks to deliver to, by name (`file`, `slack`, `telegram`, `webhook`). Empty means the
+    /// default: the file sink the run already had.
+    pub sinks: Vec<String>,
     /// `None` runs without an IPC socket (tests); the daemon passes its socket.
     pub socket_path: Option<PathBuf>,
     /// A socket that cannot bind is fatal (`agenthound up`, T-131). The daemon binary keeps
@@ -146,6 +156,7 @@ impl RunConfig {
             alert_path: alert_log_path(&settings, &base),
             watch_dirs,
             config_files,
+            sinks: Vec::new(),
             socket_path,
             socket_required: false,
             run_for: run_lifetime(),
@@ -187,10 +198,15 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     };
 
     let settings = load_settings();
-    let file = FileSink::new(&config.alert_path).map_err(|error| RuntimeError::Sink {
-        path: config.alert_path.clone(),
-        error,
-    })?;
+    let mut sinks: Vec<Box<dyn AlertSink>> = Vec::new();
+    let requested: Vec<String> = if config.sinks.is_empty() {
+        vec!["file".to_string()]
+    } else {
+        config.sinks.clone()
+    };
+    for name in &requested {
+        sinks.push(configured_sink(name, &settings, &config.alert_path)?);
+    }
     let spool = BoundedSpool::new(SpoolConfig {
         max_total_bytes: SPOOL_MAX_BYTES,
         retry_ladder: RETRY_LADDER_MONO.to_vec(),
@@ -200,10 +216,8 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     });
     // `alerts.digest` comes from settings ("4h", `None` = send immediately); nothing here
     // reads a hard-coded window.
-    let mut delivery = DeliveryLoop::new(
-        settings.alerts.delivery_manager(spool),
-        FileAlertSink { file },
-    );
+    let mut delivery =
+        DeliveryLoop::new(settings.alerts.delivery_manager(spool), SinkSet::new(sinks));
 
     let (file_tx, file_rx) = mpsc::channel();
     let (process_tx, process_rx) = mpsc::channel();
@@ -557,7 +571,7 @@ fn serve_connection(server: &IpcServer, mut connection: IpcConnection) {
 fn detect_into(
     events: &[Value],
     alerted: &mut HashSet<String>,
-    delivery: &mut DeliveryLoop<FileAlertSink>,
+    delivery: &mut DeliveryLoop<SinkSet>,
 ) {
     for finding in detect::run(events) {
         if alerted.contains(&finding.rule) {
@@ -775,6 +789,69 @@ impl AlertSink for FileAlertSink {
         self.file
             .write_alert(envelope)
             .map_err(|_| DeliveryStatus::Retryable)
+    }
+}
+
+/// One sink by name (`docs/alerting.md` §3), built from the configuration the user already has.
+///
+/// A name with no matching `alerts.sinks` entry is an error: refusing is better than spooling
+/// alerts into a channel that will never be contacted.
+fn configured_sink(
+    name: &str,
+    settings: &Settings,
+    alert_path: &Path,
+) -> Result<Box<dyn AlertSink>, RuntimeError> {
+    match name {
+        "file" => Ok(Box::new(FileAlertSink {
+            file: FileSink::new(alert_path).map_err(|error| RuntimeError::Sink {
+                path: alert_path.to_path_buf(),
+                error,
+            })?,
+        })),
+        "slack" => settings
+            .alerts
+            .sinks
+            .iter()
+            .find_map(|sink| match sink {
+                Sink::Slack { webhook, .. } => {
+                    Some(Box::new(SlackSink::new(webhook)) as Box<dyn AlertSink>)
+                }
+                _ => None,
+            })
+            .ok_or_else(|| RuntimeError::UnconfiguredSink {
+                name: name.to_string(),
+            }),
+        "telegram" => settings
+            .alerts
+            .sinks
+            .iter()
+            .find_map(|sink| match sink {
+                Sink::Telegram { token, chat_id, .. } => {
+                    Some(Box::new(TelegramSink::new(token, chat_id)) as Box<dyn AlertSink>)
+                }
+                _ => None,
+            })
+            .ok_or_else(|| RuntimeError::UnconfiguredSink {
+                name: name.to_string(),
+            }),
+        "webhook" => settings
+            .alerts
+            .sinks
+            .iter()
+            .find_map(|sink| match sink {
+                Sink::Webhook { url, secret, .. } => {
+                    let mut webhook = WebhookSink::new(url);
+                    webhook.secret = secret.clone();
+                    Some(Box::new(webhook) as Box<dyn AlertSink>)
+                }
+                _ => None,
+            })
+            .ok_or_else(|| RuntimeError::UnconfiguredSink {
+                name: name.to_string(),
+            }),
+        other => Err(RuntimeError::UnconfiguredSink {
+            name: other.to_string(),
+        }),
     }
 }
 

@@ -870,6 +870,105 @@ pub trait AlertSink {
     fn deliver(&mut self, envelope: &AlertEnvelope) -> Result<(), DeliveryStatus>;
 }
 
+/// §8: a sink gets 8 s before the attempt counts as a timeout.
+const SINK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// POST a rendered body. 2xx is delivered; 4xx is a bad configuration (no retry); everything
+/// else (5xx, timeout, transport) is worth the retry ladder.
+fn post(url: &str, body: &str, headers: &[(String, String)]) -> Result<(), DeliveryStatus> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(SINK_TIMEOUT)
+        .build()
+        .map_err(|_| DeliveryStatus::Retryable)?;
+    let mut request = client
+        .post(url)
+        .header("content-type", "application/json")
+        .body(body.to_string());
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    match request.send() {
+        Ok(response) if response.status().is_success() => Ok(()),
+        Ok(response) if response.status().is_client_error() => Err(DeliveryStatus::Misconfigured),
+        Ok(_) => Err(DeliveryStatus::Retryable),
+        Err(_) => Err(DeliveryStatus::Retryable),
+    }
+}
+
+impl AlertSink for WebhookSink {
+    fn deliver(&mut self, envelope: &AlertEnvelope) -> Result<(), DeliveryStatus> {
+        let body = self.render(envelope);
+        let headers = match &self.secret {
+            Some(secret) => {
+                let timestamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|elapsed| elapsed.as_secs().to_string())
+                    .unwrap_or_default();
+                hmac_headers(secret, &timestamp, &body)
+            }
+            None => Vec::new(),
+        };
+        post(&self.url, &body, &headers)
+    }
+}
+
+impl AlertSink for SlackSink {
+    fn deliver(&mut self, envelope: &AlertEnvelope) -> Result<(), DeliveryStatus> {
+        post(&self.webhook, &self.render(envelope), &[])
+    }
+}
+
+impl AlertSink for TelegramSink {
+    fn deliver(&mut self, envelope: &AlertEnvelope) -> Result<(), DeliveryStatus> {
+        let url = format!("https://api.telegram.org/bot{}/sendMessage", self.token);
+        let body = serde_json::json!({
+            "chat_id": self.chat_id,
+            "text": self.render(envelope),
+            "parse_mode": "MarkdownV2",
+        })
+        .to_string();
+        post(&url, &body, &[])
+    }
+}
+
+/// Every configured sink, delivered to in turn (§8: "backoff is per sink" starts here: one
+/// failure does not skip the sinks after it).
+#[derive(Default)]
+pub struct SinkSet {
+    sinks: Vec<Box<dyn AlertSink>>,
+}
+
+impl SinkSet {
+    pub fn new(sinks: Vec<Box<dyn AlertSink>>) -> Self {
+        Self { sinks }
+    }
+
+    pub fn len(&self) -> usize {
+        self.sinks.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sinks.is_empty()
+    }
+}
+
+impl AlertSink for SinkSet {
+    fn deliver(&mut self, envelope: &AlertEnvelope) -> Result<(), DeliveryStatus> {
+        let mut status: Option<DeliveryStatus> = None;
+        for sink in &mut self.sinks {
+            if let Err(failure) = sink.deliver(envelope) {
+                // A misconfigured sink is the more useful report: it needs a person, not a retry.
+                status = Some(match (status, failure) {
+                    (Some(DeliveryStatus::Misconfigured), _)
+                    | (_, DeliveryStatus::Misconfigured) => DeliveryStatus::Misconfigured,
+                    _ => DeliveryStatus::Retryable,
+                });
+            }
+        }
+        status.map_or(Ok(()), Err)
+    }
+}
+
 /// What one `DeliveryLoop::tick` did, for status and tests.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct TickReport {

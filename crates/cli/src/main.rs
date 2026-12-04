@@ -46,7 +46,7 @@ enum Command {
         /// IPC socket path instead of `$AGENTHOUNDD_SOCKET` or the runtime default.
         #[arg(long, value_name = "PATH")]
         socket: Option<PathBuf>,
-        /// Comma-separated sinks to deliver to. `file` is the only one the run loop drives.
+        /// Comma-separated sinks to deliver to: `file`, `slack`, `telegram`, `webhook`.
         #[arg(long, value_name = "LIST")]
         sink: Option<String>,
     },
@@ -109,6 +109,9 @@ fn render_agents(registry: &Registry) -> String {
     out
 }
 
+/// The sinks `--sink` accepts (`docs/alerting.md` §3); an unknown name is refused below.
+const KNOWN_SINKS: [&str; 4] = ["file", "slack", "telegram", "webhook"];
+
 /// `agenthound up --headless`: the daemon run loop, in this process.
 ///
 /// The systemd unit in `contrib/` calls exactly this, so a socket that cannot bind has to fail
@@ -121,26 +124,29 @@ fn up(
     if !headless {
         return Err("up needs --headless: the desktop window belongs to the app".into());
     }
+    let mut sinks: Vec<String> = Vec::new();
     if let Some(list) = &sink {
-        let names: Vec<&str> = list
+        for name in list
             .split(',')
             .map(str::trim)
             .filter(|name| !name.is_empty())
-            .collect();
-        if names.is_empty() {
-            return Err("--sink needs at least one sink name".into());
-        }
-        for name in names {
-            if name != "file" {
+        {
+            if !KNOWN_SINKS.contains(&name) {
                 return Err(format!(
-                    "sink `{name}` is not wired into the run loop yet; only `file` is"
+                    "unknown sink `{name}`; known sinks: {}",
+                    KNOWN_SINKS.join(", ")
                 )
                 .into());
             }
+            sinks.push(name.to_string());
+        }
+        if sinks.is_empty() {
+            return Err("--sink needs at least one sink name".into());
         }
     }
 
     let mut config = daemon::RunConfig::from_env();
+    config.sinks = sinks;
     if let Some(path) = socket {
         config.socket_path = Some(path);
     }

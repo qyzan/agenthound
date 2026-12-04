@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-136 done; T-137 blocked on ADR-0010)
+**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-138 done; T-137 blocked on ADR-0010)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-138 | daemon/cli: remote sinks deliver from the run loop | M | queued |
+| T-091 | spike: capture Claude/Codex hook payloads | S | next (needs `claude /login`, Codex) |
 
 ## Next
 

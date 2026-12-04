@@ -94,6 +94,11 @@ rule update, not a release.
 Only sinks listed in config are ever contacted. agenthound's own egress is exactly:
 declared sinks, the rules-bundle URL, and the optional heartbeat — nothing else.
 
+The run loop drives `file`, `slack`, `telegram` and `webhook`; `agenthound up --sink
+file,webhook` picks them by name, spools every alert through the same retry ladder, and refuses
+a name that is not in `alerts.sinks` (or is not one of the four) instead of spooling into a
+channel that will never be contacted.
+
 ---
 
 ## 4. Envelope

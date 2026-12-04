@@ -141,3 +141,85 @@ fn up_without_headless_is_refused() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A settings file declaring one remote sink (`docs/alerting.md` §10).
+///
+/// The URL is the discard port: the run in this test produces no finding, so nothing is posted,
+/// but the name has to be configured for the sink to be accepted.
+fn write_webhook_config(dir: &Path) {
+    let path = dir.join("config").join("agenthound").join("config.toml");
+    fs::create_dir_all(path.parent().expect("config dir")).unwrap();
+    fs::write(
+        &path,
+        "[[alerts.sinks]]\ntype = \"webhook\"\nurl = \"http://127.0.0.1:9/agenthound\"\n",
+    )
+    .expect("write settings");
+}
+
+/// Positive: `--sink` names the run loop now drives (`file`, `webhook`, …) are accepted, and the
+/// loop serves as usual.
+#[test]
+fn up_sink_accepts_remote_names() {
+    let dir = temp_dir("up-sink");
+    fs::create_dir_all(dir.join("home")).unwrap();
+    write_webhook_config(&dir);
+    let socket = dir.join("daemon.sock");
+
+    let child = command(&dir)
+        .arg("up")
+        .arg("--headless")
+        .arg("--socket")
+        .arg(&socket)
+        .arg("--sink")
+        .arg("file,webhook")
+        .spawn()
+        .expect("spawn agenthound up");
+
+    let token = wait_for_token(&socket);
+    let response = agenthound_core::ipc::request(
+        &socket,
+        &Request {
+            method: "status.get".to_string(),
+            token: Some(token),
+        },
+    )
+    .expect("the daemon answers status.get");
+    assert!(response.ok, "status.get failed: {response:?}");
+
+    let output = wait_for_exit(child);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "`up --sink` failed: {stderr}");
+    assert!(
+        !stderr.contains("not wired"),
+        "a configured remote sink must not be refused: {stderr}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Negative: an unknown sink name exits nonzero and names the offending sink.
+#[test]
+fn up_sink_unknown_name_exits_nonzero() {
+    let dir = temp_dir("up-sink-unknown");
+    let output = command(&dir)
+        .arg("up")
+        .arg("--headless")
+        .arg("--socket")
+        .arg(dir.join("daemon.sock"))
+        .arg("--sink")
+        .arg("mastodon")
+        .output()
+        .expect("run agenthound up");
+
+    assert!(
+        !output.status.success(),
+        "an unknown sink must exit nonzero"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("mastodon"),
+        "the refusal must name the sink: {stderr}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
