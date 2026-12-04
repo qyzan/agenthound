@@ -491,6 +491,16 @@ pub enum RuleParseError {
         /// 1-based line of the clause, when it could be located in the rule text.
         line: Option<usize>,
     },
+    /// `any_of`/`one_of`/`all_of` that is not a sequence. Skipping it left a clause with no
+    /// alternatives, which matches every event, so the rule fired on everything.
+    NotASequence {
+        /// The clause name: `any_of`, `one_of` or `all_of`.
+        clause: String,
+        /// The offending value, rendered for the message.
+        value: String,
+        /// 1-based line of the clause, when it could be located in the rule text.
+        line: Option<usize>,
+    },
     /// A predicate name the parser does not know. Reported instead of dropped: skipping it
     /// would make the rule match wider than it was written to.
     UnknownPredicate {
@@ -536,6 +546,20 @@ impl fmt::Display for RuleParseError {
             RuleParseError::UnknownPredicate { predicate, line } => match line {
                 Some(line) => write!(f, "unknown predicate '{predicate}' at line {line}"),
                 None => write!(f, "unknown predicate '{predicate}'"),
+            },
+            RuleParseError::NotASequence {
+                clause,
+                value,
+                line,
+            } => match line {
+                Some(line) => write!(
+                    f,
+                    "'{clause}' must be a sequence of branch mappings, got {value} at line {line}"
+                ),
+                None => write!(
+                    f,
+                    "'{clause}' must be a sequence of branch mappings, got {value}"
+                ),
             },
         }
     }
@@ -811,13 +835,20 @@ fn parse_match_clause(
         for (key, value) in map {
             let key_str = key.as_str().unwrap_or("");
 
-            if key_str == "any_of" || key_str == "one_of" {
-                if let Some(seq) = value.as_sequence() {
-                    alternatives.extend(parse_branches(seq, source)?);
-                }
-            } else if key_str == "all_of" {
-                if let Some(seq) = value.as_sequence() {
+            if key_str == "any_of" || key_str == "one_of" || key_str == "all_of" {
+                // A non-list branch keyword used to be skipped, leaving a clause with no
+                // alternatives that matches every event: a typo widened the whole rule.
+                let Some(seq) = value.as_sequence() else {
+                    return Err(RuleParseError::NotASequence {
+                        clause: key_str.to_string(),
+                        value: describe_value(value),
+                        line: source.line_of(key_str),
+                    });
+                };
+                if key_str == "all_of" {
                     all_of_branches.extend(parse_branches(seq, source)?);
+                } else {
+                    alternatives.extend(parse_branches(seq, source)?);
                 }
             } else {
                 // Top-level required filter (e.g., "kind: config.change")

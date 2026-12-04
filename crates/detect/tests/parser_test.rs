@@ -618,3 +618,82 @@ fn parser_parses_within_into_nanoseconds() {
         "expected a typed InvalidField for within, got {err:?}"
     );
 }
+
+/// Positive: an `any_of` list still parses into alternative branches and constrains the rule.
+#[test]
+fn parser_accepts_a_list_any_of() {
+    let yaml = "id: TEST-023\ntitle: List any_of\ntier: D2\nseverity: high\non: event\nmatch:\n  kind: config.change\n  any_of:\n    - file: \"~/.claude/settings.json\"\n    - file: \"~/.codex/config.toml\"\nscore: 40\n";
+    let rule = parse_rule(yaml).expect("a list any_of must parse");
+    let clause = rule.match_clause.as_ref().expect("match clause");
+    assert_eq!(
+        clause.alternatives.len(),
+        2,
+        "each list item is one alternative branch"
+    );
+
+    let event = |file: &str| {
+        let mut map = serde_yaml::Mapping::new();
+        map.insert("kind".into(), Value::String("config.change".into()));
+        map.insert("file".into(), Value::String(file.into()));
+        Value::Mapping(map)
+    };
+    assert!(evaluate_rule(&rule, &event("~/.claude/settings.json")));
+    assert!(evaluate_rule(&rule, &event("~/.codex/config.toml")));
+    assert!(
+        !evaluate_rule(&rule, &event("~/.cursor/mcp.json")),
+        "a parsed list must still constrain the rule"
+    );
+}
+
+/// Negative: a non-list `any_of` is a typed error naming the clause and its line — skipping it
+/// would leave a clause with no alternatives, which matches every event.
+#[test]
+fn parser_rejects_non_list_any_of() {
+    let yaml = "id: TEST-024\ntitle: String any_of\ntier: D2\nseverity: high\non: event\nmatch:\n  kind: config.change\n  any_of: not-a-list\nscore: 40\n";
+    let err = parse_rule(yaml).expect_err("a non-list any_of must not parse");
+    match &err {
+        RuleParseError::NotASequence {
+            clause,
+            value,
+            line: Some(line),
+        } => {
+            assert_eq!(clause, "any_of");
+            assert_eq!(value, "\"not-a-list\"");
+            assert_eq!(*line, 8, "the error must point at the any_of clause");
+        }
+        other => panic!("expected NotASequence with a line, got {other:?}"),
+    }
+    let message = err.to_string();
+    assert!(
+        message.contains("'any_of'")
+            && message.contains("not-a-list")
+            && message.contains("line 8"),
+        "the message must name the clause, the value and the line: {message}"
+    );
+}
+
+/// Negative: `all_of` gets the same treatment as `any_of`.
+#[test]
+fn parser_rejects_non_list_all_of() {
+    let yaml = "id: TEST-025\ntitle: String all_of\ntier: D2\nseverity: high\non: event\nmatch:\n  kind: config.change\n  all_of: not-a-list\nscore: 40\n";
+    let err = parse_rule(yaml).expect_err("a non-list all_of must not parse");
+    match &err {
+        RuleParseError::NotASequence {
+            clause,
+            value,
+            line: Some(line),
+        } => {
+            assert_eq!(clause, "all_of");
+            assert_eq!(value, "\"not-a-list\"");
+            assert_eq!(*line, 8, "the error must point at the all_of clause");
+        }
+        other => panic!("expected NotASequence with a line, got {other:?}"),
+    }
+    let message = err.to_string();
+    assert!(
+        message.contains("'all_of'")
+            && message.contains("not-a-list")
+            && message.contains("line 8"),
+        "the message must name the clause, the value and the line: {message}"
+    );
+}
