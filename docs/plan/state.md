@@ -67,11 +67,10 @@
 - Shell (T-050): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; token `<socket>.token` `0600`; one shell per session (needs GTK/WebKit headers).
 - Watch rate (T-094): npm install 2.9k events/s (6x the 500/s trigger, peak 14.9k/s, 1.2k paths), cargo ~100/s, editor 203/s; debounce folds 67/58/95 % at depth 6 but not the aggregate.
 - ADR-0009 landed (T-134): `Event.extras` (`#[serde(flatten)]`) is written through `set_extra`, which refuses the 13
-  envelope names; chain and redaction already covered it. `sensor-config` (T-135) polls the three settings files every
-  250 ms, first read = baseline, one `config.change` row per changed/added/removed leaf, `file` folded to `~/…`.
+  envelope names; chain and redaction already covered it. `sensor-config` (T-135) polls the settings files every 250 ms,
+  first read = baseline, one `config.change` row per changed/added/removed leaf, `file` folded to `~/…`.
 - Rule shape (T-095): rules fit as Rust + TOML; 13 of §3.1's constructs used, 9 unused. ADR-0008 accepted; T-133 does the swap.
-- Detonation (T-062): shipped rules are `rules/detection/*.yaml` (4 of v0.1), run by `detect::run`
-  (event rules + sequence matcher); §9's whole-repo upload and model switch have no scenario yet.
+- Detonation (T-062): `rules/detection/*.yaml` (4 of v0.1) run through `detect::run`; §9's upload/model switch have no scenario yet.
 - Audits (2026-12-04): every Verify of T-001–T-044 and the 13 of T-100–T-123 exits 0 with `clippy --all-targets`; probes filed T-125 (64 KiB cap + 40 KiB events → 96 KiB, 1 row, `Ok`) and T-126/T-127 (non-list `any_of:`, second operator accepted).
 - Budgets: idle < 0.1 % CPU, ≤ 60 MB RSS, ≤ 0.2 wakeups/s, verdict p99 < 2 s (`docs/stack.md`).
 
