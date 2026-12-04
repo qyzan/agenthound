@@ -3,20 +3,19 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 code complete; M6.5 closed except T-132 · **Updated:** 2026-12-04 (ADR-0009 accepted; T-134/T-135 next)
+**Milestone:** M0–M6 code complete; M6.5 closed except T-132 · **Updated:** 2026-12-04 (T-134/T-135 done; T-132 next)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-134 | core: `Event` carries per-kind fields in a flattened `extras` map (ADR-0009) | M | queued |
-| T-135 | daemon: the config sensor emits `config.change` into the run loop | M | queued |
+| T-132 | daemon: fake home → file sink, end to end (e2e) | M | queued |
+| T-133 | detect: the four shipped rules as Rust detectors + TOML (ADR-0008) | L | queued |
 
 ## Next
 
-1. T-132 (e2e relay → sink), then T-133 (detectors + TOML): both wait on T-134/T-135.
-2. T-136 (`net.sample_gap` → `Status.gaps`), T-137 (`posture` in `status.get`), T-138 (remote sinks).
-3. T-091 after a `claude /login` (and a Codex install): capture the tool payloads.
+1. T-136 (`net.sample_gap` → `Status.gaps`), T-137 (`posture` in `status.get`), T-138 (remote sinks).
+2. T-091 after a `claude /login` (and a Codex install): capture the tool payloads.
 
 ## Blocked
 
@@ -27,10 +26,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-135 | config sensor: one `config.change` row per changed leaf | 2026-12-04 |
+| T-134 | core: per-kind fields ride inside `Event.extras` (ADR-0009) | 2026-12-04 |
 | T-093 | spike: the store holds ≈14.5 k events/s with a p99 of 0.12 ms | 2026-12-04 |
 | T-090 | spike: 250 ms sampling attributes 98 % of 200–800 ms connections at 2.7 % CPU | 2026-12-04 |
 | T-131 | cli: `agenthound up --headless` runs the daemon loop the unit calls | 2026-12-04 |
-| T-130 | daemon: the run loop serves the IPC surface from the live sensors | 2026-12-04 |
 
 ## Facts a resuming agent needs
 
@@ -66,8 +66,9 @@
 - Settings (T-052): one entry per §3 key; effective value + `source` always shown; invalid windows rejected before `settings.set`; delete-all typed; secrets masked.
 - Shell (T-050): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; token `<socket>.token` `0600`; one shell per session (needs GTK/WebKit headers).
 - Watch rate (T-094): npm install 2.9k events/s (6x the 500/s trigger, peak 14.9k/s, 1.2k paths), cargo ~100/s, editor 203/s; debounce folds 67/58/95 % at depth 6 but not the aggregate.
-- ADR-0009 accepted (2026-12-04): `Event` gains `#[serde(flatten)] extras` filled by `set_extra`, which refuses
-  envelope keys; redaction and the chain already cover it; `config.change` carries `file`, `delta`, `keys[]`, `new_value`.
+- ADR-0009 landed (T-134): `Event.extras` (`#[serde(flatten)]`) is written through `set_extra`, which refuses the 13
+  envelope names; chain and redaction already covered it. `sensor-config` (T-135) polls the three settings files every
+  250 ms, first read = baseline, one `config.change` row per changed/added/removed leaf, `file` folded to `~/…`.
 - Rule shape (T-095): rules fit as Rust + TOML; 13 of §3.1's constructs used, 9 unused. ADR-0008 accepted; T-133 does the swap.
 - Detonation (T-062): shipped rules are `rules/detection/*.yaml` (4 of v0.1), run by `detect::run`
   (event rules + sequence matcher); §9's whole-repo upload and model switch have no scenario yet.
