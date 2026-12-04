@@ -881,9 +881,16 @@ fn parse_single_predicate(
             if !is_known_operator(op_key) {
                 return Err(source.unknown(op_key));
             }
-            if operator.is_none() {
-                operator = Some((op_key, val));
+            if let Some((first, _)) = operator {
+                // Two operators used to keep the first and drop the rest, which widened the
+                // rule: `score: {gte: 50, lt: 90}` matched `score: 900`.
+                return Err(RuleParseError::InvalidField {
+                    field: field.to_string(),
+                    value: format!("{first}, {op_key}"),
+                    expected: "one operator per field".into(),
+                });
             }
+            operator = Some((op_key, val));
         }
         if let Some((op_key, val)) = operator {
             return parse_operator(op_key, val, field, source);

@@ -3,18 +3,18 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M4 code complete · **Updated:** 2026-12-04 (T-126 branch keywords)
+**Milestone:** M0–M4 code complete · **Updated:** 2026-12-04 (T-127 one operator per field)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-127 | a second operator on one field is dropped | S | not started |
+| — | no card queued; the next planning turn owns the board | — | — |
 
 ## Next
 
 1. Rename decision — the repo cannot go public under `agenthound` (see Blocked).
-2. T-127 (the last audit defect; T-124–T-126 are done).
+2. Planning turn: reconcile the backlog now that T-124–T-127 are all done.
 3. Accept ADR-0008, then replace the YAML rule engine with detectors + TOML.
 
 ## Blocked
@@ -25,11 +25,11 @@ Going public waits on a rename: `agenthound` is taken on PyPI and by 12 GitHub r
 
 | ID | Task | Date |
 |---|---|---|
+| T-127 | detect: a field with two operators is an `InvalidField` instead of keeping the first | 2026-12-04 |
 | T-126 | detect: a non-list `any_of`/`one_of`/`all_of` is a typed `NotASequence` error, not a widened clause | 2026-12-04 |
 | T-125 | store: a row bigger than the budget is evicted alone, so a huge event cannot wedge the cap | 2026-12-04 |
 | T-124 | store: eviction records the ids a survivor names, so a trim replays as a trim, not a break | 2026-12-04 |
 | T-064 | repo: README status flipped to pre-release, `SECURITY.md`, issue forms; repo still not public | 2026-12-04 |
-| T-063 | licence: `LICENSE` Apache-2.0; name clearance failed (`agenthound` is taken, T-064 waits) | 2026-12-04 |
 
 ## Facts a resuming agent needs
 
@@ -41,7 +41,7 @@ Going public waits on a rename: `agenthound` is taken on PyPI and by 12 GitHub r
   the oldest rows of the cheapest `class_days` class (raw → D3/D4 → D1/D2 → incidents), then trims the freelist;
   a row larger than the whole budget is evicted alone rather than skipped.
 - Cap eviction records evicted ids (`evicted_events`, only those a survivor still names), so `verify()` counts a gap as `Replay.trims`; a genuine `PrevMismatch` still reports.
-- Gate: unknown pids pass (lineage is attribution only); `Default` filters nothing; `parse_rule` rejects unknown predicates and a non-mapping `match:`; a non-list `any_of`/`one_of`/`all_of` is a `NotASequence` (T-126, empty list still adds no constraint — spec silent); `matches` is unanchored regex (ADR-0007).
+- Gate: unknown pids pass (lineage is attribution only); `Default` filters nothing; `parse_rule` rejects unknown predicates and a non-mapping `match:`; a non-list `any_of`/`one_of`/`all_of` is a `NotASequence` (T-126, empty list still adds no constraint — spec silent); two operators on one field are an `InvalidField` (T-127); `matches` is unanchored regex (ADR-0007).
 - `handle_request` refuses `token: None` (`missing token`) and a wrong token (`invalid token`); nothing is exempt.
 - `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`); `publish` holds ≤ 8192, drops the oldest.
 - Fake homes: `tests/fixtures/homes/<family>/` (6); `agenthound agents` scans `$HOME`/`--home`, sorted, nothing when empty, `version` `-` (T-013).

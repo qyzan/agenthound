@@ -697,3 +697,77 @@ fn parser_rejects_non_list_all_of() {
         "the message must name the clause, the value and the line: {message}"
     );
 }
+
+/// Positive: one operator per field still parses for every operator the parser knows, and a
+/// single numeric operator keeps evaluating inclusively.
+#[test]
+fn parser_accepts_one_operator_per_field() {
+    let yaml = r#"id: TEST-026
+title: One operator per field
+tier: D3
+severity: high
+on: event
+match:
+  kind: file.read
+  bytes: { gt: 10 }
+  bytes_out: { gte: 10 }
+  count: { lt: 10 }
+  length: { lte: 10 }
+  path: { startswith: "~/.ssh" }
+  body: { matches: "PRIVATE KEY" }
+  class: { in: ["secret.env"] }
+  name: { not_in: ["README.md"] }
+  pid: { exists: true }
+  dst.sni: { canary_label: true }
+score: 40
+"#;
+    let rule = parse_rule(yaml).expect("one operator per field must parse");
+    let clause = rule.match_clause.as_ref().expect("match clause");
+    assert_eq!(
+        clause.required.len(),
+        11,
+        "kind plus all ten single operators stay in the clause: {:?}",
+        clause.required
+    );
+
+    let gte = "id: TEST-027\ntitle: One gte\ntier: D3\nseverity: high\non: event\nmatch:\n  bytes_out: { gte: 4096 }\nscore: 40\n";
+    let rule = parse_rule(gte).expect("a single gte must parse");
+    let event = |bytes: u64| {
+        let mut map = serde_yaml::Mapping::new();
+        map.insert("bytes_out".into(), Value::Number(bytes.into()));
+        Value::Mapping(map)
+    };
+    assert!(evaluate_rule(&rule, &event(4096)), "gte is inclusive");
+    assert!(!evaluate_rule(&rule, &event(4095)));
+}
+
+/// Negative: two operators on one field is a typed error naming the field and both operators —
+/// keeping the first one silently made the rule wider than it was written.
+#[test]
+fn parser_rejects_two_operators_on_one_field() {
+    let yaml = "id: TEST-028\ntitle: Two operators\ntier: D3\nseverity: high\non: event\nmatch:\n  score: { gte: 50, lt: 90 }\nscore: 40\n";
+    let err = parse_rule(yaml).expect_err("two operators on one field must not parse");
+    match &err {
+        RuleParseError::InvalidField {
+            field,
+            value,
+            expected,
+        } => {
+            assert_eq!(field, "score");
+            assert!(
+                value.contains("gte") && value.contains("lt"),
+                "the error must name both operators, got {value}"
+            );
+            assert_eq!(expected, "one operator per field");
+        }
+        other => panic!("expected InvalidField, got {other:?}"),
+    }
+    let message = err.to_string();
+    assert!(
+        message.contains("'score'")
+            && message.contains("gte")
+            && message.contains("lt")
+            && message.contains("one operator per field"),
+        "the message must name the field and both operators: {message}"
+    );
+}
