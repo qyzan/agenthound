@@ -544,3 +544,28 @@ fn store_record_tamper_stores_log_tamper() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// T-145: a writer that just reopened the file needs the chain's head to keep its own clock above
+/// it; the store exposes the last stored `mono` for exactly that.
+#[test]
+fn mono_head_mono_is_the_last_stored_value() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-mono-head");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.db");
+
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.head_mono(), None, "a fresh store has no head");
+    store.append(&ev(7)).unwrap();
+    store.append(&ev(20)).unwrap();
+    assert_eq!(store.head_mono(), Some(20));
+    drop(store);
+
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(
+        reopened.head_mono(),
+        Some(20),
+        "a restart resumes the chain, and the writer has to start above it"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

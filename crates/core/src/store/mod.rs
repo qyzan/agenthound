@@ -269,6 +269,12 @@ impl Store {
         }
     }
 
+    /// The `mono` of the last stored event, if any. A writer that just started needs it to keep
+    /// its own clock above the chain's head (T-145); a fresh store has none.
+    pub fn head_mono(&self) -> Option<u64> {
+        self.chain.lock().unwrap().last_mono()
+    }
+
     pub fn count(&self) -> Result<usize, StoreError> {
         let conn = self.conn.lock().unwrap();
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))?;

@@ -3,13 +3,12 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-144 done; board 98/99, T-145 open)
+**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-145 done; board 99/100, T-146 open)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-145 | daemon: `mono` resets per process, so a restart over an existing store dies | M | ⬜ |
 | T-146 | ipc: the daemon implements `status.get` only; four screens answer `unknown method` | L | ⬜ |
 
 ## Next
@@ -24,18 +23,18 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-145 | daemon: `mono` continues above the stored head, so a restart appends | 2026-12-04 |
 | T-144 | ui: root App, Overview, screen routing, §8 notice + *Start monitoring* | 2026-12-04 |
 | T-143 | ui: desktop shell builds and renders (tray-icon, deep link, icons, Vite entry) | 2026-12-04 |
 | T-142 | inventory: §7 config collector (posture beyond `ok 0`) | 2026-12-04 |
 | T-140 | settings: 17 seeded families as allowlist pickers | 2026-12-04 |
-| T-141 | inventory: Freebuff family (`~/.config/manicode`) | 2026-12-04 |
 
 ## Facts a resuming agent needs
 
 - **Decisions frozen 2026-12-01; numbers gated by spikes T-090–T-095** (T-092/094/095 all ran).
 - `core` package keeps lib name `agenthound_core` (a crate named `core` breaks derives); bins `agenthound`/`agenthoundd`; toolchain `1.100.1`, MSRV 1.89; `xtask check` = CI gates locally.
 - Verify filters are substring matches, so a test name must carry its prefix (`event_`, `doctor_`, …); alert adapters live in `--test headless`. `xtask check` = CI.
-- **`mono` has no single unit.** `detect` uses ns (`EPISODE_IDLE_THRESHOLD` = 90e9); `alert` uses ms (4 h digest = 14_400_000).
+- **`mono` has no single unit.** `detect` uses ns (`EPISODE_IDLE_THRESHOLD` = 90e9); `alert` uses ms (4 h digest = 14_400_000). The daemon's `mono` is `CLOCK_MONOTONIC` since boot plus an offset above `Store::head_mono()` (T-145), so a restart keeps rising; ties are legal, regressions are not.
 - The cap measures `footprint_bytes()` (DB + `-wal` + `-shm`) after folding the WAL in; a round evicts the oldest
   rows of the cheapest `class_days` class (raw → D3/D4 → D1/D2 → incidents), then trims the freelist; a row larger
   than the whole budget is evicted alone rather than skipped.

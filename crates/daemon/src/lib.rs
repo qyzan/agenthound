@@ -182,6 +182,9 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         path: config.store_path.clone(),
         error,
     })?;
+    // Before any event exists: `mono` has to start above the chain's head, because the store keeps
+    // the chain across restarts (T-145).
+    set_mono_origin(store.head_mono());
 
     // Readiness first: the socket exists only while the daemon is able to serve it, and it is
     // bound non-blocking so the run loop polls it instead of blocking inside `accept` (T-130).
@@ -788,11 +791,53 @@ fn process_event(event: &ProcessEvent) -> Event {
     out
 }
 
-/// Monotonic time on one origin, so every event in this process orders consistently.
+/// The offset `mono` counts from, set once when the run opens its store.
+///
+/// `mono` must only ever move forward inside one chain, and the store keeps the chain across
+/// restarts, so a per-process clock (what T-144 found: a second start emitted ~0 after a stored
+/// 4_258_546_872) can never be used on its own.
+static MONO_ORIGIN: OnceLock<u64> = OnceLock::new();
+
+/// Lift this writer's clock above the chain's head, before the first event of the run.
+///
+/// `CLOCK_MONOTONIC` is nanoseconds since boot: it keeps rising across a daemon restart, and it
+/// restarts at ~0 after a reboot. The offset covers the reboot case; the common restart case
+/// (boot clock already past the stored head) leaves it at zero.
+pub fn set_mono_origin(stored_head: Option<u64>) {
+    let _ = MONO_ORIGIN.set(mono_offset(boot_nanos(), stored_head));
+}
+
+fn mono_offset(boot_nanos: u64, stored_head: Option<u64>) -> u64 {
+    match stored_head {
+        // Strictly above the head, so the chain orders this run after everything already stored.
+        Some(head) if head >= boot_nanos => head + 1 - boot_nanos,
+        _ => 0,
+    }
+}
+
+/// Monotonic time on one origin for the whole machine, so a restart continues the sequence.
 fn mono_now() -> u64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    let elapsed = START.get_or_init(Instant::now).elapsed().as_nanos();
-    u64::try_from(elapsed).unwrap_or(u64::MAX)
+    boot_nanos().saturating_add(*MONO_ORIGIN.get().unwrap_or(&0))
+}
+
+/// `CLOCK_MONOTONIC` in nanoseconds — the same clock every process on this machine reads.
+fn boot_nanos() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `clock_gettime` only writes through the pointer it is given, which is valid for
+    // the length of this call.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    if rc != 0 {
+        // No clock is better than a fabricated one: the offset still orders this run's events,
+        // and `ts` carries the wall time either way.
+        return 0;
+    }
+    u64::try_from(now.tv_sec)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(u64::try_from(now.tv_nsec).unwrap_or(0))
 }
 
 /// RFC 3339, UTC, for humans; `mono` is what orders events.
@@ -969,6 +1014,40 @@ fn run_lifetime() -> Option<Duration> {
 mod tests {
     use super::*;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    /// T-145: `mono` has to keep rising across a daemon restart. A boot clock already past the
+    /// stored head needs no help; a machine that rebooted does.
+    #[test]
+    fn mono_offset_lifts_a_restarted_writer_above_the_stored_head() {
+        assert_eq!(
+            mono_offset(900, Some(500)),
+            0,
+            "same boot: the clock is already ahead of the head"
+        );
+        assert_eq!(mono_offset(900, None), 0, "a fresh store needs no offset");
+
+        let boot = 500;
+        let stored_head = 4_258_546_872;
+        let offset = mono_offset(boot, Some(stored_head));
+        assert_eq!(
+            boot + offset,
+            stored_head + 1,
+            "the first event of the new run sorts after everything stored"
+        );
+    }
+
+    /// The clock is since boot, not since the process started: two runs must read the same one.
+    #[test]
+    fn mono_boot_nanos_is_the_machine_clock_not_the_process_clock() {
+        let first = boot_nanos();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let second = boot_nanos();
+        assert!(
+            first > 1_000_000,
+            "since boot, not since this process: {first}"
+        );
+        assert!(second > first, "{second} should follow {first}");
+    }
 
     /// The `file` extra is the form the shipped rules name, never an account path.
     #[test]

@@ -879,6 +879,7 @@ dependencies = [
  "core",
  "detect",
  "inventory",
+ "libc",
  "sensors",
  "serde_json",
  "serde_yaml",
