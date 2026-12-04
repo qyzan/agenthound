@@ -42,8 +42,7 @@
   the oldest rows of the cheapest `class_days` class (raw → D3/D4 → D1/D2 → incidents), then trims the freelist;
   a row larger than the whole budget is evicted alone rather than skipped.
 - Cap eviction records evicted ids (`evicted_events`, only those a survivor still names), so `verify()` counts a gap as `Replay.trims`; a genuine `PrevMismatch` still reports.
-- Rules (T-133): four Rust detectors in `detect::rules` + `rules/detection/*.toml` (ADR-0008); the YAML parser,
-  matcher and sequence engine are gone. `detect::run(events)` runs the shipped set; `Tier` lives in `rules`.
+- Rules (T-133): four Rust detectors in `detect::rules` + `rules/detection/*.toml` (ADR-0008); the YAML parser, matcher and sequence engine are gone; `Tier` lives in `rules`.
 - `handle_request` refuses `token: None` (`missing token`) and a wrong token (`invalid token`); nothing is exempt.
 - `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`); `publish` holds ≤ 8192, drops the oldest.
 - Fake homes: `tests/fixtures/homes/<family>/` (6); `agenthound agents` scans `$HOME`/`--home`, sorted, nothing when empty, `version` `-` (T-013).
