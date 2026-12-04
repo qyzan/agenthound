@@ -9,16 +9,18 @@
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-132 | runtime: fake home → file sink, end to end | M | queued |
+
 
 ## Next
 
-1. Spikes T-090 → T-091 → T-093, after T-132; they may run on this machine (redacted payloads only).
-2. T-133 after the spikes: replace the YAML rule engine with detectors + TOML (ADR-0008 accepted).
+1. Spikes T-090 → T-091 → T-093; they may run on this machine (redacted payloads only).
+2. T-133 after T-132: replace the YAML rule engine with detectors + TOML (ADR-0008 accepted).
 
 ## Blocked
 
-— (rename decided 2026-12-04: keep `agenthound`; the PyPI/GitHub collision is accepted, so T-064 ships on your word).
+- T-132 (e2e relay → sink): nothing emits `config.change`, and `core::Event` cannot carry `file`/
+  `delta`; needs ADR-0009 (proposed) plus a config-sensor card. T-133 waits on it.
+- Rename decided 2026-12-04: keep `agenthound`; the PyPI/GitHub collision is accepted (T-064).
 
 ## Done (last 5)
 
