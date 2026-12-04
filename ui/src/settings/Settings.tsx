@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 
 import { ipcSettings, type SettingsBackend, type SettingsSnapshot } from "./backend";
+import { familyLabel, type AgentFamily } from "./families";
 import { previewPayload, type PrivacyLevel } from "./privacy";
 import {
     CHANNEL_PLATFORMS,
@@ -286,6 +287,7 @@ function Widget({ control, value, disabled, backend, save, values, privacyLevel 
                     label={control.label}
                     placeholder={control.placeholder ?? ""}
                     items={Array.isArray(value) ? (value as string[]) : []}
+                    families={control.families}
                     disabled={disabled}
                     onChange={items => save(control.key, items)}
                 />
@@ -408,16 +410,20 @@ function ListEditor({
     label,
     placeholder,
     items,
+    families = [],
     disabled,
     onChange,
 }: {
     label: string;
     placeholder: string;
     items: string[];
+    families?: AgentFamily[];
     disabled: boolean;
     onChange: (items: string[]) => void;
 }) {
     const [text, setText] = useState("");
+    const [picked, setPicked] = useState(families[0]?.family ?? "");
+    const chosen = families.find(entry => entry.family === picked);
     return (
         <div>
             <ul style={{ margin: "0 0 0.25rem 1rem", padding: 0, fontSize: "0.85rem" }}>
@@ -434,6 +440,33 @@ function ListEditor({
                     </li>
                 ))}
             </ul>
+            {families.length > 0 && (
+                <div style={{ display: "flex", gap: "0.25rem", marginBottom: "0.25rem" }}>
+                    {/* The seeded families are pickers, not values: only the id is written, so the
+                        paths shown here never change what the scan reads (T-140). */}
+                    <select
+                        aria-label={`${label} families`}
+                        value={picked}
+                        disabled={disabled}
+                        onChange={event => setPicked(event.target.value)}
+                    >
+                        {families.map(entry => (
+                            <option key={entry.family} value={entry.family}>
+                                {familyLabel(entry)}
+                            </option>
+                        ))}
+                    </select>
+                    <button
+                        aria-label={`add selected ${label} family`}
+                        disabled={disabled || chosen === undefined || items.includes(picked)}
+                        onClick={() => {
+                            if (chosen && !items.includes(chosen.family)) onChange([...items, chosen.family]);
+                        }}
+                    >
+                        Add family
+                    </button>
+                </div>
+            )}
             <input
                 aria-label={`add ${label}`}
                 placeholder={placeholder}

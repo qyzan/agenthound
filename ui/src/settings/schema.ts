@@ -5,6 +5,8 @@
 // `unavailable` marks a control the build cannot back yet (§3.1 rule 5: privilege and v0.3 work
 // are shown, not silently requested). It is shown with its reason, never as a working toggle.
 
+import { AGENT_FAMILIES, type AgentFamily } from "./families";
+
 export type Source = "default" | "file" | "env" | "policy";
 
 export type GroupId =
@@ -50,6 +52,8 @@ export interface Control {
     /** §3.1 rule 2: one line saying what the value does. */
     consequence: string;
     options?: Option[];
+    /** A `list` control's seeded pickers (T-140): the value written is the family id only. */
+    families?: AgentFamily[];
     placeholder?: string;
     /** Why the control cannot be used in this build. */
     unavailable?: string;
@@ -184,6 +188,7 @@ export const CONTROLS: Control[] = [
         group: "monitoring",
         kind: "list",
         placeholder: "claude-code",
+        families: AGENT_FAMILIES,
         consequence: "Families listed here are expected, so their presence is not a finding.",
     },
     {

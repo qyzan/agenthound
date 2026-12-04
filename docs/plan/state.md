@@ -3,18 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-141 done, T-142 filed; board 94/96)
+**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-140 done, T-142 queued; board 95/96)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-140 | Settings: seeded agent families as picker options | M | queued |
+| T-142 | §7 config collector: posture beyond `ok 0` | M | queued |
 
 ## Next
 
-1. T-140 (UI picker + custom entry).
-2. T-142 (§7's config collector: today a real scan scores every agent `ok 0`).
+1. T-142 (§7's config collector: today a real scan scores every agent `ok 0`).
 
 ## Blocked
 
@@ -24,6 +23,7 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-140 | settings: 17 seeded families as allowlist pickers | 2026-12-04 |
 | T-141 | inventory: Freebuff family (`~/.config/manicode`) | 2026-12-04 |
 | T-091b | xtask: Codex hook row (Bash, apply_patch, fail-open) | 2026-12-04 |
 | T-091a | xtask: live hook payloads and measured fail-open | 2026-12-04 |
@@ -62,7 +62,7 @@
 - A11y + memory (T-056): `?` sheet, Escape + focus return, named controls, no px sizes; 125.1/80.5/0 MB open/tray/closed vs 150/90/0, hidden freezes the webview (`WEBKIT_DISABLE_DMABUF_RENDERER=1`).
 - Doctor (T-055): static matrix + daemon report; unreported = `unavailable`; one copy-paste fix per gap.
 - Timeline/Incident (T-053): rows expand to evidence ids, gaps inline; the incident shows five lines, tier/score/threshold, evidence, reversible remediation. No daemon methods.
-- Settings (T-052): one entry per §3 key; effective value + `source` always shown; invalid windows rejected before `settings.set`; delete-all typed; secrets masked.
+- Settings (T-052): one entry per §3 key; effective value + `source` always shown; invalid windows rejected before `settings.set`; delete-all typed; secrets masked. The allowlist (T-140) offers the 17 seeded families as pickers with display name + default dirs, writes the family id only, and still takes a typed custom id.
 - Shell (T-050): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; token `<socket>.token` `0600`; one shell per session (needs GTK/WebKit headers).
 - Watch rate (T-094): npm install 2.9k events/s (6x the 500/s trigger, peak 14.9k/s, 1.2k paths), cargo ~100/s, editor 203/s; debounce folds 67/58/95 % at depth 6 but not the aggregate.
 - ADR-0009 landed (T-134): `Event.extras` (`#[serde(flatten)]`) goes through `set_extra`, which refuses the 13 envelope names; chain and redaction covered it. `sensor-config` (T-135) polls settings files every 250 ms; first read = baseline, one `config.change` row per changed leaf, `file` folded to `~/…`.

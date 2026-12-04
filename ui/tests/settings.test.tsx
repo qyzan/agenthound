@@ -2,11 +2,14 @@
 // privacy preview. §10 "settings round-trip" and "privacy preview" gates, at the window's edge.
 
 import React from "react";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Settings } from "../src/settings/Settings";
 import type { SettingsBackend, SettingsSnapshot } from "../src/settings/backend";
+import { AGENT_FAMILIES, familyLabel } from "../src/settings/families";
 import { CONTROLS, GROUPS, RETENTION_CLASSES } from "../src/settings/schema";
 
 afterEach(cleanup);
@@ -54,6 +57,22 @@ function fakeBackend(overrides: Partial<SettingsBackend> = {}): SettingsBackend 
 }
 
 const text = () => document.body.textContent ?? "";
+
+/** The seeded signatures on disk, so the picker table cannot drift from `rules/agents/*.toml`. */
+function seededFamilies(): { family: string; display: string; paths: string[] }[] {
+    const dir = join("..", "rules", "agents");
+    return readdirSync(dir)
+        .filter(name => name.endsWith(".toml"))
+        .map(name => {
+            const source = readFileSync(join(dir, name), "utf8");
+            const family = /^\[family\.([^\]]+)\]/m.exec(source)?.[1];
+            const display = /^display = "([^"]*)"/m.exec(source)?.[1];
+            const dirs = /^config_dirs = \[([^\]]*)\]/m.exec(source)?.[1] ?? "";
+            expect(family, `${name} has no [family.*] table`).toBeTruthy();
+            expect(display, `${name} has no display name`).toBeTruthy();
+            return { family: family as string, display: display as string, paths: [...dirs.matchAll(/"([^"]*)"/g)].map(match => match[1]) };
+        });
+}
 
 describe("settings", () => {
     it("settings_renders_every_key_of_the_spec", async () => {
@@ -159,5 +178,68 @@ describe("settings", () => {
         expect(alert.textContent).toContain("not running inside the agenthound shell");
         expect(text()).toContain("Settings unavailable");
         expect(container.querySelectorAll("[data-key]")).toHaveLength(0);
+    });
+
+    it("settings_inventory_allow_offers_every_seeded_family", async () => {
+        // T-140: the picker is the signature DB, not a second list that can drift from it.
+        const seeded = seededFamilies();
+        expect(seeded).toHaveLength(17);
+        expect(AGENT_FAMILIES.map(entry => entry.family).sort()).toEqual(
+            seeded.map(entry => entry.family).sort(),
+        );
+        for (const entry of seeded) {
+            const mirrored = AGENT_FAMILIES.find(other => other.family === entry.family);
+            expect(mirrored, `${entry.family} is missing from the picker`).toBeTruthy();
+            expect(mirrored?.display).toBe(entry.display);
+            expect(mirrored?.paths).toEqual(entry.paths);
+        }
+        expect(AGENT_FAMILIES.find(entry => entry.family === "freebuff")?.paths).toEqual([
+            "~/.config/manicode",
+        ]);
+
+        render(<Settings backend={fakeBackend()} />);
+        const picker = (await screen.findByLabelText("Agent allowlist families")) as HTMLSelectElement;
+        const options = Array.from(picker.options);
+        expect(options).toHaveLength(17);
+        for (const entry of AGENT_FAMILIES) {
+            const option = options.find(candidate => candidate.value === entry.family);
+            expect(option, `${entry.family} is not offered`).toBeTruthy();
+            expect(option?.textContent).toBe(familyLabel(entry));
+        }
+    });
+
+    it("settings_inventory_allow_adds_a_family_and_still_takes_a_typed_entry", async () => {
+        const backend = fakeBackend();
+        render(<Settings backend={backend} />);
+        const picker = await screen.findByLabelText("Agent allowlist families");
+
+        fireEvent.change(picker, { target: { value: "freebuff" } });
+        fireEvent.click(screen.getByRole("button", { name: "add selected Agent allowlist family" }));
+        await waitFor(() => expect(backend.set).toHaveBeenCalledWith("inventory.allow", ["freebuff"]));
+
+        // A custom install is still reachable: the free-text entry keeps working.
+        const input = screen.getByLabelText("add Agent allowlist");
+        fireEvent.change(input, { target: { value: "acme-agent" } });
+        fireEvent.keyDown(input, { key: "Enter" });
+        await waitFor(() =>
+            expect(backend.set).toHaveBeenCalledWith("inventory.allow", ["freebuff", "acme-agent"]),
+        );
+        expect(text()).toContain("acme-agent");
+    });
+
+    it("settings_inventory_allow_writes_only_the_family_id", async () => {
+        const backend = fakeBackend();
+        render(<Settings backend={backend} />);
+        const picker = await screen.findByLabelText("Agent allowlist families");
+        fireEvent.change(picker, { target: { value: "cursor" } });
+        fireEvent.click(screen.getByRole("button", { name: "add selected Agent allowlist family" }));
+
+        await waitFor(() => expect(backend.set).toHaveBeenCalledTimes(1));
+        const [key, value] = vi.mocked(backend.set).mock.calls[0];
+        expect(key).toBe("inventory.allow");
+        // The default paths are shown next to the name, never written: picking a family cannot
+        // change a single thing the scan reads.
+        expect(value).toEqual(["cursor"]);
+        expect(JSON.stringify(value)).not.toContain("~");
     });
 });
