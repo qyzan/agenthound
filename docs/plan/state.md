@@ -9,12 +9,12 @@
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-091 | spike: capture Claude/Codex hook payloads | S | next (needs `claude /login`, Codex) |
+| T-091 | spike: capture Claude/Codex hook payloads | S | blocked (OAuth expired, no Codex) |
 
 ## Next
 
-1. T-137 waits on ADR-0010 (posture score semantics), then T-091 after a `claude /login` and a
-   Codex install: capture the tool payloads.
+1. Nothing is queued. T-137 waits on ADR-0010 (posture score semantics); T-091 waits on
+   `claude /login` and a Codex install.
 
 ## Blocked
 
