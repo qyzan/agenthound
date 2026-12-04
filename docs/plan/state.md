@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-139 done; board 93/94)
+**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-141 done; board 94/95)
 
 ## Now
 
@@ -23,7 +23,7 @@
 
 | ID | Task | Date |
 |---|---|---|
-| T-139 | inventory: sixteen seeded families, Cursor CLI surface | 2026-12-04 |
+| T-141 | inventory: Freebuff family (`~/.config/manicode`) | 2026-12-04 |
 | T-091b | xtask: Codex hook row (Bash, apply_patch, fail-open) | 2026-12-04 |
 | T-091a | xtask: live hook payloads and measured fail-open | 2026-12-04 |
 | T-137 | daemon: `status.get` reports the worst agent's posture | 2026-12-04 |
@@ -42,8 +42,8 @@
 - Rules (T-133): four Rust detectors in `detect::rules` + `rules/detection/*.toml` (ADR-0008); the YAML parser, matcher and sequence engine are gone; `Tier` lives in `rules`.
 - `handle_request` refuses `token: None` (`missing token`) and a wrong token (`invalid token`); nothing is exempt.
 - `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`); `publish` holds ≤ 8192, drops the oldest.
-- Fake homes: `tests/fixtures/homes/<family>/` (16); `agenthound agents` scans `$HOME`/`--home`, sorted, `version` `-` (T-013).
-- Families (T-139): sixteen signatures in `rules/agents/`; Cursor is cli+ide (`agent`, `~/.cursor/cli-config.json`),
+- Fake homes: `tests/fixtures/homes/<family>/` (17); `agenthound agents` scans `$HOME`/`--home`, sorted, `version` `-` (T-013).
+- Families (T-139/T-141): seventeen signatures in `rules/agents/` (incl. `freebuff` at `~/.config/manicode`); Cursor is cli+ide (`agent`, `~/.cursor/cli-config.json`),
   Antigravity `agy` reads `~/.gemini/antigravity-cli`, and Gemini Code Assist for individuals was retired (2026-12),
   so `gemini-cli` may hold no credential. `scan_cargo_bin` walks only `.cargo/bin`; `agents` also lists fixed system
   dirs, so tests scope to the home (a host with `/usr/bin/cursor` has one extra row).

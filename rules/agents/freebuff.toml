@@ -1,0 +1,20 @@
+version = 4
+updated = "2026-12-04"
+
+# Freebuff CLI installs from npm as `freebuff` and keeps everything under `~/.config/manicode`
+# (not `~/.freebuff`): transcripts, run state and prompt history in `projects/<project>/chats/`
+# and the bearer token in `credentials.json` (0600, or the OS keychain). `FREEBUFF_CONFIG_DIR`
+# moves the whole directory. The desktop app shares the same agent, so both surfaces count.
+[family.freebuff]
+display = "Freebuff"
+vendor = "Freebuff"
+surfaces = ["cli", "desktop"]
+binaries = ["freebuff"]
+process_patterns = ["(^|/)freebuff$"]
+config_dirs = ["~/.config/manicode"]
+config_files = ["~/.config/manicode/credentials.json", "~/.config/manicode/config.json"]
+credential_files = ["~/.config/manicode/credentials.json"]
+env_markers = ["FREEBUFF_CONFIG_DIR", "CODEBUFF_API_KEY"]
+endpoints = ["freebuff.com", "codebuff.com"]
+auth_kinds = ["oauth"]
+version_cmd = ["freebuff", "--version"]

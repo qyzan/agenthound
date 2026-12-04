@@ -147,9 +147,12 @@ macOS variants, env overrides and endpoints.
 | `cline` | `cline` | `~/.cline/data/settings/` | cli + ide |
 | `windsurf` | — | `~/.codeium/windsurf/mcp_config.json` | ide |
 | `amp` | `amp` | `~/.config/amp/settings.json` | cli |
+| `freebuff` | `freebuff` | `~/.config/manicode/credentials.json` (`$FREEBUFF_CONFIG_DIR`) | cli + desktop |
 | `kiro` | `kiro-cli` | `~/.kiro/config.json` | cli + ide |
 | `aider` | `aider` | `.aider.conf.yml` (home or repo) | cli |
 | `ollama` | `ollama` | port 11434 | runtime |
+
+One path worth calling out: **Freebuff's config directory is `~/.config/manicode`**, not `~/.freebuff` — the CLI's transcripts, run state and `credentials.json` all live there, and the workspace marker `.freebuff/project-id` sits in the project instead.
 
 Two consequences of that table:
 

@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use inventory::{Install, Registry, scan_home};
 
 /// Families seeded in `rules/agents/` (`docs/inventory.md` §2).
-const FAMILIES: [&str; 16] = [
+const FAMILIES: [&str; 17] = [
     "claude-code",
     "codex",
     "cursor",
@@ -35,6 +35,7 @@ const FAMILIES: [&str; 16] = [
     "cline",
     "copilot-cli",
     "crush",
+    "freebuff",
     "goose",
     "kiro",
     "opencode",
