@@ -63,7 +63,7 @@ Rules:
 | `net.connect` | `dst.ip`, `dst.port`, `dst.sni|null` | net |
 | `net.egress` | `dst`, `bytes_out`, `bytes_in`, `duration_ms` | net |
 | `dns.query` | `name`, `qtype`, `resolver` | net |
-| `config.change` | `file`, `delta[{key, old, new}]` | config |
+| `config.change` | `file`, `delta[{key, old, new}]`, `keys[]`, `new_value` | config |
 | `credential.access` | `path`, `class`, `proc` | credential |
 | `pkg.install` | `manager`, `name`, `version`, `scripts[]` | package |
 | `pkg.script` | `manager`, `name`, `hook`, `pid` | package |

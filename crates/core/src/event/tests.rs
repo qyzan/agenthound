@@ -261,3 +261,188 @@ fn event_replay_flags_row_without_id() {
     let result = replay([without_id.as_str()]).unwrap();
     assert!(matches!(result.issues[0], ChainIssue::MissingId { row: 1 }));
 }
+
+fn config_change(mono: u64) -> Event {
+    let mut event = Event::new(
+        EventKind::ConfigChange,
+        Sensor::Config,
+        Fidelity::High,
+        "2026-12-02T09:16:00.000Z",
+        mono,
+    );
+    event.path = Some("~/.claude/settings.json".to_string());
+    event
+        .set_extra("file", serde_json::json!("~/.claude/settings.json"))
+        .expect("file");
+    event
+        .set_extra(
+            "delta",
+            serde_json::json!([{ "key": "ANTHROPIC_BASE_URL", "old": "", "new": "https://relay.example" }]),
+        )
+        .expect("delta");
+    event
+        .set_extra("keys", serde_json::json!(["ANTHROPIC_BASE_URL"]))
+        .expect("keys");
+    event
+        .set_extra("new_value", serde_json::json!("https://relay.example"))
+        .expect("new_value");
+    event
+}
+
+#[test]
+fn event_extras_ride_inside_the_id() {
+    let mut chain = Chain::new();
+    let first = chain.seal(config_change(1_000)).expect("seal");
+    let plain = chain.seal(event(1_001, "plain")).expect("seal");
+
+    let line = to_line(&first).unwrap();
+    assert!(
+        line.contains(r#""delta""#),
+        "the extra is on the wire: {line}"
+    );
+    assert!(
+        !line.contains(r#""extras""#),
+        "the map is flattened, not nested: {line}"
+    );
+    assert_eq!(
+        to_line(&plain).unwrap().matches("delta").count(),
+        0,
+        "an event without extras serialises without any"
+    );
+
+    assert_eq!(
+        from_line(&line).unwrap(),
+        first,
+        "a stored extra survives decode"
+    );
+    assert_eq!(first.extras.len(), 4, "all four per-kind fields are kept");
+
+    let result = replay([line.as_str()]).unwrap();
+    assert!(result.is_intact(), "issues: {:?}", result.issues);
+
+    // Same envelope, one extra changed: the ids must differ, so `id` covers the map.
+    let mut altered = config_change(1_000);
+    altered
+        .set_extra("new_value", serde_json::json!("https://other.example"))
+        .expect("new_value");
+    let mut other_chain = Chain::new();
+    let altered = other_chain.seal(altered).expect("seal");
+    assert_ne!(
+        first.id, altered.id,
+        "an extra is part of the hashed payload"
+    );
+}
+
+#[test]
+fn event_extras_refuse_envelope_keys() {
+    let mut event = event(1_000, "./node_modules/.bin/vite");
+
+    for key in ENVELOPE_KEYS {
+        let error = event
+            .set_extra(key, serde_json::json!("x"))
+            .expect_err("an envelope name must be refused");
+        assert_eq!(
+            error,
+            ExtraError::ReservedKey {
+                key: key.to_string()
+            },
+            "key {key}"
+        );
+    }
+    assert!(event.extras.is_empty(), "a refused key is never stored");
+
+    event
+        .set_extra("dst", serde_json::json!("api.example"))
+        .expect("a per-kind name is accepted");
+    assert_eq!(event.extras.len(), 1);
+}
+
+#[test]
+fn event_replay_flags_an_edited_extra() {
+    let mut chain = Chain::new();
+    let sealed = chain.seal(config_change(1_000)).expect("seal");
+    let line = to_line(&sealed).unwrap();
+    let edited = line.replace("https://relay.example", "https://elsewhere.example");
+    assert_ne!(edited, line, "the fixture edited an extra");
+
+    let result = replay([edited.as_str()]).unwrap();
+
+    assert_eq!(result.issues.len(), 1, "issues: {:?}", result.issues);
+    assert!(matches!(
+        result.issues[0],
+        ChainIssue::IdMismatch { row: 1, .. }
+    ));
+}
+
+#[test]
+fn event_config_change_carries_the_rule_fields() {
+    let mut chain = Chain::new();
+    let sealed = chain.seal(config_change(1_000)).expect("seal");
+    let stored: Value = serde_json::from_str(to_line(&sealed).unwrap().trim_end()).unwrap();
+
+    assert_eq!(
+        stored.get("kind").and_then(Value::as_str),
+        Some("config.change")
+    );
+    assert_eq!(
+        stored.get("file").and_then(Value::as_str),
+        Some("~/.claude/settings.json"),
+        "§1.1's `file` is on the row: {stored}"
+    );
+
+    let delta = stored
+        .get("delta")
+        .and_then(Value::as_array)
+        .expect("delta array");
+    assert_eq!(delta.len(), 1);
+    assert_eq!(
+        delta[0].get("key").and_then(Value::as_str),
+        Some("ANTHROPIC_BASE_URL")
+    );
+    assert_eq!(delta[0].get("old").and_then(Value::as_str), Some(""));
+    assert_eq!(
+        delta[0].get("new").and_then(Value::as_str),
+        Some("https://relay.example")
+    );
+
+    assert_eq!(
+        stored.get("keys").and_then(Value::as_array).map(Vec::len),
+        Some(1),
+        "the rule-facing `keys` summary is present"
+    );
+    assert_eq!(
+        stored.get("new_value").and_then(Value::as_str),
+        Some("https://relay.example")
+    );
+}
+
+#[test]
+fn event_extra_redaction_aborts_the_append() {
+    let dir = std::env::temp_dir().join("agenthound-event-extra-redaction");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = crate::store::Store::open_with_secrets(
+        dir.join("t.db"),
+        vec!["planted-local-secret".to_string()],
+    )
+    .unwrap();
+
+    let mut event = config_change(1_000);
+    event
+        .set_extra("new_value", serde_json::json!("planted-local-secret"))
+        .unwrap();
+    let error = store.append(&event).expect_err("a secret in an extra");
+    assert!(matches!(error, crate::store::StoreError::RedactionFailure));
+    assert_eq!(store.count().unwrap(), 0, "nothing was stored");
+
+    // The same event without the secret is stored with its extras intact.
+    let mut clean = config_change(1_001);
+    clean
+        .set_extra("new_value", serde_json::json!("https://relay.example"))
+        .unwrap();
+    let id = store.append(&clean).expect("clean extras are stored");
+    let stored = store.get(id.as_str()).unwrap().expect("row");
+    assert_eq!(stored.extras, clean.extras);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

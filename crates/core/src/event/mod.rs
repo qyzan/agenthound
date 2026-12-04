@@ -3,8 +3,9 @@
 //! One event is one JSON object; fields are additive and consumers ignore unknown keys.
 //! The envelope here is the part §1 fixes for every kind: identity (`id`, `prev`),
 //! ordering (`mono`, `ts`), provenance (`kind`, `sensor`, `fidelity`), and the fields the
-//! §1 example carries (`proc`, `path`, `class`, `secret_refs`, `bytes`). Per-kind extras
-//! (`dst`, `argv`, `delta`, …) are added by the sensor cards that emit them.
+//! §1 example carries (`proc`, `path`, `class`, `secret_refs`, `bytes`). Per-kind fields
+//! (`dst`, `argv`, `delta`, …) live in [`Event::extras`], one flattened map written through
+//! [`Event::set_extra`], which refuses an envelope name (ADR-0009).
 //!
 //! Canonical form: compact JSON, object keys sorted, `id` excluded from the hashed
 //! payload. Canonicalisation is done through an explicit `BTreeMap`, so it does not
@@ -18,6 +19,25 @@ pub use jsonl::{ChainIssue, Replay, from_line, replay, replay_with_evicted, to_l
 
 use std::collections::BTreeMap;
 use std::fmt;
+
+/// The names §1 fixes for the envelope. A flattened extra may not repeat one: serde merges
+/// the map into the same JSON object, so one copy would be hashed and the other stored
+/// (ADR-0009).
+pub const ENVELOPE_KEYS: [&str; 13] = [
+    "id",
+    "prev",
+    "ts",
+    "mono",
+    "kind",
+    "sensor",
+    "fidelity",
+    "proc",
+    "path",
+    "class",
+    "secret_refs",
+    "bytes",
+    "extras",
+];
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -51,8 +71,8 @@ impl fmt::Display for EventId {
 /// One event, as stored and as replayed.
 ///
 /// `id` is `None` until [`Chain::seal`] runs; `prev` is `None` only for the head of a
-/// chain.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// chain. Not `Eq`: the extras map carries [`Value`], which is only `PartialEq`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<EventId>,
@@ -75,6 +95,10 @@ pub struct Event {
     pub secret_refs: Vec<SecretRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bytes: Option<u64>,
+    /// Per-kind fields (§1.1), flattened into the same JSON object so the wire and stored
+    /// shapes stay flat and the id keeps covering them (ADR-0009).
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extras: BTreeMap<String, Value>,
 }
 
 impl Event {
@@ -98,9 +122,43 @@ impl Event {
             class: None,
             secret_refs: Vec::new(),
             bytes: None,
+            extras: BTreeMap::new(),
+        }
+    }
+
+    /// Attach a per-kind field (§1.1). An envelope name is refused rather than overwritten:
+    /// a duplicate key would be merged by serde, so the hashed object and the stored object
+    /// could disagree.
+    pub fn set_extra(&mut self, key: &str, value: Value) -> Result<(), ExtraError> {
+        if ENVELOPE_KEYS.contains(&key) {
+            return Err(ExtraError::ReservedKey {
+                key: key.to_string(),
+            });
+        }
+        self.extras.insert(key.to_string(), value);
+        Ok(())
+    }
+}
+
+/// Why an extra could not be attached.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExtraError {
+    /// The name belongs to the envelope ([`ENVELOPE_KEYS`]).
+    ReservedKey { key: String },
+}
+
+impl fmt::Display for ExtraError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ReservedKey { key } => write!(
+                formatter,
+                "'{key}' is an envelope field; per-kind fields go in extras"
+            ),
         }
     }
 }
+
+impl std::error::Error for ExtraError {}
 
 /// Event kinds from §1.1. The string form is the wire form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

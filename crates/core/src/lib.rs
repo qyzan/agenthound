@@ -9,8 +9,8 @@ pub mod settings;
 pub mod store;
 
 pub use event::{
-    Chain, ChainError, ChainIssue, Event, EventId, EventKind, Fidelity, Proc, ProcAgent, Replay,
-    SecretRef, Sensor,
+    Chain, ChainError, ChainIssue, Event, EventId, EventKind, ExtraError, Fidelity, Proc,
+    ProcAgent, Replay, SecretRef, Sensor,
 };
 pub use ipc::{IpcError, IpcServer, SessionToken, Status};
 pub use store::{RetentionClass, Store, StoreError};
