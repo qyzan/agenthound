@@ -10,6 +10,7 @@
 | ID | Task | Size | Status |
 |---|---|---|---|
 | T-145 | daemon: `mono` resets per process, so a restart over an existing store dies | M | ⬜ |
+| T-146 | ipc: the daemon implements `status.get` only; four screens answer `unknown method` | L | ⬜ |
 
 ## Next
 
