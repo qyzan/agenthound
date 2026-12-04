@@ -3,12 +3,14 @@
 //! T-128 moved it out of `main.rs` so `agenthound up` can share it (T-131). It starts
 //! `sensor-file` over the agent config directories and `sensor-process`, seals one `Event` per
 //! observation, appends it to the SQLite store, and keeps the alert delivery loop from
-//! T-042/T-043 running. The IPC socket is bound before any sensor starts, so it stays the
+//! T-042/T-043 running. T-129 put the detector in between: the stored events go through the rule
+//! set, and every `Finding` becomes one `AlertEnvelope` in the spool. The IPC socket is bound before any sensor starts, so it stays the
 //! readiness signal; serving it is T-130.
 //!
 //! Lifetime: the loop serves until shutdown. `AGENTHOUNDD_RUN_MS` keeps a bounded run for the
 //! idle-budget test (T-112) and is the only way the process exits on its own.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver};
@@ -17,9 +19,12 @@ use std::time::{Duration, Instant};
 use agenthound_core::settings::{Document, Settings, Sink, config_path};
 use agenthound_core::{Event, EventKind, Fidelity, IpcServer, Proc, Sensor, Store, StoreError};
 use alert::{
-    AlertEnvelope, AlertSink, BoundedSpool, DeliveryLoop, DeliveryStatus, FileSink, SpoolConfig,
+    AgentInfo, AlertEnvelope, AlertSink, BoundedSpool, Confidence, DeliveryLoop, DeliveryStatus,
+    FileSink, MachineInfo, PrivacyLevel, RuleRef, Severity, SpoolConfig, SubjectInfo,
 };
+use detect::{Finding, ParsedRule};
 use sensors::{FileEvent, ProcessEvent, ProcessEventType, SecretClass, SensorFile, SensorProcess};
+use serde_yaml::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -40,6 +45,8 @@ pub enum RuntimeError {
     Store { path: PathBuf, error: StoreError },
     Sink { path: PathBuf, error: String },
     Append { error: StoreError },
+    MissingEvent { id: String },
+    Encode { error: String },
 }
 
 impl std::fmt::Display for RuntimeError {
@@ -56,6 +63,8 @@ impl std::fmt::Display for RuntimeError {
                 write!(formatter, "cannot open {}: {error}", path.display())
             }
             Self::Append { error } => write!(formatter, "cannot append event: {error}"),
+            Self::MissingEvent { id } => write!(formatter, "cannot read back event {id}"),
+            Self::Encode { error } => write!(formatter, "cannot encode event: {error}"),
         }
     }
 }
@@ -64,7 +73,7 @@ impl std::error::Error for RuntimeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Store { error, .. } | Self::Append { error } => Some(error),
-            Self::Sink { .. } => None,
+            Self::Sink { .. } | Self::MissingEvent { .. } | Self::Encode { .. } => None,
         }
     }
 }
@@ -77,6 +86,9 @@ pub struct RunConfig {
     pub alert_path: PathBuf,
     /// Directories watched by one `SensorFile` each. Empty is a valid run.
     pub watch_dirs: Vec<PathBuf>,
+    /// The rules the loop evaluates. Production passes [`detect::shipped_rules`]; a test passes
+    /// its own, so it can fire on an event the sensors actually emit.
+    pub rules: Vec<ParsedRule>,
     /// `None` runs without an IPC socket (tests); the daemon passes its socket.
     pub socket_path: Option<PathBuf>,
     /// `None` serves until the process is stopped.
@@ -106,6 +118,7 @@ impl RunConfig {
             store_path: base.join("events.db"),
             alert_path: alert_log_path(&settings, &base),
             watch_dirs,
+            rules: detect::shipped_rules(),
             socket_path,
             run_for: run_lifetime(),
         }
@@ -165,9 +178,14 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     let started = Instant::now();
     let deadline = config.run_for.map(|window| started + window);
     let mut appended = 0usize;
+    // The events this run appended, in order: the stream `detect::run` sees. It is not bounded
+    // yet; a detection window is a later card, so a long run keeps its own events in memory.
+    let mut observed: Vec<Value> = Vec::new();
+    let mut alerted: HashSet<String> = HashSet::new();
     loop {
-        appended += drain_files(&file_rx, &store)?;
-        appended += drain_processes(&process_rx, &store)?;
+        appended += drain_files(&file_rx, &store, &mut observed)?;
+        appended += drain_processes(&process_rx, &store, &mut observed)?;
+        detect_into(&config.rules, &observed, &mut alerted, &mut delivery);
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         // Quiet hours need a local wall clock; it is not wired yet, and `None` leaves that
         // check off (digest batching does not depend on it).
@@ -187,26 +205,201 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
 }
 
 /// One event per observation: the file sensor reports a path once and on each stamp change.
-fn drain_files(rx: &Receiver<FileEvent>, store: &Store) -> Result<usize, RuntimeError> {
+fn drain_files(
+    rx: &Receiver<FileEvent>,
+    store: &Store,
+    observed: &mut Vec<Value>,
+) -> Result<usize, RuntimeError> {
     let mut appended = 0;
     while let Ok(event) = rx.try_recv() {
-        store
+        let id = store
             .append(&file_event(&event))
             .map_err(|error| RuntimeError::Append { error })?;
+        observed.push(stored_event(store, &id)?);
         appended += 1;
     }
     Ok(appended)
 }
 
-fn drain_processes(rx: &Receiver<ProcessEvent>, store: &Store) -> Result<usize, RuntimeError> {
+fn drain_processes(
+    rx: &Receiver<ProcessEvent>,
+    store: &Store,
+    observed: &mut Vec<Value>,
+) -> Result<usize, RuntimeError> {
     let mut appended = 0;
     while let Ok(event) = rx.try_recv() {
-        store
+        let id = store
             .append(&process_event(&event))
             .map_err(|error| RuntimeError::Append { error })?;
+        observed.push(stored_event(store, &id)?);
         appended += 1;
     }
     Ok(appended)
+}
+
+/// The stored row, as the detector reads it: the sealed event with its id and chain link.
+fn stored_event(store: &Store, id: &agenthound_core::EventId) -> Result<Value, RuntimeError> {
+    let event = store
+        .get(id.as_str())
+        .map_err(|error| RuntimeError::Append { error })?
+        .ok_or_else(|| RuntimeError::MissingEvent {
+            id: id.as_str().to_string(),
+        })?;
+    serde_yaml::to_value(&event).map_err(|error| RuntimeError::Encode {
+        error: error.to_string(),
+    })
+}
+
+/// Feed every stored event of this run through the rule set and spool one envelope per firing.
+///
+/// `detect::run` reports one finding per rule per call, so a rule already spooled is skipped: the
+/// next tick must not repeat an alert the delivery loop has not sent yet.
+fn detect_into(
+    rules: &[ParsedRule],
+    events: &[Value],
+    alerted: &mut HashSet<String>,
+    delivery: &mut DeliveryLoop<FileAlertSink>,
+) {
+    for finding in detect::run(rules, events) {
+        if alerted.contains(&finding.rule) {
+            continue;
+        }
+        let envelope = envelope_from(&finding, events);
+        match delivery.manager.spool.enqueue(envelope) {
+            Ok(()) => {
+                alerted.insert(finding.rule.clone());
+            }
+            Err(error) => {
+                eprintln!("agenthoundd: spool rejected {}: {error}", finding.rule);
+            }
+        }
+    }
+}
+
+/// One finding as one envelope (`docs/alerting.md` §4).
+///
+/// `Finding` carries the rule facts and the evidence ids; the agent, subject and machine blocks
+/// come from the stored events and this host. What the events do not carry is `-` rather than a
+/// guess: `install`, `binary_hash` and the rule version are not on the event schema yet.
+fn envelope_from(finding: &Finding, events: &[Value]) -> AlertEnvelope {
+    let evidence: Vec<&Value> = events
+        .iter()
+        .filter(|event| {
+            event
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| finding.evidence.iter().any(|cited| cited == id))
+        })
+        .collect();
+
+    let agent = evidence
+        .iter()
+        .find_map(|event| event.get("proc").and_then(|proc| proc.get("agent")));
+    let alert_id = finding
+        .evidence
+        .last()
+        .cloned()
+        .unwrap_or_else(|| format!("{}-{}", finding.rule, mono_now()));
+
+    AlertEnvelope {
+        schema: alert::ENVELOPE_SCHEMA.to_string(),
+        alert_id: alert_id.clone(),
+        // Episode merge (§6) is not wired: one finding is one incident for now.
+        incident_id: alert_id,
+        created_at: now_ts(),
+        severity: severity_named(&finding.severity),
+        score: u32::try_from(finding.score).unwrap_or(0).min(100),
+        tier: finding.tier.clone(),
+        confidence: confidence_for(&finding.tier),
+        rule: RuleRef {
+            id: finding.rule.clone(),
+            // The YAML rule has no version field; the shipped set is v1.
+            version: 1,
+        },
+        title: finding.title.clone(),
+        agent: AgentInfo {
+            family: agent
+                .and_then(|agent| agent.get("family"))
+                .and_then(Value::as_str)
+                .unwrap_or("-")
+                .to_string(),
+            version: agent
+                .and_then(|agent| agent.get("version"))
+                .and_then(Value::as_str)
+                .unwrap_or("-")
+                .to_string(),
+            install: "-".to_string(),
+            binary_hash: "-".to_string(),
+        },
+        subject: subject_from(&evidence),
+        evidence: finding.evidence.clone(),
+        // The rules carry no action list yet (§7 "do next" is rule data, not a renderer choice).
+        actions: Vec::new(),
+        privacy: PrivacyLevel::Minimal,
+        machine: MachineInfo {
+            host: std::env::var("HOSTNAME")
+                .ok()
+                .filter(|host| !host.is_empty())
+                .unwrap_or_else(|| "-".to_string()),
+            os: std::env::consts::OS.to_string(),
+            ah_version: env!("CARGO_PKG_VERSION").to_string(),
+        },
+    }
+}
+
+/// Where the alert happened: a path when the evidence names one, else the first event's kind.
+fn subject_from(evidence: &[&Value]) -> SubjectInfo {
+    for event in evidence {
+        if let Some(path) = event.get("path").and_then(Value::as_str) {
+            return SubjectInfo {
+                kind: "path".to_string(),
+                value: path.to_string(),
+                first_seen: event_ts(event),
+                allowlisted: false,
+            };
+        }
+    }
+
+    SubjectInfo {
+        kind: "event".to_string(),
+        value: evidence
+            .first()
+            .and_then(|event| event.get("kind"))
+            .and_then(Value::as_str)
+            .unwrap_or("-")
+            .to_string(),
+        first_seen: evidence
+            .first()
+            .map(|event| event_ts(event))
+            .unwrap_or_default(),
+        allowlisted: false,
+    }
+}
+
+fn event_ts(event: &Value) -> String {
+    event
+        .get("ts")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn severity_named(name: &str) -> Severity {
+    match name {
+        "critical" => Severity::Critical,
+        "high" => Severity::High,
+        "medium" => Severity::Medium,
+        _ => Severity::Low,
+    }
+}
+
+/// §4: `Certain` (D1), `Likely` (D2/D3), `Possible` (D4).
+fn confidence_for(tier: &str) -> Confidence {
+    match tier {
+        "D1" => Confidence::Certain,
+        "D4" => Confidence::Possible,
+        _ => Confidence::Likely,
+    }
 }
 
 /// A path change, with its retention class. The sensor polls, so fidelity is `Medium`; it never

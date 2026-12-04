@@ -3,13 +3,12 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 code complete; M6.5 runtime wiring open · **Updated:** 2026-12-04 (T-128 done; runtime first; name kept)
+**Milestone:** M0–M6 code complete; M6.5 runtime wiring open · **Updated:** 2026-12-04 (T-129 done; detect stage live)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-129 | runtime: detector → envelope → spool | M | queued |
 | T-130 | runtime: IPC accept loop and a live `status.get` | M | queued |
 | T-131 | runtime: `agenthound up --headless` | M | queued |
 | T-132 | runtime: fake home → file sink, end to end | M | queued |
@@ -27,11 +26,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-129 | daemon: a stored event that fires a rule becomes an envelope in the spool | 2026-12-04 |
 | T-128 | daemon: the run loop starts the sensors and appends their events to the store | 2026-12-04 |
 | T-127 | detect: a field with two operators is an `InvalidField` instead of keeping the first | 2026-12-04 |
 | T-126 | detect: a non-list `any_of`/`one_of`/`all_of` is a typed `NotASequence` error, not a widened clause | 2026-12-04 |
 | T-125 | store: a row bigger than the budget is evicted alone, so a huge event cannot wedge the cap | 2026-12-04 |
-| T-124 | store: eviction records the ids a survivor names, so a trim replays as a trim, not a break | 2026-12-04 |
 
 ## Facts a resuming agent needs
 
@@ -48,6 +47,8 @@
 - `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`); `publish` holds ≤ 8192, drops the oldest.
 - Fake homes: `tests/fixtures/homes/<family>/` (6); `agenthound agents` scans `$HOME`/`--home`, sorted, nothing when empty, `version` `-` (T-013).
 - `agenthoundd` binds its IPC socket before the delivery loop (readiness; `AGENTHOUNDD_SOCKET`).
+- Detect stage (T-129): each tick reads rows back and runs `detect::run` over this run's events; one envelope per new
+  finding enters the spool (`install`/`binary_hash` `-`, version `1`, incident = alert id, no actions; rules embedded).
 - Sensors: `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, `net.sample_gap`);
   `sensor-file` reports a path once then on a stamp change, ≤ 1 per 200 ms (`.env`/creds `Secret`
   30 d, agent config `D1`, else `Raw`); `sensor-process` polls `/proc` every 1 s, prefers netlink.

@@ -25,6 +25,8 @@ struct SeqState {
     started: bool,
     /// Occurrences counted per non-absent step index, for repeating steps
     repeats: HashMap<usize, u32>,
+    /// Ids of the events this sequence has matched so far, in order
+    evidence: Vec<String>,
 }
 
 impl SeqState {
@@ -37,6 +39,7 @@ impl SeqState {
             absent_occurred: false,
             started: false,
             repeats: HashMap::new(),
+            evidence: Vec::new(),
         }
     }
 
@@ -54,6 +57,7 @@ impl SeqState {
         self.absent_occurred = false;
         self.started = false;
         self.repeats.clear();
+        self.evidence.clear();
     }
 }
 
@@ -76,8 +80,16 @@ impl SequenceMatcher {
 
     /// Feed an event to the matcher. Returns rule ids that fired as a result.
     pub fn feed(&mut self, event: &Value) -> Vec<String> {
+        self.feed_detailed(event)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// Feed an event, returning each fired rule with the ids of the events it matched.
+    pub fn feed_detailed(&mut self, event: &Value) -> Vec<(String, Vec<String>)> {
         let ts = event.get("mono").and_then(|v| v.as_u64()).unwrap_or(0);
-        let mut fired = Vec::new();
+        let mut fired: Vec<(String, Vec<String>)> = Vec::new();
 
         for rule in &self.rules {
             let steps = match &rule.steps {
@@ -131,6 +143,7 @@ impl SequenceMatcher {
                 {
                     state.started = true;
                     state.first_ts = ts;
+                    record_evidence(state, event);
                     // A repeating first step counts its own occurrences, so a rule whose
                     // only step repeats can still reach its threshold.
                     if first_step.repeat == 0 || state.occurrence(0, first_step.repeat) {
@@ -145,7 +158,7 @@ impl SequenceMatcher {
                     && !state.absent_occurred
                 {
                     state.fired = true;
-                    fired.push(rule.id.clone());
+                    fired.push((rule.id.clone(), state.evidence.clone()));
                 }
                 continue;
             }
@@ -155,7 +168,7 @@ impl SequenceMatcher {
                 // Window closed. Fire if complete.
                 if state.required_matched >= state.total_required && !state.absent_occurred {
                     state.fired = true;
-                    fired.push(rule.id.clone());
+                    fired.push((rule.id.clone(), state.evidence.clone()));
                 }
                 // Reset and try to start new sequence with this event
                 state.reset();
@@ -165,6 +178,7 @@ impl SequenceMatcher {
                 {
                     state.started = true;
                     state.first_ts = ts;
+                    record_evidence(state, event);
                     // A repeating first step counts its own occurrences, so a rule whose
                     // only step repeats can still reach its threshold.
                     if first_step.repeat == 0 || state.occurrence(0, first_step.repeat) {
@@ -182,7 +196,7 @@ impl SequenceMatcher {
                     && !state.absent_occurred
                 {
                     state.fired = true;
-                    fired.push(rule.id.clone());
+                    fired.push((rule.id.clone(), state.evidence.clone()));
                 }
                 continue;
             }
@@ -201,6 +215,7 @@ impl SequenceMatcher {
                         // Accumulate occurrences; advance only once the step's count is met.
                         if next_step.repeat == 0 || state.occurrence(index, next_step.repeat) {
                             state.required_matched += 1;
+                            record_evidence(state, event);
                         }
                     } else {
                         // Check if event matches a later non-absent step (skip)
@@ -211,6 +226,7 @@ impl SequenceMatcher {
                         {
                             if step_matches(step, event) {
                                 state.required_matched = i + 1;
+                                record_evidence(state, event);
                                 break;
                             }
                         }
@@ -227,7 +243,7 @@ impl SequenceMatcher {
                 && !state.fired
             {
                 state.fired = true;
-                fired.push(rule.id.clone());
+                fired.push((rule.id.clone(), state.evidence.clone()));
             }
         }
 
@@ -268,6 +284,15 @@ impl SequenceMatcher {
             }
         }
         fired
+    }
+}
+
+/// Remember the event an advanced step consumed, so the finding can cite it.
+fn record_evidence(state: &mut SeqState, event: &Value) {
+    if let Some(id) = event.get("id").and_then(Value::as_str)
+        && !state.evidence.iter().any(|seen| seen == id)
+    {
+        state.evidence.push(id.to_string());
     }
 }
 

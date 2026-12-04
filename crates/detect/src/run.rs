@@ -6,8 +6,28 @@
 
 use serde_yaml::Value;
 
-use crate::parser::{ParsedRule, evaluate_match_clause};
+use crate::parser::{ParsedRule, evaluate_match_clause, parse_rule};
 use crate::sequence::SequenceMatcher;
+
+/// The rules that ship with the binary (`rules/detection/*.yaml`).
+///
+/// Embedded rather than read from disk: the daemon has no rule-bundle path yet
+/// (`detection-spec.md` §8 step 6), so the four v0.1 rules travel with the code that ships them.
+const SHIPPED_RULES: [&str; 4] = [
+    include_str!("../../../rules/detection/AI-EXF-014.yaml"),
+    include_str!("../../../rules/detection/AI-MCP-001.yaml"),
+    include_str!("../../../rules/detection/AI-REL-001.yaml"),
+    include_str!("../../../rules/detection/AI-SUP-003.yaml"),
+];
+
+/// The shipped rule set, parsed. A rule that cannot be parsed is a build defect, not a runtime
+/// condition: `cargo test -p detect` parses the same text.
+pub fn shipped_rules() -> Vec<ParsedRule> {
+    SHIPPED_RULES
+        .iter()
+        .map(|text| parse_rule(text).expect("a shipped rule must parse"))
+        .collect()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
@@ -16,6 +36,9 @@ pub struct Finding {
     pub tier: String,
     pub severity: String,
     pub score: i64,
+    /// Ids of the events that made this rule fire, in stream order. The alert envelope links
+    /// these so the user can audit the decision (§7).
+    pub evidence: Vec<String>,
 }
 
 impl Finding {
@@ -26,6 +49,7 @@ impl Finding {
             tier: rule.tier.to_string(),
             severity: rule.severity.clone(),
             score: rule.score.unwrap_or(0),
+            evidence: Vec::new(),
         }
     }
 }
@@ -33,7 +57,6 @@ impl Finding {
 /// Run every rule over the events, in stream order, and return the findings it produced.
 pub fn run(rules: &[ParsedRule], events: &[Value]) -> Vec<Finding> {
     let mut findings: Vec<Finding> = Vec::new();
-    let mut matched: Vec<String> = Vec::new();
     let event_rules: Vec<&ParsedRule> = rules.iter().filter(|rule| rule.on == "event").collect();
     let mut sequence = SequenceMatcher::new(rules.to_vec());
 
@@ -44,12 +67,13 @@ pub fn run(rules: &[ParsedRule], events: &[Value]) -> Vec<Finding> {
                 .as_ref()
                 .is_some_and(|clause| evaluate_match_clause(clause, event));
             if fires {
-                record(&mut findings, &mut matched, rule);
+                let evidence: Vec<String> = event_id(event).into_iter().collect();
+                record(&mut findings, rule, &evidence);
             }
         }
-        for id in sequence.feed(event) {
+        for (id, evidence) in sequence.feed_detailed(event) {
             if let Some(rule) = rules.iter().find(|rule| rule.id == id) {
-                record(&mut findings, &mut matched, rule);
+                record(&mut findings, rule, &evidence);
             }
         }
     }
@@ -58,10 +82,22 @@ pub fn run(rules: &[ParsedRule], events: &[Value]) -> Vec<Finding> {
     findings
 }
 
-fn record(findings: &mut Vec<Finding>, matched: &mut Vec<String>, rule: &ParsedRule) {
-    if matched.iter().any(|id| id == &rule.id) {
+/// Record one firing, keeping every evidence id the rule matched.
+fn record(findings: &mut Vec<Finding>, rule: &ParsedRule, evidence: &[String]) {
+    if let Some(finding) = findings.iter_mut().find(|finding| finding.rule == rule.id) {
+        for id in evidence {
+            if !finding.evidence.contains(id) {
+                finding.evidence.push(id.clone());
+            }
+        }
         return;
     }
-    matched.push(rule.id.clone());
-    findings.push(Finding::of(rule));
+
+    let mut finding = Finding::of(rule);
+    finding.evidence = evidence.to_vec();
+    findings.push(finding);
+}
+
+fn event_id(event: &Value) -> Option<String> {
+    event.get("id").and_then(Value::as_str).map(str::to_string)
 }
