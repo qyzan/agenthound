@@ -7,10 +7,10 @@ you should read only the parts a task names.
 ## Current state
 
 Design is complete; every card through M5 is implemented and verified by its own command.
-M6.5 (runtime wiring) is nearly closed: `agenthound up --headless` runs the sensors, detector,
-spool and IPC loop end to end, the event carries its per-kind fields (T-134) and the config
-sensor appends `config.change` rows (T-135); what is missing is the proof against a fake home
-(T-132). Live board:
+M6.5 (runtime wiring) is closed: `agenthound up --headless` runs the sensors, detector, spool and
+IPC loop end to end, the event carries its per-kind fields (T-134), the config sensor appends
+`config.change` rows (T-135), a settings write reaches the file sink in under 2 s (T-132), and
+the four shipped rules are Rust detectors plus TOML (T-133). Live board:
 [`docs/plan/state.md`](docs/plan/state.md).
 Task list: [`docs/plan/backlog.md`](docs/plan/backlog.md). Next task: the first row of
 **Now** on the board.

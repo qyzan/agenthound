@@ -161,7 +161,7 @@ delivery loop with no sensor, detector or accept loop — so no event ever becom
 | T-129 | M | T-128, T-032, T-040 | The loop feeds the stored events to `detect::run` with the shipped rules, then builds an `AlertEnvelope` from each `Finding` plus its episode — evidence ids, agent, subject, machine, which `Finding` does not carry today — and enqueues it in the `BoundedSpool` the delivery loop already drains; no finding, no envelope | detection-spec §6, `crates/detect/src/run.rs`, `crates/alert/src/lib.rs` | `cargo test -p daemon runtime_detect_` | ✅ |
 | T-130 | M | T-005, T-128 | The loop polls a non-blocking listener instead of blocking inside `accept` (the socket stays bound before the sensors start): `WouldBlock` falls through to the next tick, each connection is served through `handle_request` until it closes, publishes appended events into the 250 ms coalescer, sets `Status` from the live sensors and gaps, and removes the socket on shutdown | `docs/desktop.md` §5, ARCHITECTURE §4/§15, `crates/core/src/ipc/mod.rs` | `cargo test -p daemon runtime_ipc_` | ✅ |
 | T-131 | M | T-130, T-043 | `agenthound up --headless [--socket PATH] [--sink LIST]` calls `daemon::run` (T-128's library), so `contrib/agenthound.service`'s `ExecStart` is the real command; a socket that cannot bind exits nonzero and names the path, and `contrib/` is unchanged | `docs/alerting.md` §2, `crates/cli/src/main.rs`, `contrib/agenthound.service` | `cargo test -p cli up_` | ✅ |
-| T-132 | M | T-129, T-131, T-062 | End to end: scan `tests/fixtures/homes/claude-code/`, start `up --headless` on a temp socket, write the settings change that fires AI-REL-001, and see one line in the file sink within 2 s (verdict p99 budget) with no real paths; an unchanged home writes nothing | detection-spec §9, `tests/fixtures/homes/`, `docs/alerting.md` §4 | `cargo test -p daemon --test e2e` | ⛔ dep T-134, T-135 |
+| T-132 | M | T-129, T-131, T-062 | End to end: scan `tests/fixtures/homes/claude-code/`, start `up --headless` on a temp socket, write the settings change that fires AI-REL-001, and see one line in the file sink within 2 s (verdict p99 budget) with no real paths; an unchanged home writes nothing | detection-spec §9, `tests/fixtures/homes/`, `docs/alerting.md` §4 | `cargo test -p daemon --test e2e` | ✅ |
 
 ---
 
@@ -172,7 +172,9 @@ and the pipeline is unchanged until this lands.
 
 | ID | S | Dep | Deliverable | Read | Verify |
 |---|---|---|---|---|---|
-| T-133 | L | T-095, T-132 | ADR-0008 lands: the §3.1–§3.4 YAML engine becomes Rust detectors plus TOML data for the four shipped rules (AI-EXF-014, AI-MCP-001, AI-REL-001, AI-SUP-003), `detect::run` keeps its event-stream entry point, and the parser surface the rules no longer use is deleted; split the card before starting if both halves do not fit one turn | ADR-0008, detection-spec §3.1–§3.7, `rules/detection/` | `cargo test -p detect` | ⛔ dep T-132 |
+| T-133a | M | T-132 | The four shipped rules become Rust detectors plus `rules/detection/*.toml`; `detect::run(events)` keeps the event-stream entry point; the YAML rules are replaced | ADR-0008, detection-spec §3.1–§3.7 | `cargo test -p detect` | ✅ |
+| T-133b | S | T-133a | The parser, matcher and sequence engine the shipped rules no longer use are deleted, with their tests; `Tier` moves beside the detectors | ADR-0008 | `cargo test -p detect` | ✅ |
+| T-133 | L | T-095, T-132 | ADR-0008 lands: the §3.1–§3.4 YAML engine becomes Rust detectors plus TOML data for the four shipped rules (AI-EXF-014, AI-MCP-001, AI-REL-001, AI-SUP-003), `detect::run` keeps its event-stream entry point, and the parser surface the rules no longer use is deleted; split the card before starting if both halves do not fit one turn | ADR-0008, detection-spec §3.1–§3.7, `rules/detection/` | `cargo test -p detect` | ✅ split: T-133a ✅, T-133b ✅ |
 
 ---
 

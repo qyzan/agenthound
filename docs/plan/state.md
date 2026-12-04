@@ -3,18 +3,18 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 code complete; M6.5 closed except T-132 · **Updated:** 2026-12-04 (T-134/T-135 done; T-132 next)
+**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-132/T-133 done; T-136 next)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-132 | daemon: fake home → file sink, end to end (e2e) | M | queued |
-| T-133 | detect: the four shipped rules as Rust detectors + TOML (ADR-0008) | L | queued |
+| T-136 | daemon: `net.sample_gap` reaches `Status.gaps` and degrades the verdict | S | queued |
+| T-137 | daemon: `status.get` reports `posture` from the inventory scan | S | queued |
 
 ## Next
 
-1. T-136 (`net.sample_gap` → `Status.gaps`), T-137 (`posture` in `status.get`), T-138 (remote sinks).
+1. T-138 (remote sinks from the run loop).
 2. T-091 after a `claude /login` (and a Codex install): capture the tool payloads.
 
 ## Blocked
@@ -26,11 +26,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-133 | detect: four detectors + TOML, YAML engine deleted (ADR-0008) | 2026-12-04 |
+| T-132 | e2e: a settings write reaches the file sink in < 2 s | 2026-12-04 |
 | T-135 | config sensor: one `config.change` row per changed leaf | 2026-12-04 |
 | T-134 | core: per-kind fields ride inside `Event.extras` (ADR-0009) | 2026-12-04 |
 | T-093 | spike: the store holds ≈14.5 k events/s with a p99 of 0.12 ms | 2026-12-04 |
-| T-090 | spike: 250 ms sampling attributes 98 % of 200–800 ms connections at 2.7 % CPU | 2026-12-04 |
-| T-131 | cli: `agenthound up --headless` runs the daemon loop the unit calls | 2026-12-04 |
 
 ## Facts a resuming agent needs
 
@@ -42,14 +42,15 @@
   the oldest rows of the cheapest `class_days` class (raw → D3/D4 → D1/D2 → incidents), then trims the freelist;
   a row larger than the whole budget is evicted alone rather than skipped.
 - Cap eviction records evicted ids (`evicted_events`, only those a survivor still names), so `verify()` counts a gap as `Replay.trims`; a genuine `PrevMismatch` still reports.
-- Gate: unknown pids pass (lineage is attribution only); `Default` filters nothing; `parse_rule` rejects unknown predicates and a non-mapping `match:`; a non-list `any_of`/`one_of`/`all_of` is a `NotASequence` (T-126, empty list still adds no constraint — spec silent); two operators on one field are an `InvalidField` (T-127); `matches` is unanchored regex (ADR-0007, accepted).
+- Rules (T-133): four Rust detectors in `detect::rules` + `rules/detection/*.toml` (ADR-0008); the YAML parser,
+  matcher and sequence engine are gone. `detect::run(events)` runs the shipped set; `Tier` lives in `rules`.
 - `handle_request` refuses `token: None` (`missing token`) and a wrong token (`invalid token`); nothing is exempt.
 - `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`); `publish` holds ≤ 8192, drops the oldest.
 - Fake homes: `tests/fixtures/homes/<family>/` (6); `agenthound agents` scans `$HOME`/`--home`, sorted, nothing when empty, `version` `-` (T-013).
 - `agenthoundd` binds its socket before the sensors and polls it non-blocking each tick; `status.get` reports
   the started sensors, rows enter the 250 ms coalescer, shutdown removes socket + token (`AGENTHOUNDD_SOCKET`).
-- Detect stage (T-129): each tick reads rows back, runs `detect::run` over this run's events, and puts one
-  envelope per new finding into the spool (`install`/`binary_hash` `-`, version `1`, incident = alert id, rules embedded).
+- Detect stage (T-129): each tick reads rows back, runs `detect::run(events)` over this run's events, and puts
+  one envelope per new finding into the spool (`install`/`binary_hash` `-`, version `1`, incident = alert id).
 - Sensors: `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, `net.sample_gap`); `sensor-file` reports
   a path once then on a stamp change, ≤ 1 per 200 ms (`.env`/creds `Secret` 30 d, agent config `D1`, else `Raw`); `sensor-process` polls every 1 s, prefers netlink.
 - `append` rejects a sealed event with no `prev`; `open` resumes a stored head, or restarts at genesis if the last row has no id (`replay` flags it).
@@ -70,7 +71,7 @@
   envelope names; chain and redaction already covered it. `sensor-config` (T-135) polls the settings files every 250 ms,
   first read = baseline, one `config.change` row per changed/added/removed leaf, `file` folded to `~/…`.
 - Rule shape (T-095): rules fit as Rust + TOML; 13 of §3.1's constructs used, 9 unused. ADR-0008 accepted; T-133 does the swap.
-- Detonation (T-062): `rules/detection/*.yaml` (4 of v0.1) run through `detect::run`; §9's upload/model switch have no scenario yet.
+- Detonation (T-062): the fixture corpus replays through the four detectors (`--test detonation`); §9's upload/model switch have no scenario yet.
 - Audits (2026-12-04): every Verify of T-001–T-044 and the 13 of T-100–T-123 exits 0 with `clippy --all-targets`; probes filed T-125 (64 KiB cap + 40 KiB events → 96 KiB, 1 row, `Ok`) and T-126/T-127 (non-list `any_of:`, second operator accepted).
 - Budgets: idle < 0.1 % CPU, ≤ 60 MB RSS, ≤ 0.2 wakeups/s, verdict p99 < 2 s (`docs/stack.md`).
 
