@@ -78,9 +78,11 @@ fn main() {
                 .build(app)?;
 
             // `agenthound://` comes from chat messages, not from an HTTP callback (ADR-0006 dec. 7).
-            app.deep_link().on_open_url(|event| {
+            // `OpenUrlEvent` is not an emitter; the event goes out through the app handle.
+            let handle = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
                 if let Some(url) = event.urls().first() {
-                    let _ = event.emit("agenthound://deep-link", url.as_str());
+                    let _ = handle.emit("agenthound://deep-link", url.as_str());
                 }
             });
             Ok(())

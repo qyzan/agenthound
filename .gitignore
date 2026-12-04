@@ -6,3 +6,6 @@ ui/tsconfig.tsbuildinfo
 # SBOM scratch (scripts/sbom.sh writes into target/sbom)
 .sbom-*.json
 *.cdx.json
+
+# Tauri build output: ACL schemas written by tauri-build on every desktop build (T-143)
+ui/gen/
