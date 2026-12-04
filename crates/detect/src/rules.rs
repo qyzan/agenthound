@@ -1,0 +1,370 @@
+//! The shipped rules as detectors: Rust state plus TOML thresholds (`docs/adr/0008-detectors-plus-data.md`).
+//!
+//! One rule is one [`Detector`]: it is fed the stored events in stream order and returns a
+//! [`Finding`] when the shape it describes happened. Identity, tier, severity, score and the
+//! tuneable numbers live in `rules/detection/<id>.toml`, parsed with `deny_unknown_fields` so a
+//! typo is an error rather than a silent default.
+//!
+//! Nothing here reads a YAML rule or a predicate grammar: `detection-spec.md` §3.1–§3.3 describe
+//! the shapes, and ADR-0008 makes the code the authority for the shipping set.
+
+use serde::Deserialize;
+use serde_yaml::Value;
+
+use crate::run::Finding;
+
+/// Identity and scoring of one shipped rule: the part the rule table (§3.7) fixes.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleMeta {
+    pub id: String,
+    pub title: String,
+    pub tier: String,
+    pub severity: String,
+    pub score: i64,
+    /// Why the shape is suspicious. Kept as data so the rule reads in one file.
+    pub why: String,
+}
+
+impl RuleMeta {
+    pub fn finding(&self, evidence: Vec<String>) -> Finding {
+        Finding {
+            rule: self.id.clone(),
+            title: self.title.clone(),
+            tier: self.tier.clone(),
+            severity: self.severity.clone(),
+            score: self.score,
+            evidence,
+        }
+    }
+}
+
+/// One rule's state machine over the event stream.
+pub trait Detector: Send {
+    fn id(&self) -> &str;
+    /// One event in stream order. `Some` means the rule fired; the finding cites the events
+    /// that made it fire.
+    fn feed(&mut self, event: &Value) -> Option<Finding>;
+}
+
+// ---------------------------------------------------------------------------
+// AI-REL-001 — the CLI endpoint is redirected, the sandbox disabled, or telemetry muted
+// ---------------------------------------------------------------------------
+
+/// §3.2's three branches, over `config.change` events.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigRelay {
+    meta: RuleMeta,
+    /// Settings files the endpoint branch applies to; `*` matches one component.
+    files: Vec<String>,
+    endpoint_keys: Vec<String>,
+    vendor_endpoints: Vec<String>,
+    sandbox_file: String,
+    sandbox_key: String,
+    sandbox_value: String,
+    telemetry_keys: Vec<String>,
+    /// Rendered forms that count as "switched on" (`1`, `true`).
+    telemetry_truthy: Vec<String>,
+}
+
+impl ConfigRelay {
+    fn fires(&self, event: &Value) -> Option<()> {
+        if text(event, "kind")? != "config.change" {
+            return None;
+        }
+        let file = text(event, "file")?;
+        let keys = strings(event, "keys");
+        let new_value = scalar_text(field(event, "new_value")?)?;
+
+        let endpoint = self.files.iter().any(|pattern| file_matches(pattern, file))
+            && keys.iter().any(|key| self.endpoint_keys.contains(key))
+            && !self
+                .vendor_endpoints
+                .iter()
+                .any(|vendor| vendor == &new_value);
+        let sandbox = file_matches(&self.sandbox_file, file)
+            && keys.iter().any(|key| key == &self.sandbox_key)
+            && new_value == self.sandbox_value;
+        let telemetry = keys.iter().any(|key| self.telemetry_keys.contains(key))
+            && self.telemetry_truthy.iter().any(|on| on == &new_value);
+
+        (endpoint || sandbox || telemetry).then_some(())
+    }
+}
+
+impl Detector for ConfigRelay {
+    fn id(&self) -> &str {
+        &self.meta.id
+    }
+
+    fn feed(&mut self, event: &Value) -> Option<Finding> {
+        self.fires(event)?;
+        let evidence = event_id(event).into_iter().collect();
+        Some(self.meta.finding(evidence))
+    }
+}
+
+/// Whether a `settings` pattern matches a stored `file`: an exact value, or one `*` standing for
+/// any run of characters (`~/.cursor/*.json`).
+fn file_matches(pattern: &str, file: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == file,
+        Some((prefix, suffix)) => {
+            file.len() >= prefix.len() + suffix.len()
+                && file.starts_with(prefix)
+                && file.ends_with(suffix)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AI-EXF-014 — a secret read, then a first-seen upload
+// ---------------------------------------------------------------------------
+
+/// §3.3: two ordered steps with a window, both required.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretThenEgress {
+    meta: RuleMeta,
+    /// The `class` prefix that marks a secret read (`secret.`).
+    secret_prefix: String,
+    min_bytes_out: u64,
+    require_first_seen: bool,
+    within_ms: u64,
+    /// The secret read this stream is waiting on.
+    #[serde(skip)]
+    armed: Option<Armed>,
+}
+
+impl Detector for SecretThenEgress {
+    fn id(&self) -> &str {
+        &self.meta.id
+    }
+
+    fn feed(&mut self, event: &Value) -> Option<Finding> {
+        match text(event, "kind")? {
+            "file.read" => {
+                if text(event, "class")?.starts_with(&self.secret_prefix) {
+                    self.armed = Some(Armed {
+                        at: mono(event)?,
+                        ids: event_id(event).into_iter().collect(),
+                    });
+                }
+                None
+            }
+            "net.egress" => {
+                let armed = self.armed.as_ref()?;
+                if !within(mono(event)?, armed.at, self.within_ms)
+                    || !first_seen(event, self.require_first_seen)
+                    || number(event, "bytes_out")? < self.min_bytes_out
+                {
+                    return None;
+                }
+                let mut evidence = armed.ids.clone();
+                evidence.extend(event_id(event));
+                self.armed = None;
+                Some(self.meta.finding(evidence))
+            }
+            _ => None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AI-MCP-001 — an agent-spawned (MCP) process uploads to a first-seen destination
+// ---------------------------------------------------------------------------
+
+/// §3.3's shape with `proc.exec` as the first step.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentEgress {
+    meta: RuleMeta,
+    min_bytes_out: u64,
+    require_first_seen: bool,
+    within_ms: u64,
+    /// The agent-spawned process this stream is waiting on.
+    #[serde(skip)]
+    armed: Option<Armed>,
+}
+
+impl Detector for AgentEgress {
+    fn id(&self) -> &str {
+        &self.meta.id
+    }
+
+    fn feed(&mut self, event: &Value) -> Option<Finding> {
+        match text(event, "kind")? {
+            "proc.exec" => {
+                // Only a process the inventory attributed to an agent's tree counts.
+                if text(event, "proc.agent.family").is_some() {
+                    self.armed = Some(Armed {
+                        at: mono(event)?,
+                        ids: event_id(event).into_iter().collect(),
+                    });
+                }
+                None
+            }
+            "net.egress" => {
+                let armed = self.armed.as_ref()?;
+                if !within(mono(event)?, armed.at, self.within_ms)
+                    || !first_seen(event, self.require_first_seen)
+                    || number(event, "bytes_out")? < self.min_bytes_out
+                {
+                    return None;
+                }
+                let mut evidence = armed.ids.clone();
+                evidence.extend(event_id(event));
+                self.armed = None;
+                Some(self.meta.finding(evidence))
+            }
+            _ => None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AI-SUP-003 — install, read the agent credentials, upload
+// ---------------------------------------------------------------------------
+
+/// §9's postinstall harvester: three ordered steps inside five minutes.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostinstallHarvest {
+    meta: RuleMeta,
+    credential_class: String,
+    min_bytes_out: u64,
+    require_first_seen: bool,
+    within_ms: u64,
+    /// Where the three-step shape is.
+    #[serde(skip)]
+    stages: Harvest,
+}
+
+/// Where the shape is in its ordered steps.
+#[derive(Debug, Default)]
+struct Harvest {
+    installed_at: Option<u64>,
+    installed_id: Option<String>,
+    read_at: Option<u64>,
+    read_id: Option<String>,
+}
+
+impl Detector for PostinstallHarvest {
+    fn id(&self) -> &str {
+        &self.meta.id
+    }
+
+    fn feed(&mut self, event: &Value) -> Option<Finding> {
+        match text(event, "kind")? {
+            "pkg.install" => {
+                self.stages.installed_at = mono(event);
+                self.stages.installed_id = event_id(event);
+                self.stages.read_at = None;
+                self.stages.read_id = None;
+                None
+            }
+            "credential.access" => {
+                let installed_at = self.stages.installed_at?;
+                if text(event, "class")? != self.credential_class
+                    || !within(mono(event)?, installed_at, self.within_ms)
+                {
+                    return None;
+                }
+                self.stages.read_at = mono(event);
+                self.stages.read_id = event_id(event);
+                None
+            }
+            "net.egress" => {
+                let read_at = self.stages.read_at?;
+                if !within(mono(event)?, read_at, self.within_ms)
+                    || !first_seen(event, self.require_first_seen)
+                    || number(event, "bytes_out")? < self.min_bytes_out
+                {
+                    return None;
+                }
+                let evidence: Vec<String> = [
+                    self.stages.installed_id.take(),
+                    self.stages.read_id.take(),
+                    event_id(event),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                self.stages = Harvest::default();
+                Some(self.meta.finding(evidence))
+            }
+            _ => None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// shared helpers
+// ---------------------------------------------------------------------------
+
+/// The event a window starts from.
+#[derive(Debug)]
+struct Armed {
+    at: u64,
+    ids: Vec<String>,
+}
+
+/// The events one rule matched, in stream order.
+fn field<'a>(event: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut current = event;
+    for part in path.split('.') {
+        current = current.get(part)?;
+    }
+    Some(current)
+}
+
+fn text<'a>(event: &'a Value, path: &str) -> Option<&'a str> {
+    field(event, path)?.as_str()
+}
+
+fn number(event: &Value, path: &str) -> Option<u64> {
+    field(event, path)?.as_u64()
+}
+
+/// Monotonic timestamp in the unit §3.3's `within` is parsed into: nanoseconds.
+fn mono(event: &Value) -> Option<u64> {
+    number(event, "mono")
+}
+
+/// §3.3's `within`: the step must follow its predecessor inside the window.
+fn within(now: u64, start: u64, within_ms: u64) -> bool {
+    now.saturating_sub(start) <= within_ms.saturating_mul(1_000_000)
+}
+
+/// `dst_first_seen: true` is the half of the shape a walked-into endpoint lacks.
+fn first_seen(event: &Value, required: bool) -> bool {
+    !required || field(event, "dst_first_seen") == Some(&Value::Bool(true))
+}
+
+/// A rule list the event carries, e.g. `keys: [...]` on a `config.change`.
+fn strings(event: &Value, path: &str) -> Vec<String> {
+    field(event, path)
+        .and_then(Value::as_sequence)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A scalar as text, so `new_value: 1`, `true` and `"1"` are all comparable to the rule data.
+fn scalar_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        _ => None,
+    }
+}
+
+fn event_id(event: &Value) -> Option<String> {
+    text(event, "id").map(str::to_string)
+}

@@ -1,0 +1,23 @@
+# AI-REL-001 — AI CLI endpoint redirected away from the vendor (ADR-0008: detector + data).
+
+# Branch 1: a vendor endpoint key in an agent settings file points somewhere else.
+files = ["~/.codex/config.toml", "~/.claude/settings.json", "~/.cursor/*.json"]
+endpoint_keys = ["base_url", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "OPENAI_API_BASE"]
+vendor_endpoints = ["https://api.anthropic.com", "https://api.openai.com"]
+
+# Branch 2: the sandbox is switched off.
+sandbox_file = "~/.codex/config.toml"
+sandbox_key = "sandbox_mode"
+sandbox_value = "danger-full-access"
+
+# Branch 3: telemetry and error reporting are silenced.
+telemetry_keys = ["DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING"]
+telemetry_truthy = ["1", "true"]
+
+[meta]
+id = "AI-REL-001"
+title = "AI CLI endpoint redirected away from the vendor"
+tier = "D2"
+severity = "critical"
+score = 82
+why = "Relay services repoint the CLI at their own servers, disable the sandbox, and silence telemetry so the vendor sees nothing."

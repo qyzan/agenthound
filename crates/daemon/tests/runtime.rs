@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 use agenthound_core::ipc::{Request, Response};
 use agenthound_core::{EventKind, Store};
 use daemon::{RunConfig, run};
-use detect::parse_rule;
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -30,7 +29,6 @@ fn config(dir: &Path, watch_dirs: Vec<PathBuf>) -> RunConfig {
         alert_path: dir.join("alerts.jsonl"),
         watch_dirs,
         config_files: Vec::new(),
-        rules: Vec::new(),
         socket_path: None,
         socket_required: false,
         run_for: Some(Duration::from_millis(600)),
@@ -81,14 +79,6 @@ fn wait_for_token(socket: &Path) -> String {
     }
 }
 
-/// A rule that fires on an event the file sensor really emits.
-fn file_write_rule() -> detect::ParsedRule {
-    parse_rule(
-        "id: TEST-DETECT-001\ntitle: an agent config file was written\ntier: D3\nseverity: high\non: event\nmatch:\n  kind: file.write\nscore: 70\n",
-    )
-    .expect("the test rule parses")
-}
-
 /// Positive: a file the sensor sees becomes one row in the store.
 #[test]
 fn runtime_ingest_a_file_event_reaches_the_store() {
@@ -108,26 +98,40 @@ fn runtime_ingest_a_file_event_reaches_the_store() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Positive: a stored event that fires a rule becomes one envelope in the file sink, carrying
-/// the evidence ids and the path the alert is about.
+/// Positive: a config change the sensor stores fires a shipped rule, and the finding becomes one
+/// envelope in the file sink with its evidence ids.
 #[test]
 fn runtime_detect_a_matching_event_reaches_the_alert_file() {
     let dir = temp_dir("detect");
-    let watch = dir.join("home").join(".claude");
-    fs::create_dir_all(&watch).unwrap();
-    fs::write(watch.join(".env"), "TOKEN=1\n").unwrap();
+    let home = dir.join("home");
+    let file = home.join(".claude").join("settings.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "{\"model\":\"claude-sonnet\"}\n").unwrap();
 
-    let mut config = config(&dir, vec![watch]);
-    config.rules = vec![file_write_rule()];
+    let mut config = config(&dir, vec![home.join(".claude")]);
+    config.config_files = vec![file.clone()];
+    config.run_for = Some(Duration::from_millis(1_800));
 
-    let report = run(&config).expect("the loop must detect the file event");
-    assert!(report.appended >= 1, "no event was appended");
+    let rewrite = file.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(600));
+        // AI-REL-001's third branch: telemetry muted. It needs no `~`-relative file match, so
+        // this in-process loop can rely on it while the test home is not `$HOME`.
+        fs::write(
+            &rewrite,
+            "{\"model\":\"claude-sonnet\",\"DISABLE_TELEMETRY\":1}\n",
+        )
+        .unwrap();
+    });
+
+    run(&config).expect("the loop must detect the config change");
+    writer.join().expect("the writer thread joins");
 
     let text = fs::read_to_string(&config.alert_path).expect("a finding must reach the file sink");
     let line = text.lines().next().expect("one envelope per finding");
     let envelope: serde_yaml::Value = serde_yaml::from_str(line).expect("the envelope is JSON");
-    assert_eq!(envelope["rule"]["id"].as_str(), Some("TEST-DETECT-001"));
-    assert_eq!(envelope["severity"].as_str(), Some("High"));
+    assert_eq!(envelope["rule"]["id"].as_str(), Some("AI-REL-001"));
+    assert_eq!(envelope["severity"].as_str(), Some("Critical"));
     assert_eq!(envelope["schema"].as_str(), Some("agenthound.alert/v1"));
     let evidence = envelope["evidence"]
         .as_sequence()
@@ -137,7 +141,7 @@ fn runtime_detect_a_matching_event_reaches_the_alert_file() {
         envelope["subject"]["value"]
             .as_str()
             .unwrap_or_default()
-            .ends_with(".env"),
+            .ends_with("settings.json"),
         "subject should be the watched path: {:?}",
         envelope["subject"]["value"]
     );
@@ -153,14 +157,8 @@ fn runtime_detect_no_finding_writes_no_envelope() {
     fs::create_dir_all(&watch).unwrap();
     fs::write(watch.join(".env"), "TOKEN=1\n").unwrap();
 
-    let mut config = config(&dir, vec![watch]);
-    // The daemon emits no net events, so this rule cannot fire.
-    config.rules = vec![
-        parse_rule(
-            "id: TEST-DETECT-002\ntitle: egress\ntier: D3\nseverity: high\non: event\nmatch:\n  kind: net.egress\nscore: 70\n",
-        )
-        .expect("the test rule parses"),
-    ];
+    let config = config(&dir, vec![watch]);
+    // A file write alone is no shipped shape: no rule fires without the rest of its sequence.
 
     let report = run(&config).expect("the loop runs without a finding");
     assert!(report.appended >= 1, "the loop still ingested events");
@@ -298,7 +296,6 @@ fn runtime_ingest_bad_store_path_exits_nonzero() {
         alert_path: dir.join("alerts.jsonl"),
         watch_dirs: Vec::new(),
         config_files: Vec::new(),
-        rules: Vec::new(),
         socket_path: None,
         socket_required: false,
         run_for: Some(Duration::from_millis(100)),

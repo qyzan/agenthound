@@ -113,7 +113,9 @@ coverage gap, never a clean bill of health.
 
 ## 3. Rule language
 
-YAML, parsed into one of three shapes: `event`, `sequence`, `schedule`.
+**Withdrawn for the shipping rules (ADR-0008, accepted 2026-12-04).** A rule is a Rust detector
+plus its data in `rules/detection/<id>.toml`; §3.1–§3.4 describe the shapes a detector
+implements, not an authoring format. The IDs, tiers and scores below remain the contract (§3.7).
 
 ### 3.1 Grammar (informal)
 
@@ -336,12 +338,13 @@ unowned.
 
 | Rule | Tier | Where defined | Ships |
 |---|---|---|---|
-| AI-REL-001, AI-REL-002 | D2 | §3.2 (002 is the same shape, credential file instead of config) | v0.1 |
-| AI-EXF-014 | D3 | §3.3 | v0.1 |
+| AI-REL-001 | D2 | §3.2 shape; `rules/detection/AI-REL-001.toml` + `detect::rules` | v0.1 |
+| AI-REL-002 | D2 | §3.2 shape, credential file instead of config (not shipped yet) | v0.1 |
+| AI-EXF-014 | D3 | §3.3 shape; `rules/detection/AI-EXF-014.toml` + `detect::rules` | v0.1 |
 | AI-EXF-020 | D4 | ARCHITECTURE §9.1 signal + the volume modifier in §4 | v0.1 |
-| AI-SUP-003 | D3 | ARCHITECTURE §9.1 signal, sequence shape of §3.3 | v0.1 |
+| AI-SUP-003 | D3 | ARCHITECTURE §9.1 signal; `rules/detection/AI-SUP-003.toml` + `detect::rules` | v0.1 |
 | AI-CRED-002 | D2 | ARCHITECTURE §9.1 signal, event shape of §3.2 | v0.1 |
-| AI-MCP-001 | D3 | ARCHITECTURE §9.1 signal, sequence shape of §3.3 | v0.1 |
+| AI-MCP-001 | D3 | ARCHITECTURE §9.1 signal; `rules/detection/AI-MCP-001.toml` + `detect::rules` | v0.1 |
 | AI-CAN-001 | D1 | §3.5 | v0.1 |
 | AI-CAN-002 | D2 | §3.6 | v0.1 (T-034) |
 | AI-INV-001, AI-INV-003 | D4→D2 / D2 | threat-model §5 | v0.1 |

@@ -1,0 +1,12 @@
+# AI-MCP-001 — an MCP-spawned process uploads to a first-seen destination (ADR-0008).
+min_bytes_out = 8192
+require_first_seen = true
+within_ms = 120000
+
+[meta]
+id = "AI-MCP-001"
+title = "An MCP-spawned process uploaded data to a first-seen destination"
+tier = "D3"
+severity = "high"
+score = 70
+why = "An MCP server does its work in a child process the agent never shows in its own transcript; the egress it makes is the part the user cannot see."

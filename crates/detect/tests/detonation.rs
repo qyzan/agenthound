@@ -1,8 +1,8 @@
 //! T-062: the detonation matrix of `detection-spec.md` §9, replayed as one suite.
 //!
 //! Every attack scenario replays the corpus of record — the events in
-//! `tests/fixtures/rules/<rule>/positive-*.json` — through the shipped rules
-//! (`rules/detection/*.yaml`) and checks the findings against that fixture's `expect` block:
+//! `tests/fixtures/rules/<rule>/positive-*.json` — through the shipped detectors
+//! (`rules/detection/*.toml`, ADR-0008) and checks the findings against that fixture's `expect` block:
 //! the rule fires, at the expected tier and score, and nothing it says must stay quiet fires.
 //! The benign control is an ordinary coding session, and it has to produce no finding at all.
 //!
@@ -10,31 +10,11 @@
 
 use std::path::{Path, PathBuf};
 
-use detect::{Finding, Fixture, ParsedRule, parse_rule, run};
+use detect::{Finding, Fixture, run};
 use serde_yaml::Value;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
-}
-
-/// The shipped rules, loaded the way the daemon would load them: every `.yaml` in the directory.
-fn rules() -> Vec<ParsedRule> {
-    let dir = repo_root().join("rules").join("detection");
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
-        .map(|entry| entry.expect("dir entry").path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "yaml"))
-        .collect();
-    paths.sort();
-    assert!(!paths.is_empty(), "no rules in {}", dir.display());
-
-    paths
-        .iter()
-        .map(|path| {
-            let text = std::fs::read_to_string(path).expect("read rule");
-            parse_rule(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-        })
-        .collect()
 }
 
 fn scenario(relative: &str) -> (Fixture, Vec<Value>) {
@@ -65,9 +45,8 @@ fn render(findings: &[Finding]) -> String {
 
 /// Replay one scenario and hold it to its fixture's contract.
 fn detonate(label: &str, relative: &str) -> Vec<Finding> {
-    let rules = rules();
     let (fixture, events) = scenario(relative);
-    let findings = run(&rules, &events);
+    let findings = run(&events);
     let expect = fixture
         .expect
         .as_ref()
@@ -187,7 +166,7 @@ fn detonation_benign_control_is_silent() {
         .map(|event| serde_yaml::to_value(event).expect("event to yaml"))
         .collect();
 
-    let findings = run(&rules(), &events);
+    let findings = run(&events);
     println!(
         "{:<22} {:<46} {}",
         "benign control",

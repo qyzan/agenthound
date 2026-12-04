@@ -25,7 +25,7 @@ use alert::{
     AgentInfo, AlertEnvelope, AlertSink, BoundedSpool, Confidence, DeliveryLoop, DeliveryStatus,
     FileSink, MachineInfo, PrivacyLevel, RuleRef, Severity, SpoolConfig, SubjectInfo,
 };
-use detect::{Finding, ParsedRule};
+use detect::Finding;
 use sensors::{
     ConfigLeafEvent, FileEvent, ProcessEvent, ProcessEventType, SecretClass, SensorConfig,
     SensorFile, SensorProcess,
@@ -108,9 +108,6 @@ pub struct RunConfig {
     pub watch_dirs: Vec<PathBuf>,
     /// Agent settings files polled by `sensor-config`. Empty is a valid run.
     pub config_files: Vec<PathBuf>,
-    /// The rules the loop evaluates. Production passes [`detect::shipped_rules`]; a test passes
-    /// its own, so it can fire on an event the sensors actually emit.
-    pub rules: Vec<ParsedRule>,
     /// `None` runs without an IPC socket (tests); the daemon passes its socket.
     pub socket_path: Option<PathBuf>,
     /// A socket that cannot bind is fatal (`agenthound up`, T-131). The daemon binary keeps
@@ -146,7 +143,6 @@ impl RunConfig {
             alert_path: alert_log_path(&settings, &base),
             watch_dirs,
             config_files,
-            rules: detect::shipped_rules(),
             socket_path,
             socket_required: false,
             run_for: run_lifetime(),
@@ -234,7 +230,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         appended += drain_files(&file_rx, &store, &mut observed, ipc.as_ref())?;
         appended += drain_processes(&process_rx, &store, &mut observed, ipc.as_ref())?;
         appended += drain_configs(&config_rx, &store, &mut observed, ipc.as_ref())?;
-        detect_into(&config.rules, &observed, &mut alerted, &mut delivery);
+        detect_into(&observed, &mut alerted, &mut delivery);
         if let Some(server) = &ipc {
             server.set_status(live_status(&files, &process, &configs));
             serve_connections(server);
@@ -483,17 +479,17 @@ fn serve_connection(server: &IpcServer, mut connection: IpcConnection) {
     }
 }
 
-/// Feed every stored event of this run through the rule set and spool one envelope per firing.
+/// Feed every stored event of this run through the shipped detectors and spool one envelope per
+/// firing.
 ///
 /// `detect::run` reports one finding per rule per call, so a rule already spooled is skipped: the
 /// next tick must not repeat an alert the delivery loop has not sent yet.
 fn detect_into(
-    rules: &[ParsedRule],
     events: &[Value],
     alerted: &mut HashSet<String>,
     delivery: &mut DeliveryLoop<FileAlertSink>,
 ) {
-    for finding in detect::run(rules, events) {
+    for finding in detect::run(events) {
         if alerted.contains(&finding.rule) {
             continue;
         }

@@ -1,32 +1,40 @@
-//! The detection entry point: a rule set and an event stream in, findings out.
+//! The detection entry point: an event stream in, findings out.
 //!
-//! Event rules (`on: event`) are evaluated per event; sequence rules (`on: sequence`) are fed to
-//! the stateful matcher in order (`detection-spec.md` §3.2–§3.3). One finding per rule per stream
-//! is enough here: merging and dedupe across sessions belong to the alert layer (§6).
+//! The shipped set is four detectors (`crate::rules`, ADR-0008), fed every stored event in
+//! stream order. One finding per rule per stream is enough here: merging and dedupe across
+//! sessions belong to the alert layer (`detection-spec.md` §6).
 
 use serde_yaml::Value;
 
-use crate::parser::{ParsedRule, evaluate_match_clause, parse_rule};
-use crate::sequence::SequenceMatcher;
+use crate::rules::{AgentEgress, ConfigRelay, Detector, PostinstallHarvest, SecretThenEgress};
 
-/// The rules that ship with the binary (`rules/detection/*.yaml`).
+/// The shipped rule data (`rules/detection/*.toml`).
 ///
 /// Embedded rather than read from disk: the daemon has no rule-bundle path yet
 /// (`detection-spec.md` §8 step 6), so the four v0.1 rules travel with the code that ships them.
-const SHIPPED_RULES: [&str; 4] = [
-    include_str!("../../../rules/detection/AI-EXF-014.yaml"),
-    include_str!("../../../rules/detection/AI-MCP-001.yaml"),
-    include_str!("../../../rules/detection/AI-REL-001.yaml"),
-    include_str!("../../../rules/detection/AI-SUP-003.yaml"),
+const SHIPPED_DATA: [&str; 4] = [
+    include_str!("../../../rules/detection/AI-EXF-014.toml"),
+    include_str!("../../../rules/detection/AI-MCP-001.toml"),
+    include_str!("../../../rules/detection/AI-REL-001.toml"),
+    include_str!("../../../rules/detection/AI-SUP-003.toml"),
 ];
 
-/// The shipped rule set, parsed. A rule that cannot be parsed is a build defect, not a runtime
+/// The shipped detector set. A rule whose data does not parse is a build defect, not a runtime
 /// condition: `cargo test -p detect` parses the same text.
-pub fn shipped_rules() -> Vec<ParsedRule> {
-    SHIPPED_RULES
-        .iter()
-        .map(|text| parse_rule(text).expect("a shipped rule must parse"))
-        .collect()
+pub fn shipped_detectors() -> Vec<Box<dyn Detector>> {
+    vec![
+        Box::new(parse_data::<SecretThenEgress>(SHIPPED_DATA[0])),
+        Box::new(parse_data::<AgentEgress>(SHIPPED_DATA[1])),
+        Box::new(parse_data::<ConfigRelay>(SHIPPED_DATA[2])),
+        Box::new(parse_data::<PostinstallHarvest>(SHIPPED_DATA[3])),
+    ]
+}
+
+fn parse_data<T>(text: &str) -> T
+where
+    T: for<'de> serde::Deserialize<'de>,
+{
+    toml::from_str(text).expect("a shipped rule's data must parse")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,63 +49,35 @@ pub struct Finding {
     pub evidence: Vec<String>,
 }
 
-impl Finding {
-    fn of(rule: &ParsedRule) -> Self {
-        Self {
-            rule: rule.id.clone(),
-            title: rule.title.clone(),
-            tier: rule.tier.to_string(),
-            severity: rule.severity.clone(),
-            score: rule.score.unwrap_or(0),
-            evidence: Vec::new(),
-        }
-    }
-}
-
-/// Run every rule over the events, in stream order, and return the findings it produced.
-pub fn run(rules: &[ParsedRule], events: &[Value]) -> Vec<Finding> {
+/// Run the shipped detectors over the events, in stream order, and return their findings.
+pub fn run(events: &[Value]) -> Vec<Finding> {
+    let mut detectors = shipped_detectors();
     let mut findings: Vec<Finding> = Vec::new();
-    let event_rules: Vec<&ParsedRule> = rules.iter().filter(|rule| rule.on == "event").collect();
-    let mut sequence = SequenceMatcher::new(rules.to_vec());
 
     for event in events {
-        for rule in &event_rules {
-            let fires = rule
-                .match_clause
-                .as_ref()
-                .is_some_and(|clause| evaluate_match_clause(clause, event));
-            if fires {
-                let evidence: Vec<String> = event_id(event).into_iter().collect();
-                record(&mut findings, rule, &evidence);
-            }
-        }
-        for (id, evidence) in sequence.feed_detailed(event) {
-            if let Some(rule) = rules.iter().find(|rule| rule.id == id) {
-                record(&mut findings, rule, &evidence);
+        for detector in &mut detectors {
+            if let Some(finding) = detector.feed(event) {
+                record(&mut findings, finding);
             }
         }
     }
 
-    // A rule that fired on an earlier event is still reported once: the stream is one session.
     findings
 }
 
 /// Record one firing, keeping every evidence id the rule matched.
-fn record(findings: &mut Vec<Finding>, rule: &ParsedRule, evidence: &[String]) {
-    if let Some(finding) = findings.iter_mut().find(|finding| finding.rule == rule.id) {
-        for id in evidence {
-            if !finding.evidence.contains(id) {
-                finding.evidence.push(id.clone());
+fn record(findings: &mut Vec<Finding>, finding: Finding) {
+    if let Some(existing) = findings
+        .iter_mut()
+        .find(|existing| existing.rule == finding.rule)
+    {
+        for id in finding.evidence {
+            if !existing.evidence.contains(&id) {
+                existing.evidence.push(id);
             }
         }
         return;
     }
 
-    let mut finding = Finding::of(rule);
-    finding.evidence = evidence.to_vec();
     findings.push(finding);
-}
-
-fn event_id(event: &Value) -> Option<String> {
-    event.get("id").and_then(Value::as_str).map(str::to_string)
 }
