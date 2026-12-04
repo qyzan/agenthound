@@ -1,0 +1,18 @@
+version = 4
+updated = "2026-12-04"
+
+# Goose keeps one YAML config (`~/.config/goose/config.yaml`) that also holds provider keys,
+# so config and credential point at the same file.
+[family.goose]
+display = "Goose"
+vendor = "Block"
+surfaces = ["cli"]
+binaries = ["goose"]
+process_patterns = ["(^|/)goose$"]
+config_dirs = ["~/.config/goose"]
+config_files = ["~/.config/goose/config.yaml"]
+credential_files = ["~/.config/goose/config.yaml"]
+env_markers = ["GOOSE_PROVIDER", "GOOSE_MODEL", "OPENAI_API_KEY"]
+endpoints = ["api.openai.com", "api.anthropic.com", "openrouter.ai"]
+auth_kinds = ["api-key", "oauth"]
+version_cmd = ["goose", "--version"]

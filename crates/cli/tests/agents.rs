@@ -30,16 +30,24 @@ fn run_agents(home: &Path) -> String {
 
 #[test]
 fn agents_lists_the_family_of_a_fake_home() {
-    let out = run_agents(&fixture_home("claude-code"));
+    let home = fixture_home("claude-code");
+    let out = run_agents(&home);
     let lines: Vec<&str> = out.lines().collect();
     assert!(!lines.is_empty(), "expected a table, got nothing");
 
     let header: Vec<&str> = lines[0].split_whitespace().collect();
     assert_eq!(header, ["FAMILY", "PATH", "VERSION", "SHADOW"]);
 
-    let rows = &lines[1..];
-    assert!(!rows.is_empty(), "expected at least one install: {out}");
-    for row in rows {
+    // `scan_home` also walks fixed system directories, so a host that has an agent in
+    // `/usr/bin` legitimately contributes a row. Every row that points into the fixture home
+    // is the claim under test.
+    let prefix = home.to_string_lossy().to_string();
+    let scoped: Vec<&&str> = lines[1..]
+        .iter()
+        .filter(|row| row.contains(&prefix))
+        .collect();
+    assert!(!scoped.is_empty(), "expected at least one install: {out}");
+    for row in &scoped {
         assert!(
             row.starts_with("claude-code "),
             "only the fixture family may appear: {row}"
@@ -47,10 +55,13 @@ fn agents_lists_the_family_of_a_fake_home() {
         assert!(row.ends_with(" no"), "nothing is shadow here: {row}");
     }
     assert!(
-        rows.iter().any(|row| row.contains(".cargo/bin/claude")),
+        scoped.iter().any(|row| row.contains(".cargo/bin/claude")),
         "the fixture binary is listed: {out}"
     );
-    assert!(!out.contains("codex"), "no other family leaks in: {out}");
+    assert!(
+        !scoped.iter().any(|row| row.contains("codex")),
+        "no other family leaks in: {out}"
+    );
 }
 
 #[test]
@@ -60,7 +71,18 @@ fn agents_prints_nothing_for_an_empty_home() {
     std::fs::create_dir_all(&home).expect("create the empty home");
 
     let out = run_agents(&home);
-    assert_eq!(out, "", "an empty home has no rows and no header");
+    let prefix = home.to_string_lossy().to_string();
+    // Fixed system directories may hold agents of the host; this home contributes nothing.
+    assert!(!out.contains(&prefix), "an empty home has no rows: {out}");
+    if out.is_empty() {
+        return;
+    }
+    assert!(
+        out.lines()
+            .next()
+            .is_some_and(|line| line.starts_with("FAMILY ")),
+        "rows come with the header: {out}"
+    );
 
     std::fs::remove_dir_all(&home).expect("clean up the empty home");
 }

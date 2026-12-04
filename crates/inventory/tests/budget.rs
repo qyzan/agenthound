@@ -15,7 +15,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use inventory::{ScanMode, init_pool, load_latest_checkpoint, orchestrate, scan_home};
+use inventory::{Install, ScanMode, init_pool, load_latest_checkpoint, orchestrate, scan_home};
 
 const WARM_BUDGET: Duration = Duration::from_millis(300);
 const RESTART_BUDGET: Duration = Duration::from_millis(400);
@@ -170,6 +170,16 @@ fn checkpoint_path(home: &Path) -> PathBuf {
     home.join(".inventory_scan_checkpoints.db")
 }
 
+/// `scan_home` also walks fixed system directories, so on a host with an agent installed in
+/// `/usr/bin` the absolute counts include it. Every assertion below is about the home under
+/// test, so the system entries are filtered out here.
+fn home_only(installs: Vec<Install>, home: &Path) -> Vec<Install> {
+    installs
+        .into_iter()
+        .filter(|install| install.path.starts_with(home))
+        .collect()
+}
+
 /// Positive: two homes get two checkpoints, each holding only its own paths.
 #[test]
 fn each_home_owns_its_checkpoint() {
@@ -179,6 +189,8 @@ fn each_home_owns_its_checkpoint() {
 
     let (a_installs, _) = orchestrate(&home_a, false, true, false).unwrap();
     let (b_installs, _) = orchestrate(&home_b, false, true, false).unwrap();
+    let a_installs = home_only(a_installs, &home_a);
+    let b_installs = home_only(b_installs, &home_b);
     assert_eq!(a_installs.len(), 1, "{a_installs:?}");
     assert_eq!(b_installs.len(), 1, "{b_installs:?}");
 
@@ -231,6 +243,7 @@ fn each_home_owns_its_checkpoint() {
 
     // Scanning B did not disturb A: a resume of A still finds nothing changed.
     let (resume_a, _) = orchestrate(&home_a, false, false, true).unwrap();
+    let resume_a = home_only(resume_a, &home_a);
     assert!(
         resume_a.is_empty(),
         "A's resume must not re-report unchanged artifacts: {resume_a:?}"
@@ -248,6 +261,7 @@ fn same_size_rewrite_within_one_second_is_detected() {
     fs::write(&artifact, b"#!/bin/sh\nexit 0\n").unwrap();
 
     let (cold, _) = orchestrate(&home, false, true, false).unwrap();
+    let cold = home_only(cold, &home);
     assert_eq!(cold.len(), 1, "{cold:?}");
 
     let before = fs::metadata(&artifact).unwrap();
@@ -275,6 +289,7 @@ fn same_size_rewrite_within_one_second_is_detected() {
     );
 
     let (resume, _) = orchestrate(&home, false, false, true).unwrap();
+    let resume = home_only(resume, &home);
     assert_eq!(
         resume.len(),
         1,
@@ -292,10 +307,12 @@ fn untouched_artifacts_are_not_reported_as_changed() {
     let home = small_home(&root, "home", "claude");
 
     let (cold, _) = orchestrate(&home, false, true, false).unwrap();
+    let cold = home_only(cold, &home);
     assert_eq!(cold.len(), 1, "{cold:?}");
 
     for run in 0..2 {
         let (resume, _) = orchestrate(&home, false, false, true).unwrap();
+        let resume = home_only(resume, &home);
         assert!(
             resume.is_empty(),
             "resume {run} must not report an untouched artifact: {resume:?}"
@@ -326,17 +343,27 @@ fn scanning_one_home_does_not_read_anothers_state() {
     // A resume over the fresh home B therefore reports B's artifacts as new, and never
     // mentions A's.
     let (b_installs, b_state) = orchestrate(&home_b, false, false, true).unwrap();
+    let b_installs = home_only(b_installs, &home_b);
     assert_eq!(
         b_installs.len(),
         1,
         "a resume over a never-scanned home reports its artifacts: {b_installs:?}"
     );
     assert_eq!(b_installs[0].path, home_b.join(".cargo/bin/codex"));
+    // B's checkpoint holds B's artifacts plus the machine's fixed system directories —
+    // never anything under A.
     assert!(
         b_state
             .fingerprints
+            .contains_key(&home_b.join(".cargo/bin/codex")),
+        "B's checkpoint holds B's artifact"
+    );
+    assert!(
+        !b_state
+            .fingerprints
             .keys()
-            .all(|path| path.starts_with(&home_b))
+            .any(|path| path.starts_with(&home_a)),
+        "B's checkpoint must not contain A's paths"
     );
     assert!(
         !b_state

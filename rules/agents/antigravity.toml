@@ -1,0 +1,18 @@
+version = 4
+updated = "2026-12-04"
+
+# Google Antigravity replaced Gemini Code Assist for individuals (the individual sign-in stopped
+# working in late 2026). The CLI binary is `agy`, installed to `~/.local/bin`, and its settings
+# profile is `~/.gemini/antigravity-cli/settings.json` — nested under Gemini's old directory.
+[family.antigravity]
+display = "Antigravity"
+vendor = "Google"
+surfaces = ["cli", "desktop"]
+binaries = ["agy"]
+process_patterns = ["(^|/)agy$", "(^|/)Antigravity$"]
+config_dirs = ["~/.gemini/antigravity-cli"]
+config_files = ["~/.gemini/antigravity-cli/settings.json"]
+env_markers = ["ANTIGRAVITY_API_KEY"]
+endpoints = ["cloudcode-pa.googleapis.com", "antigravity.google"]
+auth_kinds = ["oauth"]
+version_cmd = ["agy", "--version"]

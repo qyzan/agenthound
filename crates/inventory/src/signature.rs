@@ -149,13 +149,23 @@ pub fn parse_signatures(text: &str) -> Result<Vec<Signature>, SignatureError> {
 
 // embedded defaults
 pub fn default_signatures() -> Vec<Signature> {
-    const FILES: [&str; 6] = [
+    const FILES: [&str; 16] = [
         include_str!("../../../rules/agents/claude-code.toml"),
         include_str!("../../../rules/agents/codex.toml"),
         include_str!("../../../rules/agents/cursor.toml"),
         include_str!("../../../rules/agents/ollama.toml"),
         include_str!("../../../rules/agents/aider.toml"),
         include_str!("../../../rules/agents/gemini-cli.toml"),
+        include_str!("../../../rules/agents/antigravity.toml"),
+        include_str!("../../../rules/agents/amp.toml"),
+        include_str!("../../../rules/agents/cline.toml"),
+        include_str!("../../../rules/agents/copilot-cli.toml"),
+        include_str!("../../../rules/agents/crush.toml"),
+        include_str!("../../../rules/agents/goose.toml"),
+        include_str!("../../../rules/agents/kiro.toml"),
+        include_str!("../../../rules/agents/opencode.toml"),
+        include_str!("../../../rules/agents/qwen.toml"),
+        include_str!("../../../rules/agents/windsurf.toml"),
     ];
     let mut out = Vec::new();
     for f in FILES {

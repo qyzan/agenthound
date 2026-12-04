@@ -1,0 +1,17 @@
+version = 4
+updated = "2026-12-04"
+
+# Crush configures itself through a bash-like `crushrc` (global: `~/.config/crush/crushrc`);
+# `~/.local/share/crush/crush.json` is machine-owned application state, not a config to hash.
+[family.crush]
+display = "Crush"
+vendor = "Charm"
+surfaces = ["cli"]
+binaries = ["crush"]
+process_patterns = ["(^|/)crush$"]
+config_dirs = ["~/.config/crush"]
+config_files = ["~/.config/crush/crushrc"]
+env_markers = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]
+endpoints = ["api.openai.com", "api.anthropic.com", "openrouter.ai"]
+auth_kinds = ["api-key"]
+version_cmd = ["crush", "--version"]

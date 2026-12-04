@@ -1,0 +1,15 @@
+version = 4
+updated = "2026-12-04"
+
+# Windsurf is an editor surface only: no shell loop of its own, so the launcher binary, the
+# process pattern and `~/.codeium/windsurf` (MCP config included) are the discovery channels.
+[family.windsurf]
+display = "Windsurf"
+vendor = "Codeium"
+surfaces = ["ide"]
+binaries = ["windsurf"]
+process_patterns = ["(^|/)Windsurf$", "windsurf"]
+config_dirs = ["~/.codeium/windsurf", "~/Library/Application Support/Windsurf"]
+config_files = ["~/.codeium/windsurf/mcp_config.json"]
+endpoints = ["api.codeium.com", "windsurf.com"]
+auth_kinds = ["oauth", "api-key"]

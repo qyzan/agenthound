@@ -1,11 +1,23 @@
-version = 3
-updated = "2026-11-30"
+version = 4
+updated = "2026-12-04"
 
+# The CLI is still installed, but the individual "Gemini Code Assist" sign-in was retired in
+# favour of Antigravity (`rules/agents/antigravity.toml`); an install without
+# `oauth_creds.json` is a live binary with no credential.
 [family.gemini-cli]
 display = "Gemini CLI"
 vendor = "Google"
 surfaces = ["cli"]
 binaries = ["gemini"]
+process_patterns = ["(^|/)gemini$"]
 config_dirs = ["~/.gemini"]
-env_markers = ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
-endpoints = ["generativelanguage.googleapis.com"]
+config_files = ["~/.gemini/settings.json", "~/.gemini/oauth_creds.json"]
+credential_files = ["~/.gemini/oauth_creds.json"]
+env_markers = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_PROJECT"]
+endpoints = [
+    "generativelanguage.googleapis.com",
+    "cloudcode-pa.googleapis.com",
+    "oauth2.googleapis.com",
+]
+auth_kinds = ["oauth", "api-key"]
+version_cmd = ["gemini", "--version"]

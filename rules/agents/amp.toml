@@ -1,0 +1,16 @@
+version = 4
+updated = "2026-12-04"
+
+# Amp keeps settings at `~/.config/amp/settings.json` and takes its key from `AMP_API_KEY`.
+[family.amp]
+display = "Amp"
+vendor = "Sourcegraph"
+surfaces = ["cli"]
+binaries = ["amp"]
+process_patterns = ["(^|/)amp$"]
+config_dirs = ["~/.config/amp"]
+config_files = ["~/.config/amp/settings.json"]
+env_markers = ["AMP_API_KEY"]
+endpoints = ["ampcode.com"]
+auth_kinds = ["oauth", "api-key"]
+version_cmd = ["amp", "--version"]

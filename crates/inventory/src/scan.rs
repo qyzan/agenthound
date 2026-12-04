@@ -132,18 +132,11 @@ fn scan_system_dirs(sigs: &[Signature]) -> Vec<Install> {
     out
 }
 
-/// Scan cargo's ~/.cargo/bin directory.
+/// Scan cargo's ~/.cargo/bin directory. `bin` and `.local/bin` are `scan_home`'s curated
+/// dirs already; walking them here too would report every file twice.
 pub fn scan_cargo_bin(home: &Path) -> Vec<Install> {
     let sigs = default_signatures();
-    scan_dirs(
-        home,
-        &[
-            (".cargo/bin", "cargo"),
-            ("bin", "user"),
-            (".local/bin", "user"),
-        ],
-        &sigs,
-    )
+    scan_dirs(home, &[(".cargo/bin", "cargo")], &sigs)
 }
 
 /// Scan npm global installs under the home directory.

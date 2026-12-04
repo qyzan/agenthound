@@ -1,10 +1,23 @@
-version = 3
-updated = "2026-11-30"
+version = 4
+updated = "2026-12-04"
 
+# Cursor has two surfaces and they store different things: the IDE under `~/.cursor` +
+# `User/globalStorage`, and the Agent CLI (binaries `agent`/`cursor-agent`, installed to
+# `~/.local/share/cursor-agent/versions/<ver>`) with `~/.cursor/cli-config.json`, or
+# `$XDG_CONFIG_HOME/cursor/cli-config.json`, moved by `CURSOR_CONFIG_DIR`.
 [family.cursor]
 display = "Cursor"
 vendor = "Anysphere"
-surfaces = ["ide"]
+surfaces = ["cli", "ide"]
+binaries = ["agent", "cursor-agent", "cursor"]
 process_patterns = ["(^|/)Cursor$", "cursor-agent"]
-config_dirs = ["~/.cursor", "~/Library/Application Support/Cursor"]
-endpoints = ["api.cursor.sh", "api2.cursor.sh"]
+config_dirs = ["~/.cursor", "~/.config/cursor", "~/Library/Application Support/Cursor"]
+config_files = [
+    "~/.cursor/cli-config.json",
+    "~/.cursor/mcp.json",
+    "~/.config/cursor/cli-config.json",
+]
+env_markers = ["CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR"]
+endpoints = ["api.cursor.sh", "api2.cursor.sh", "api3.cursor.sh", "cursor.com"]
+auth_kinds = ["oauth", "api-key"]
+version_cmd = ["agent", "--version"]

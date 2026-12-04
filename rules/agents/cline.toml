@@ -1,0 +1,21 @@
+version = 4
+updated = "2026-12-04"
+
+# Cline's global root is `~/.cline` on every surface (IDE extension, CLI, SDK); provider keys
+# sit in `data/settings/providers.json` and can be moved with `CLINE_DIR`.
+[family.cline]
+display = "Cline"
+vendor = "Cline"
+surfaces = ["cli", "ide"]
+binaries = ["cline"]
+process_patterns = ["(^|/)cline$"]
+config_dirs = ["~/.cline"]
+config_files = [
+    "~/.cline/data/settings/global-settings.json",
+    "~/.cline/data/settings/providers.json",
+]
+credential_files = ["~/.cline/data/settings/providers.json"]
+env_markers = ["CLINE_DIR", "OPENROUTER_API_KEY"]
+endpoints = ["api.openai.com", "api.anthropic.com", "openrouter.ai"]
+auth_kinds = ["api-key", "oauth"]
+version_cmd = ["cline", "--version"]

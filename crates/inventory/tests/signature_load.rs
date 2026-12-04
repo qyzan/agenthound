@@ -3,9 +3,9 @@ use std::path::PathBuf;
 use inventory::{default_signatures, load_signatures};
 
 #[test]
-fn signature_loads_six_families() {
+fn signature_loads_sixteen_families() {
     let sigs = default_signatures();
-    assert_eq!(sigs.len(), 6, "expected six seeded families");
+    assert_eq!(sigs.len(), 16, "expected sixteen seeded families");
     for s in &sigs {
         s.validate().unwrap();
         assert!(!s.family.is_empty());
@@ -20,7 +20,7 @@ fn signature_loads_from_rules_dir() {
         .join("rules")
         .join("agents");
     let sigs = load_signatures(&root).unwrap();
-    assert_eq!(sigs.len(), 6);
+    assert_eq!(sigs.len(), 16);
     let claude = sigs.iter().find(|s| s.family == "claude-code").unwrap();
     assert!(claude.endpoints.contains(&"api.anthropic.com".to_string()));
     assert!(

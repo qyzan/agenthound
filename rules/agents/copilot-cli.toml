@@ -1,0 +1,17 @@
+version = 4
+updated = "2026-12-04"
+
+# Default paths from GitHub's Copilot CLI configuration-directory reference: everything the CLI
+# keeps (config, sessions, logs) lives under `~/.copilot`, moved by `COPILOT_HOME`.
+[family.copilot-cli]
+display = "GitHub Copilot CLI"
+vendor = "GitHub"
+surfaces = ["cli"]
+binaries = ["copilot"]
+process_patterns = ["(^|/)copilot$"]
+config_dirs = ["~/.copilot"]
+config_files = ["~/.copilot/config.json"]
+env_markers = ["COPILOT_HOME", "GITHUB_TOKEN"]
+endpoints = ["api.github.com", "github.com", "api.githubcopilot.com"]
+auth_kinds = ["oauth", "pat"]
+version_cmd = ["copilot", "--version"]

@@ -1,0 +1,17 @@
+version = 4
+updated = "2026-12-04"
+
+# Kiro's CLI installs as `kiro-cli` and keeps settings, agents and steering files under `~/.kiro`;
+# the legacy Amazon Q CLI paths migrate into the same directory.
+[family.kiro]
+display = "Kiro CLI"
+vendor = "AWS"
+surfaces = ["cli", "ide"]
+binaries = ["kiro-cli", "kiro"]
+process_patterns = ["(^|/)kiro-cli$", "(^|/)kiro$"]
+config_dirs = ["~/.kiro"]
+config_files = ["~/.kiro/config.json"]
+env_markers = ["KIRO_API_KEY", "AWS_PROFILE"]
+endpoints = ["q.us-east-1.amazonaws.com", "api.anthropic.com"]
+auth_kinds = ["oauth", "api-key"]
+version_cmd = ["kiro-cli", "--version"]

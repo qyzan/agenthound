@@ -127,6 +127,41 @@ Field contract:
 Every entry ships with a fixture (a fake home directory) and a negative fixture. A
 signature without both fails CI.
 
+### Seeded families (v4, 2026-12-04)
+
+Paths below are the vendor defaults on Linux; each `rules/agents/<family>.toml` also carries
+macOS variants, env overrides and endpoints.
+
+| Family | Binary | Default config / credential path | Surface |
+|---|---|---|---|
+| `claude-code` | `claude` | `~/.claude/settings.json`, `~/.claude/.credentials.json` | cli |
+| `codex` | `codex` | `~/.codex/config.toml`, `~/.codex/auth.json` | cli |
+| `cursor` | `agent`, `cursor-agent` | `~/.cursor/cli-config.json` (`$XDG_CONFIG_HOME/cursor`), data `~/.local/share/cursor-agent` | cli + ide |
+| `gemini-cli` | `gemini` | `~/.gemini/settings.json`, `~/.gemini/oauth_creds.json` | cli |
+| `antigravity` | `agy` | `~/.gemini/antigravity-cli/settings.json` | cli + desktop |
+| `copilot-cli` | `copilot` | `~/.copilot` (`$COPILOT_HOME`) | cli |
+| `opencode` | `opencode` | `~/.config/opencode/opencode.json`, auth `~/.local/share/opencode/auth.json` | cli |
+| `crush` | `crush` | `~/.config/crush/crushrc` | cli |
+| `goose` | `goose` | `~/.config/goose/config.yaml` | cli |
+| `qwen` | `qwen` | `~/.qwen/settings.json` (`$QWEN_HOME`) | cli |
+| `cline` | `cline` | `~/.cline/data/settings/` | cli + ide |
+| `windsurf` | — | `~/.codeium/windsurf/mcp_config.json` | ide |
+| `amp` | `amp` | `~/.config/amp/settings.json` | cli |
+| `kiro` | `kiro-cli` | `~/.kiro/config.json` | cli + ide |
+| `aider` | `aider` | `.aider.conf.yml` (home or repo) | cli |
+| `ollama` | `ollama` | port 11434 | runtime |
+
+Two consequences of that table:
+
+- **Gemini Code Assist for individuals was retired** (2026-12): `gemini-cli` still installs and
+  still takes an API key, but the individual OAuth sign-in now fails and points at
+  Antigravity. A `gemini-cli` install without `oauth_creds.json` is a live binary with no
+  credential, which the `credentialed` count reflects.
+- **A custom install path is not a signature.** Paths moved by a vendor env var
+  (`CURSOR_CONFIG_DIR`, `COPILOT_HOME`, `QWEN_HOME`, `CLINE_DIR`) are listed so a scan can
+  still match the default location, but a directory the user picked by hand needs a custom
+  entry; that is a UI card (`docs/plan/backlog.md` T-140), not a seeded path.
+
 ## 5. Resolution algorithm
 
 Inputs: candidate installs from all channels. Output: a deduped registry.

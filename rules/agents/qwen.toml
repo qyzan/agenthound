@@ -1,0 +1,22 @@
+version = 4
+updated = "2026-12-04"
+
+# Qwen Code is a Gemini CLI fork: user settings at `~/.qwen/settings.json`, credentials and
+# session state in the same directory, moved by `QWEN_HOME`.
+[family.qwen]
+display = "Qwen Code"
+vendor = "Alibaba"
+surfaces = ["cli"]
+binaries = ["qwen"]
+process_patterns = ["(^|/)qwen$"]
+config_dirs = ["~/.qwen"]
+config_files = ["~/.qwen/settings.json"]
+credential_files = ["~/.qwen/oauth_creds.json"]
+env_markers = ["QWEN_HOME", "OPENAI_API_KEY", "DASHSCOPE_API_KEY"]
+endpoints = [
+    "dashscope.aliyuncs.com",
+    "generativelanguage.googleapis.com",
+    "api.openai.com",
+]
+auth_kinds = ["oauth", "api-key"]
+version_cmd = ["qwen", "--version"]

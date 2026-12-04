@@ -1,0 +1,18 @@
+version = 4
+updated = "2026-12-04"
+
+# OpenCode: global config is `~/.config/opencode/opencode.json[c]` (XDG), machine state and
+# `auth.json` live under `~/.local/share/opencode`.
+[family.opencode]
+display = "OpenCode"
+vendor = "SST"
+surfaces = ["cli"]
+binaries = ["opencode"]
+process_patterns = ["(^|/)opencode$"]
+config_dirs = ["~/.config/opencode"]
+config_files = ["~/.config/opencode/opencode.json", "~/.config/opencode/opencode.jsonc"]
+credential_files = ["~/.local/share/opencode/auth.json"]
+env_markers = ["OPENCODE_CONFIG", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"]
+endpoints = ["api.openai.com", "api.anthropic.com", "openrouter.ai", "models.dev"]
+auth_kinds = ["api-key", "oauth"]
+version_cmd = ["opencode", "--version"]

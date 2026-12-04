@@ -7,6 +7,9 @@
 //! config directory). The fixtures are data, not code: adding a family means adding a
 //! directory and one entry in `FAMILIES`.
 //!
+//! `antigravity` ships only its `agy` binary here: its real config profile is nested under
+//! `~/.gemini/`, which would make the gemini-cli signature claim the same home.
+//!
 //! The negative home is an empty directory created at run time, because Git cannot store
 //! an empty tree and any file in it would be a scan candidate. Note that `scan_home` also
 //! walks fixed system directories (`/usr/bin`, …), so every assertion here is scoped to
@@ -20,13 +23,23 @@ use std::path::{Path, PathBuf};
 use inventory::{Install, Registry, scan_home};
 
 /// Families seeded in `rules/agents/` (`docs/inventory.md` §2).
-const FAMILIES: [&str; 6] = [
+const FAMILIES: [&str; 16] = [
     "claude-code",
     "codex",
     "cursor",
     "aider",
     "gemini-cli",
     "ollama",
+    "amp",
+    "antigravity",
+    "cline",
+    "copilot-cli",
+    "crush",
+    "goose",
+    "kiro",
+    "opencode",
+    "qwen",
+    "windsurf",
 ];
 
 fn fixtures_root() -> PathBuf {
@@ -165,8 +178,9 @@ fn duplicate_paths_count_once_per_family_and_scope() {
         .collect();
     let registry = Registry::from_installs(&scoped);
 
-    // `scan_home` walks `bin`/`.local/bin` twice (curated dirs, then `scan_cargo_bin`),
-    // so the same file is seen more than once; the count must still be one pair.
+    // Two files, one family and scope: the registry must fold them into one install pair
+    // (a same-path duplicate is no longer produced — `scan_cargo_bin` walks only
+    // `.cargo/bin`, since `scan_home` covers `bin`/`.local/bin` itself).
     assert!(
         scoped.len() > 1,
         "the same binary is scanned from both PATH dirs"

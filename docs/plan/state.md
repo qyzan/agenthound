@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-091b done; board 92/92)
+**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-139 done; board 93/94)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| — | nothing queued | — | — |
+| T-140 | Settings: seeded agent families as picker options | M | queued |
 
 ## Next
 
-1. Nothing is queued. The board is complete; the §7 config collector still has no card.
+1. T-140 (UI picker + custom entry); then the §7 config collector still has no card.
 
 ## Blocked
 
@@ -23,11 +23,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-139 | inventory: sixteen seeded families, Cursor CLI surface | 2026-12-04 |
 | T-091b | xtask: Codex hook row (Bash, apply_patch, fail-open) | 2026-12-04 |
 | T-091a | xtask: live hook payloads and measured fail-open | 2026-12-04 |
 | T-137 | daemon: `status.get` reports the worst agent's posture | 2026-12-04 |
 | T-136 | daemon: `net.sample_gap` reaches `Status.gaps` | 2026-12-04 |
-| T-133 | detect: four detectors + TOML, YAML engine deleted (ADR-0008) | 2026-12-04 |
 
 ## Facts a resuming agent needs
 
@@ -35,24 +35,26 @@
 - `core` package keeps lib name `agenthound_core` (a crate named `core` breaks derives); bins `agenthound`/`agenthoundd`; toolchain `1.100.1`, MSRV 1.89; `xtask check` = CI gates locally.
 - Verify filters are substring matches, so a test name must carry its prefix (`event_`, `doctor_`, …); alert adapters live in `--test headless`. `xtask check` = CI.
 - **`mono` has no single unit.** `detect` uses ns (`EPISODE_IDLE_THRESHOLD` = 90e9); `alert` uses ms (4 h digest = 14_400_000).
-- The cap measures `footprint_bytes()` (DB + `-wal` + `-shm`) after folding the WAL in; a round evicts
-  the oldest rows of the cheapest `class_days` class (raw → D3/D4 → D1/D2 → incidents), then trims the freelist;
-  a row larger than the whole budget is evicted alone rather than skipped.
+- The cap measures `footprint_bytes()` (DB + `-wal` + `-shm`) after folding the WAL in; a round evicts the oldest
+  rows of the cheapest `class_days` class (raw → D3/D4 → D1/D2 → incidents), then trims the freelist; a row larger
+  than the whole budget is evicted alone rather than skipped.
 - Cap eviction records evicted ids (`evicted_events`, only those a survivor still names), so `verify()` counts a gap as `Replay.trims`; a genuine `PrevMismatch` still reports.
 - Rules (T-133): four Rust detectors in `detect::rules` + `rules/detection/*.toml` (ADR-0008); the YAML parser, matcher and sequence engine are gone; `Tier` lives in `rules`.
 - `handle_request` refuses `token: None` (`missing token`) and a wrong token (`invalid token`); nothing is exempt.
 - `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`); `publish` holds ≤ 8192, drops the oldest.
-- Fake homes: `tests/fixtures/homes/<family>/` (6); `agenthound agents` scans `$HOME`/`--home`, sorted, nothing when empty, `version` `-` (T-013).
+- Fake homes: `tests/fixtures/homes/<family>/` (16); `agenthound agents` scans `$HOME`/`--home`, sorted, `version` `-` (T-013).
+- Families (T-139): sixteen signatures in `rules/agents/`; Cursor is cli+ide (`agent`, `~/.cursor/cli-config.json`),
+  Antigravity `agy` reads `~/.gemini/antigravity-cli`, and Gemini Code Assist for individuals was retired (2026-12),
+  so `gemini-cli` may hold no credential. `scan_cargo_bin` walks only `.cargo/bin`; `agents` also lists fixed system
+  dirs, so tests scope to the home (a host with `/usr/bin/cursor` has one extra row).
 - `agenthoundd` binds its socket before the sensors and polls it non-blocking each tick; `status.get` reports
   the started sensors, rows enter the 250 ms coalescer, shutdown removes socket + token (`AGENTHOUNDD_SOCKET`).
-- Detect stage (T-129): each tick reads rows back, runs `detect::run(events)` over this run's events, and puts
-  one envelope per new finding into the spool (`install`/`binary_hash` `-`, version `1`, incident = alert id).
+- Detect stage (T-129): each tick reads rows back, runs `detect::run(events)` over this run's events, and spools one envelope per new finding (`install`/`binary_hash` `-`, version `1`, incident = alert id).
 - Sensors: `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, `net.sample_gap`); `sensor-file` reports
   a path once then on a stamp change, ≤ 1 per 200 ms (`.env`/creds `Secret` 30 d, agent config `D1`, else `Raw`); `sensor-process` polls every 1 s, prefers netlink.
 - `append` rejects a sealed event with no `prev`; `open` resumes a stored head, or restarts at genesis if the last row has no id (`replay` flags it).
 - Unmatched files are `Candidate`s, never `Install`s; `counts.installs` is distinct `(family, scope)`; checkpoints in `<home>/.inventory_scan_checkpoints.db`, fingerprint = one `stat` (mtime+ctime s+ns, size, inode).
-- Tray (T-054): red = critical, amber = degraded/pause; badge counts open critical/high; pause 15 m/1 h/4 h
-  resumes itself; hidden freezes the webview; tray off = quit (0 MB).
+- Tray (T-054): red = critical, amber = degraded/pause; badge counts open critical/high; pause 15 m/1 h/4 h resumes itself; hidden freezes the webview; tray off = quit (0 MB).
 - Wizard (T-051): step 2 calls `scan.start`; only a finished scan earns "Monitoring now active", and a real run stops in step 2 today.
 - Supply chain (T-061): `deny.toml` allows ten licenses, denies wildcards/foreign registries, no advisory ignores; `cargo audit` clean; `scripts/sbom.sh` writes CycloneDX per package.
 - Release (T-060): dist targets the host (`--artifacts local`); app bundles, other OSes and cosign are in `release-app.yml`.
@@ -62,9 +64,7 @@
 - Settings (T-052): one entry per §3 key; effective value + `source` always shown; invalid windows rejected before `settings.set`; delete-all typed; secrets masked.
 - Shell (T-050): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; token `<socket>.token` `0600`; one shell per session (needs GTK/WebKit headers).
 - Watch rate (T-094): npm install 2.9k events/s (6x the 500/s trigger, peak 14.9k/s, 1.2k paths), cargo ~100/s, editor 203/s; debounce folds 67/58/95 % at depth 6 but not the aggregate.
-- ADR-0009 landed (T-134): `Event.extras` (`#[serde(flatten)]`) is written through `set_extra`, which refuses the 13
-  envelope names; chain and redaction covered it. `sensor-config` (T-135) polls the settings files every 250 ms; first
-  read = baseline, one `config.change` row per changed leaf, `file` folded to `~/…`.
+- ADR-0009 landed (T-134): `Event.extras` (`#[serde(flatten)]`) goes through `set_extra`, which refuses the 13 envelope names; chain and redaction covered it. `sensor-config` (T-135) polls settings files every 250 ms; first read = baseline, one `config.change` row per changed leaf, `file` folded to `~/…`.
 - Hooks (T-091): both agents deliver `PreToolUse.tool_input` — `url` for Claude's `WebFetch`, `command`
   for `Bash` (`apply_patch` patch text in Codex); Codex adds `model`+`turn_id`, no `prompt_id`; 6.2–9.5 ms;
   exit-1 and missing hooks fail open in both. Fixtures + table in `tests/fixtures/hooks/`.
