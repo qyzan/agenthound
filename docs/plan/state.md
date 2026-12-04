@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-143 done; board 97/97)
+**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-143 done; board 97/98, T-144 open)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| — | queue empty | — | — |
+| T-144 | desktop shell: screen routing + start the daemon | L | ⬜ |
 
 ## Next
 

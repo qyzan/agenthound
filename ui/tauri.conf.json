@@ -4,8 +4,7 @@
   "version": "0.1.0",
   "identifier": "dev.agenthound.app",
   "build": {
-    "frontendDist": "../dist",
-    "devUrl": "http://localhost:5173"
+    "frontendDist": "dist"
   },
   "plugins": {
     "deep-link": {
