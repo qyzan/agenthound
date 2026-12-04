@@ -7,9 +7,7 @@
 
 ## Now
 
-| ID | Task | Size | Status |
-|---|---|---|---|
-
+— (empty: T-132 is blocked, see below; the spikes are unblocked work)
 
 ## Next
 
