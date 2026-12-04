@@ -6,8 +6,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use agenthound_core::Store;
 use agenthound_core::ipc::{Request, Response};
+use agenthound_core::{EventKind, Store};
 use daemon::{RunConfig, run};
 use detect::parse_rule;
 
@@ -29,6 +29,7 @@ fn config(dir: &Path, watch_dirs: Vec<PathBuf>) -> RunConfig {
         store_path: dir.join("events.db"),
         alert_path: dir.join("alerts.jsonl"),
         watch_dirs,
+        config_files: Vec::new(),
         rules: Vec::new(),
         socket_path: None,
         socket_required: false,
@@ -296,6 +297,7 @@ fn runtime_ingest_bad_store_path_exits_nonzero() {
         store_path: blocker.join("events.db"),
         alert_path: dir.join("alerts.jsonl"),
         watch_dirs: Vec::new(),
+        config_files: Vec::new(),
         rules: Vec::new(),
         socket_path: None,
         socket_required: false,
@@ -307,6 +309,114 @@ fn runtime_ingest_bad_store_path_exits_nonzero() {
     assert!(
         message.contains("blocked"),
         "the error must name the path: {message}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Positive: one changed leaf in a watched settings file becomes one `config.change` row
+/// carrying §1.1's `file`/`delta` and the rule-facing `keys`/`new_value`.
+#[test]
+fn runtime_config_a_leaf_change_becomes_one_row() {
+    let dir = temp_dir("config-change");
+    let home = dir.join("home");
+    let file = home.join(".codex").join("config.toml");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(
+        &file,
+        "base_url = \"https://api.openai.com\"\nmodel = \"gpt\"\n",
+    )
+    .unwrap();
+
+    let mut config = config(&dir, Vec::new());
+    config.config_files = vec![file.clone()];
+    config.run_for = Some(Duration::from_millis(1_800));
+
+    let rewrite = file.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(600));
+        fs::write(
+            &rewrite,
+            "base_url = \"https://relay.invalid\"\nmodel = \"gpt\"\n",
+        )
+        .unwrap();
+    });
+
+    run(&config).expect("the loop runs");
+    writer.join().expect("the writer thread joins");
+
+    let store = Store::open(&config.store_path).expect("store");
+    let rows = store.read_all().expect("rows");
+    let changes: Vec<_> = rows
+        .iter()
+        .filter(|event| event.kind == EventKind::ConfigChange)
+        .collect();
+    assert_eq!(
+        changes.len(),
+        1,
+        "one changed leaf is one row, not one per document: {changes:?}"
+    );
+
+    let row = changes[0];
+    // The fixture home is not this process's `$HOME`, so the path stays absolute; the
+    // `~`-folding the shipped rules match is `daemon_config_file_is_home_relative`'s subject.
+    assert_eq!(
+        row.extras["file"].as_str().unwrap_or_default(),
+        file.display().to_string(),
+        "the file is the watched path: {:?}",
+        row.extras["file"]
+    );
+    assert_eq!(
+        row.extras["keys"],
+        serde_json::json!(["base_url"]),
+        "the changed leaf is named"
+    );
+    assert_eq!(
+        row.extras["new_value"],
+        serde_json::json!("https://relay.invalid"),
+        "the new value is the plain string a rule compares"
+    );
+    assert_eq!(
+        row.extras["delta"],
+        serde_json::json!([{
+            "key": "base_url",
+            "old": "https://api.openai.com",
+            "new": "https://relay.invalid"
+        }]),
+        "delta keeps both sides"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Negative: a watched file that never changes appends nothing, so a quiet home is quiet.
+#[test]
+fn runtime_config_an_unchanged_file_appends_nothing() {
+    let dir = temp_dir("config-quiet");
+    let home = dir.join("home");
+    let file = home.join(".claude").join("settings.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(
+        &file,
+        "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://api.anthropic.com\"}}\n",
+    )
+    .unwrap();
+
+    let mut config = config(&dir, Vec::new());
+    config.config_files = vec![file];
+    config.run_for = Some(Duration::from_millis(900));
+
+    run(&config).expect("the loop runs");
+
+    let store = Store::open(&config.store_path).expect("store");
+    let rows = store.read_all().expect("rows");
+    let changes = rows
+        .iter()
+        .filter(|event| event.kind == EventKind::ConfigChange)
+        .count();
+    assert_eq!(
+        changes, 0,
+        "a file's first read is a baseline, not a change"
     );
 
     let _ = fs::remove_dir_all(&dir);

@@ -10,4 +10,6 @@ repository.workspace = true
 [dependencies]
 # The proc connector (netlink) has no std API; libc is the syscall layer for it.
 libc = "0.2"
+# JSON settings files (`~/.claude/settings.json`, `~/.cursor/*.json`) are diffed as documents.
+serde_json = "1"
 toml = "0.8"

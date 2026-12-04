@@ -26,7 +26,10 @@ use alert::{
     FileSink, MachineInfo, PrivacyLevel, RuleRef, Severity, SpoolConfig, SubjectInfo,
 };
 use detect::{Finding, ParsedRule};
-use sensors::{FileEvent, ProcessEvent, ProcessEventType, SecretClass, SensorFile, SensorProcess};
+use sensors::{
+    ConfigLeafEvent, FileEvent, ProcessEvent, ProcessEventType, SecretClass, SensorConfig,
+    SensorFile, SensorProcess,
+};
 use serde_yaml::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -42,6 +45,9 @@ const TICK: Duration = Duration::from_millis(250);
 
 /// Agent config directories, relative to `$HOME`, that `sensor-file` watches.
 const WATCH_DIRS: [&str; 5] = [".claude", ".codex", ".cursor", ".gemini", ".aider"];
+
+/// Agent settings files the shipped rules name (§1.1), relative to `$HOME`.
+const SETTINGS_FILES: [&str; 2] = [".claude/settings.json", ".codex/config.toml"];
 
 #[derive(Debug)]
 pub enum RuntimeError {
@@ -100,6 +106,8 @@ pub struct RunConfig {
     pub alert_path: PathBuf,
     /// Directories watched by one `SensorFile` each. Empty is a valid run.
     pub watch_dirs: Vec<PathBuf>,
+    /// Agent settings files polled by `sensor-config`. Empty is a valid run.
+    pub config_files: Vec<PathBuf>,
     /// The rules the loop evaluates. Production passes [`detect::shipped_rules`]; a test passes
     /// its own, so it can fire on an event the sensors actually emit.
     pub rules: Vec<ParsedRule>,
@@ -116,8 +124,9 @@ impl RunConfig {
     pub fn from_env() -> Self {
         let settings = load_settings();
         let base = data_dir();
-        let watch_dirs = std::env::var_os("HOME")
-            .map(PathBuf::from)
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let watch_dirs = home
+            .as_ref()
             .map(|home| {
                 WATCH_DIRS
                     .iter()
@@ -126,6 +135,7 @@ impl RunConfig {
                     .collect()
             })
             .unwrap_or_default();
+        let config_files = home.as_deref().map(settings_files).unwrap_or_default();
         let socket_path = std::env::var_os("AGENTHOUNDD_SOCKET")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
@@ -135,6 +145,7 @@ impl RunConfig {
             store_path: base.join("events.db"),
             alert_path: alert_log_path(&settings, &base),
             watch_dirs,
+            config_files,
             rules: detect::shipped_rules(),
             socket_path,
             socket_required: false,
@@ -197,6 +208,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
 
     let (file_tx, file_rx) = mpsc::channel();
     let (process_tx, process_rx) = mpsc::channel();
+    let (config_tx, config_rx) = mpsc::channel();
     let mut files: Vec<SensorFile> = config
         .watch_dirs
         .iter()
@@ -208,6 +220,8 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     }
     let mut process = SensorProcess::new(process_tx);
     process.start();
+    let mut configs = SensorConfig::new(config.config_files.clone(), config_tx);
+    configs.start();
 
     let started = Instant::now();
     let deadline = config.run_for.map(|window| started + window);
@@ -219,9 +233,10 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     loop {
         appended += drain_files(&file_rx, &store, &mut observed, ipc.as_ref())?;
         appended += drain_processes(&process_rx, &store, &mut observed, ipc.as_ref())?;
+        appended += drain_configs(&config_rx, &store, &mut observed, ipc.as_ref())?;
         detect_into(&config.rules, &observed, &mut alerted, &mut delivery);
         if let Some(server) = &ipc {
-            server.set_status(live_status(&files, &process));
+            server.set_status(live_status(&files, &process, &configs));
             serve_connections(server);
         }
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -239,6 +254,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         sensor.stop();
     }
     process.stop();
+    configs.stop();
     if let Some(server) = &ipc {
         server.remove_socket();
     }
@@ -280,6 +296,79 @@ fn drain_processes(
     Ok(appended)
 }
 
+/// One `config.change` row per changed leaf: the only place this process appends one.
+///
+/// The sensor reports a leaf, never the document (ADR-0002); this turns it into §1.1's `file`
+/// and `delta[{key, old, new}]`, plus the flat `keys`/`new_value` the shipped AI-REL-001
+/// matches, because the rule resolver walks mapping keys and has no array index (ADR-0009).
+fn drain_configs(
+    rx: &Receiver<ConfigLeafEvent>,
+    store: &Store,
+    observed: &mut Vec<Value>,
+    ipc: Option<&IpcServer>,
+) -> Result<usize, RuntimeError> {
+    let mut appended = 0;
+    while let Ok(leaf) = rx.try_recv() {
+        let id = store
+            .append(&config_event(&leaf))
+            .map_err(|error| RuntimeError::Append { error })?;
+        record_stored(store, ipc, &id, observed)?;
+        appended += 1;
+    }
+    Ok(appended)
+}
+
+/// One leaf as a `config.change` event.
+fn config_event(leaf: &ConfigLeafEvent) -> Event {
+    let mut event = Event::new(
+        EventKind::ConfigChange,
+        Sensor::Config,
+        Fidelity::High,
+        now_ts(),
+        mono_now(),
+    );
+    event.path = Some(leaf.path.display().to_string());
+    event
+        .set_extra("file", serde_json::json!(display_path(&leaf.path)))
+        .expect("file is not an envelope key");
+    event
+        .set_extra(
+            "delta",
+            serde_json::json!([{
+                "key": leaf.key,
+                "old": leaf_value(&leaf.old),
+                "new": leaf_value(&leaf.new),
+            }]),
+        )
+        .expect("delta is not an envelope key");
+    event
+        .set_extra("keys", serde_json::json!([leaf.key]))
+        .expect("keys is not an envelope key");
+    event
+        .set_extra("new_value", leaf_value(&leaf.new))
+        .expect("new_value is not an envelope key");
+    event
+}
+
+/// A rendered leaf value as the JSON value a rule compares: `"host"` loses its quotes, `8080`
+/// and `true` keep their type. Text that is not JSON stays a string.
+fn leaf_value(rendered: &str) -> serde_json::Value {
+    serde_json::from_str(rendered)
+        .unwrap_or_else(|_| serde_json::Value::String(rendered.to_string()))
+}
+
+/// The `file` field as the rules name it: the home prefix folded to `~`, so no account path is
+/// stored either. A path outside home stays absolute.
+fn display_path(path: &Path) -> String {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return path.display().to_string();
+    };
+    match path.strip_prefix(&home) {
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
 /// The stored row, as the detector reads it: the sealed event with its id and chain link.
 ///
 /// The same row goes into the subscriber coalescer, so `events.subscribe` sees exactly what
@@ -310,7 +399,7 @@ fn record_stored(
 /// What `status.get` answers: the sensors this run started, and the gaps it knows about.
 ///
 /// `posture` stays empty: the posture score comes from the inventory, not from the run loop.
-fn live_status(files: &[SensorFile], process: &SensorProcess) -> Status {
+fn live_status(files: &[SensorFile], process: &SensorProcess, configs: &SensorConfig) -> Status {
     let mut sensors = Vec::new();
     let mut degraded = false;
     for sensor in files {
@@ -325,6 +414,12 @@ fn live_status(files: &[SensorFile], process: &SensorProcess) -> Status {
         sensors.push("sensor-process".to_string());
     } else {
         sensors.push("sensor-process:stopped".to_string());
+        degraded = true;
+    }
+    if configs.is_running() {
+        sensors.push("sensor-config".to_string());
+    } else {
+        sensors.push("sensor-config:stopped".to_string());
         degraded = true;
     }
 
@@ -627,6 +722,31 @@ fn bind_ipc_socket(path: &Path) -> Result<IpcServer, String> {
     Ok(server)
 }
 
+/// Existing settings files under `home`: the files the shipped rules name, plus `*.json`
+/// directly in `~/.cursor`. A missing file is not invented.
+fn settings_files(home: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = SETTINGS_FILES
+        .iter()
+        .map(|relative| home.join(relative))
+        .filter(|path| path.is_file())
+        .collect();
+
+    let cursor = home.join(".cursor");
+    if let Ok(entries) = std::fs::read_dir(&cursor) {
+        let mut cursors: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension().and_then(|ext| ext.to_str()) == Some("json") && path.is_file()
+            })
+            .collect();
+        cursors.sort();
+        files.extend(cursors);
+    }
+
+    files
+}
+
 /// `$XDG_RUNTIME_DIR/agenthound/daemon.sock`, else the temp dir.
 fn default_socket_path() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
@@ -676,4 +796,25 @@ fn run_lifetime() -> Option<Duration> {
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .map(Duration::from_millis)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The `file` extra is the form the shipped rules name, never an account path.
+    #[test]
+    fn daemon_config_file_is_home_relative() {
+        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+            return;
+        };
+        let path = home.join(".codex").join("config.toml");
+
+        assert_eq!(display_path(&path), "~/.codex/config.toml");
+        assert_eq!(
+            display_path(Path::new("/outside/config.toml")),
+            "/outside/config.toml",
+            "a path outside home stays absolute"
+        );
+    }
 }

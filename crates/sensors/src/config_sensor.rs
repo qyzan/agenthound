@@ -1,5 +1,11 @@
 use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 /// A config change event from the sensor-config module.
 #[derive(Clone, Debug)]
@@ -33,6 +39,10 @@ pub struct ConfigDiff {
     pub removed: Vec<String>,
     /// Leaves that exist on both sides with different values
     pub changed: Vec<ConfigChange>,
+    /// The same additions with their new value, so a `config.change` can report old → new.
+    pub added_leaves: Vec<ConfigChange>,
+    /// The same removals with their old value.
+    pub removed_leaves: Vec<ConfigChange>,
 }
 
 impl ConfigDiff {
@@ -46,6 +56,17 @@ impl ConfigDiff {
         self.changed
             .iter()
             .map(|change| change.key.clone())
+            .collect()
+    }
+
+    /// Every leaf change as `old → new`: an addition has an empty `old`, a removal an empty
+    /// `new`. One entry is one `config.change` row.
+    pub fn leaves(&self) -> Vec<ConfigChange> {
+        self.changed
+            .iter()
+            .chain(self.added_leaves.iter())
+            .chain(self.removed_leaves.iter())
+            .cloned()
             .collect()
     }
 }
@@ -62,14 +83,8 @@ pub fn compute_hash(toml_str: &str) -> String {
 /// Compute semantic diff between two TOML strings.
 /// Returns added/removed/changed keys.
 pub fn compute_diff(last_toml: &str, current_toml: &str) -> ConfigDiff {
-    let last_document: toml::Value = match toml::from_str(last_toml) {
-        Ok(v) => v,
-        Err(_) => toml::Value::Table(toml::Table::new()),
-    };
-    let current_document: toml::Value = match toml::from_str(current_toml) {
-        Ok(v) => v,
-        Err(_) => toml::Value::Table(toml::Table::new()),
-    };
+    let last_document = parse_document(last_toml);
+    let current_document = parse_document(current_toml);
 
     let mut last_leaves = BTreeMap::new();
     let mut current_leaves = BTreeMap::new();
@@ -80,7 +95,14 @@ pub fn compute_diff(last_toml: &str, current_toml: &str) -> ConfigDiff {
 
     for (key, current) in &current_leaves {
         match last_leaves.get(key) {
-            None => diff.added.push(key.clone()),
+            None => {
+                diff.added.push(key.clone());
+                diff.added_leaves.push(ConfigChange {
+                    key: key.clone(),
+                    old: String::new(),
+                    new: current.clone(),
+                });
+            }
             Some(last) if last != current => diff.changed.push(ConfigChange {
                 key: key.clone(),
                 old: last.clone(),
@@ -90,13 +112,55 @@ pub fn compute_diff(last_toml: &str, current_toml: &str) -> ConfigDiff {
         }
     }
 
-    for key in last_leaves.keys() {
+    for (key, last) in &last_leaves {
         if !current_leaves.contains_key(key) {
             diff.removed.push(key.clone());
+            diff.removed_leaves.push(ConfigChange {
+                key: key.clone(),
+                old: last.clone(),
+                new: String::new(),
+            });
         }
     }
 
     diff
+}
+
+/// Parse a settings document. TOML first, because the diff and its value rendering are
+/// TOML-shaped; JSON when TOML rejects it, which is what `~/.claude/settings.json` and
+/// `~/.cursor/*.json` are. Unparsable text diffs as an empty table, as it did before.
+fn parse_document(text: &str) -> toml::Value {
+    if let Ok(document) = toml::from_str(text) {
+        return document;
+    }
+    serde_json::from_str::<serde_json::Value>(text)
+        .map(json_to_toml)
+        .unwrap_or_else(|_| toml::Value::Table(toml::Table::new()))
+}
+
+/// JSON → TOML value. `null` has no TOML counterpart, so it is dropped rather than invented.
+fn json_to_toml(value: serde_json::Value) -> toml::Value {
+    json_leaf(value).unwrap_or_else(|| toml::Value::Table(toml::Table::new()))
+}
+
+fn json_leaf(value: serde_json::Value) -> Option<toml::Value> {
+    use serde_json::Value as Json;
+
+    Some(match value {
+        Json::Null => return None,
+        Json::Bool(flag) => toml::Value::Boolean(flag),
+        Json::Number(number) => match number.as_i64() {
+            Some(integer) => toml::Value::Integer(integer),
+            None => toml::Value::Float(number.as_f64()?),
+        },
+        Json::String(text) => toml::Value::String(text),
+        Json::Array(items) => toml::Value::Array(items.into_iter().filter_map(json_leaf).collect()),
+        Json::Object(map) => toml::Value::Table(
+            map.into_iter()
+                .filter_map(|(key, value)| json_leaf(value).map(|leaf| (key, leaf)))
+                .collect(),
+        ),
+    })
 }
 
 /// Flatten a TOML document into `dotted.path -> rendered value`.
@@ -119,6 +183,99 @@ fn flatten_leaves(value: &toml::Value, prefix: &str, out: &mut BTreeMap<String, 
         leaf => {
             out.insert(prefix.to_string(), leaf.to_string());
         }
+    }
+}
+
+/// One leaf that changed in a watched settings file: the observation the run loop turns into a
+/// `config.change` row (`docs/detection-spec.md` §1.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigLeafEvent {
+    /// The absolute path that was read.
+    pub path: PathBuf,
+    /// Dotted leaf path, e.g. `server.host`.
+    pub key: String,
+    /// Value before the change, rendered as TOML (empty for an added leaf).
+    pub old: String,
+    /// Value after the change, rendered as TOML (empty for a removed leaf).
+    pub new: String,
+}
+
+/// How often the watched files are re-read: one poll per run-loop tick.
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// `sensor-config`: polls agent settings files and reports each leaf whose value changed.
+///
+/// A file's first read is a baseline, not a change, so starting the daemon on an existing home
+/// reports nothing; an unchanged file is re-read every tick and reports nothing either. The
+/// sensor never carries the whole document into an event (ADR-0002): only the leaf path and the
+/// two rendered values leave this module.
+pub struct SensorConfig {
+    files: Vec<PathBuf>,
+    tx: mpsc::Sender<ConfigLeafEvent>,
+    running: Arc<AtomicBool>,
+}
+
+impl SensorConfig {
+    pub fn new(files: Vec<PathBuf>, tx: mpsc::Sender<ConfigLeafEvent>) -> Self {
+        Self {
+            files,
+            tx,
+            running: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn start(&mut self) {
+        self.running.store(true, Ordering::SeqCst);
+        let files = self.files.clone();
+        let tx = self.tx.clone();
+        let running = Arc::clone(&self.running);
+
+        thread::spawn(move || {
+            let mut last: BTreeMap<PathBuf, String> = files
+                .iter()
+                .filter_map(|path| {
+                    std::fs::read_to_string(path)
+                        .ok()
+                        .map(|text| (path.clone(), text))
+                })
+                .collect();
+
+            while running.load(Ordering::SeqCst) {
+                thread::sleep(POLL_INTERVAL);
+                for path in &files {
+                    // A file that vanished reports nothing: a removal is not a leaf change we
+                    // can name, and a recreated file is compared against its last text.
+                    let Ok(text) = std::fs::read_to_string(path) else {
+                        continue;
+                    };
+                    let previous = last.get(path).cloned().unwrap_or_default();
+                    if previous == text {
+                        continue;
+                    }
+                    for leaf in compute_diff(&previous, &text).leaves() {
+                        let event = ConfigLeafEvent {
+                            path: path.clone(),
+                            key: leaf.key,
+                            old: leaf.old,
+                            new: leaf.new,
+                        };
+                        if tx.send(event).is_err() {
+                            return;
+                        }
+                    }
+                    last.insert(path.clone(), text);
+                }
+            }
+        });
+    }
+
+    pub fn stop(&mut self) {
+        self.running.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether the polling loop is still running, for `status.get`.
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
     }
 }
 

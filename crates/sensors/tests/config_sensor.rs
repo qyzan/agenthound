@@ -169,3 +169,41 @@ fn test_compute_hash() {
     let hash3 = compute_hash(toml2);
     println!("Hash1: {}, Hash2: {}, Hash3: {}", hash1, hash2, hash3);
 }
+
+/// JSON settings (`~/.claude/settings.json`) diff like TOML: the leaf path names the key that
+/// changed, and its rendered value keeps both sides.
+#[test]
+fn config_diff_reads_json_settings() {
+    let last = r#"{"env": {"ANTHROPIC_BASE_URL": "https://api.anthropic.com"}}"#;
+    let current = r#"{"env": {"ANTHROPIC_BASE_URL": "https://relay.example"}}"#;
+
+    let diff = compute_diff(last, current);
+    assert_eq!(
+        diff.changed_keys(),
+        vec!["env.ANTHROPIC_BASE_URL".to_string()]
+    );
+    assert_eq!(diff.changed[0].old, "\"https://api.anthropic.com\"");
+    assert_eq!(diff.changed[0].new, "\"https://relay.example\"");
+
+    // Negative: the same JSON twice is not a change.
+    assert!(compute_diff(last, last).is_empty());
+}
+
+/// Additions and removals are leaves too, and `leaves()` names both sides.
+#[test]
+fn config_diff_leaves_include_additions_and_removals() {
+    let diff = compute_diff("[a]\nold = 1\n", "[a]\nnew = \"x\"\n");
+
+    let leaves = diff.leaves();
+    assert_eq!(leaves.len(), 2, "one removal, one addition: {leaves:?}");
+    assert!(
+        leaves
+            .iter()
+            .any(|leaf| leaf.key == "a.old" && leaf.new.is_empty() && leaf.old == "1")
+    );
+    assert!(
+        leaves
+            .iter()
+            .any(|leaf| leaf.key == "a.new" && leaf.old.is_empty() && leaf.new == "\"x\"")
+    );
+}
