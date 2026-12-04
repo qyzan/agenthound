@@ -31,6 +31,7 @@ fn config(dir: &Path, watch_dirs: Vec<PathBuf>) -> RunConfig {
         watch_dirs,
         rules: Vec::new(),
         socket_path: None,
+        socket_required: false,
         run_for: Some(Duration::from_millis(600)),
     }
 }
@@ -297,6 +298,7 @@ fn runtime_ingest_bad_store_path_exits_nonzero() {
         watch_dirs: Vec::new(),
         rules: Vec::new(),
         socket_path: None,
+        socket_required: false,
         run_for: Some(Duration::from_millis(100)),
     };
 

@@ -9,7 +9,6 @@
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-131 | runtime: `agenthound up --headless` | M | queued |
 | T-132 | runtime: fake home → file sink, end to end | M | queued |
 
 ## Next
@@ -25,10 +24,10 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-131 | cli: `agenthound up --headless` runs the daemon loop the unit calls | 2026-12-04 |
 | T-130 | daemon: the run loop serves the IPC surface from the live sensors | 2026-12-04 |
 | T-129 | daemon: a stored event that fires a rule becomes an envelope in the spool | 2026-12-04 |
 | T-128 | daemon: the run loop starts the sensors and appends their events to the store | 2026-12-04 |
-| T-127 | detect: a field with two operators is an `InvalidField` instead of keeping the first | 2026-12-04 |
 | T-126 | detect: a non-list `any_of`/`one_of`/`all_of` is a typed `NotASequence` error, not a widened clause | 2026-12-04 |
 
 ## Facts a resuming agent needs

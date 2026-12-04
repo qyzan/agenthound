@@ -47,6 +47,7 @@ const WATCH_DIRS: [&str; 5] = [".claude", ".codex", ".cursor", ".gemini", ".aide
 pub enum RuntimeError {
     Store { path: PathBuf, error: StoreError },
     Sink { path: PathBuf, error: String },
+    Socket { path: PathBuf, error: String },
     Append { error: StoreError },
     MissingEvent { id: String },
     Encode { error: String },
@@ -65,6 +66,13 @@ impl std::fmt::Display for RuntimeError {
             Self::Sink { path, error } => {
                 write!(formatter, "cannot open {}: {error}", path.display())
             }
+            Self::Socket { path, error } => {
+                write!(
+                    formatter,
+                    "cannot bind the ipc socket at {}: {error}",
+                    path.display()
+                )
+            }
             Self::Append { error } => write!(formatter, "cannot append event: {error}"),
             Self::MissingEvent { id } => write!(formatter, "cannot read back event {id}"),
             Self::Encode { error } => write!(formatter, "cannot encode event: {error}"),
@@ -76,7 +84,10 @@ impl std::error::Error for RuntimeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Store { error, .. } | Self::Append { error } => Some(error),
-            Self::Sink { .. } | Self::MissingEvent { .. } | Self::Encode { .. } => None,
+            Self::Sink { .. }
+            | Self::Socket { .. }
+            | Self::MissingEvent { .. }
+            | Self::Encode { .. } => None,
         }
     }
 }
@@ -94,6 +105,9 @@ pub struct RunConfig {
     pub rules: Vec<ParsedRule>,
     /// `None` runs without an IPC socket (tests); the daemon passes its socket.
     pub socket_path: Option<PathBuf>,
+    /// A socket that cannot bind is fatal (`agenthound up`, T-131). The daemon binary keeps
+    /// running without one, because ingestion matters more than the readiness signal.
+    pub socket_required: bool,
     /// `None` serves until the process is stopped.
     pub run_for: Option<Duration>,
 }
@@ -123,6 +137,7 @@ impl RunConfig {
             watch_dirs,
             rules: detect::shipped_rules(),
             socket_path,
+            socket_required: false,
             run_for: run_lifetime(),
         }
     }
@@ -144,7 +159,22 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
 
     // Readiness first: the socket exists only while the daemon is able to serve it, and it is
     // bound non-blocking so the run loop polls it instead of blocking inside `accept` (T-130).
-    let ipc = config.socket_path.as_deref().and_then(bind_ipc_socket);
+    let ipc = match config.socket_path.as_deref() {
+        Some(path) => match bind_ipc_socket(path) {
+            Ok(server) => Some(server),
+            Err(error) if config.socket_required => {
+                return Err(RuntimeError::Socket {
+                    path: path.to_path_buf(),
+                    error,
+                });
+            }
+            Err(error) => {
+                eprintln!("agenthoundd: no ipc socket at {}: {error}", path.display());
+                None
+            }
+        },
+        None => None,
+    };
 
     let settings = load_settings();
     let file = FileSink::new(&config.alert_path).map_err(|error| RuntimeError::Sink {
@@ -589,22 +619,12 @@ impl AlertSink for FileAlertSink {
 
 /// Bind the IPC socket. A failure is reported but not fatal: the loop still ingests, and T-130
 /// owns the accept loop and its lifecycle.
-fn bind_ipc_socket(path: &Path) -> Option<IpcServer> {
-    match IpcServer::bind(path) {
-        Ok(server) => {
-            if let Err(error) = server.set_nonblocking() {
-                eprintln!(
-                    "agenthoundd: ipc socket {} stays blocking: {error}",
-                    path.display()
-                );
-            }
-            Some(server)
-        }
-        Err(error) => {
-            eprintln!("agenthoundd: no ipc socket at {}: {error}", path.display());
-            None
-        }
-    }
+fn bind_ipc_socket(path: &Path) -> Result<IpcServer, String> {
+    let server = IpcServer::bind(path).map_err(|error| error.to_string())?;
+    server
+        .set_nonblocking()
+        .map_err(|error| error.to_string())?;
+    Ok(server)
 }
 
 /// `$XDG_RUNTIME_DIR/agenthound/daemon.sock`, else the temp dir.

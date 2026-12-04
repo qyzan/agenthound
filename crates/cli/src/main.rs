@@ -38,6 +38,18 @@ enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
+    /// Run the monitor without a UI (`docs/alerting.md` §2).
+    Up {
+        /// Required: the desktop window is launched by the app, not by this command.
+        #[arg(long)]
+        headless: bool,
+        /// IPC socket path instead of `$AGENTHOUNDD_SOCKET` or the runtime default.
+        #[arg(long, value_name = "PATH")]
+        socket: Option<PathBuf>,
+        /// Comma-separated sinks to deliver to. `file` is the only one the run loop drives.
+        #[arg(long, value_name = "LIST")]
+        sink: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -97,8 +109,56 @@ fn render_agents(registry: &Registry) -> String {
     out
 }
 
+/// `agenthound up --headless`: the daemon run loop, in this process.
+///
+/// The systemd unit in `contrib/` calls exactly this, so a socket that cannot bind has to fail
+/// the unit instead of leaving a running process with no way to be observed (T-131).
+fn up(
+    headless: bool,
+    socket: Option<PathBuf>,
+    sink: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if !headless {
+        return Err("up needs --headless: the desktop window belongs to the app".into());
+    }
+    if let Some(list) = &sink {
+        let names: Vec<&str> = list
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .collect();
+        if names.is_empty() {
+            return Err("--sink needs at least one sink name".into());
+        }
+        for name in names {
+            if name != "file" {
+                return Err(format!(
+                    "sink `{name}` is not wired into the run loop yet; only `file` is"
+                )
+                .into());
+            }
+        }
+    }
+
+    let mut config = daemon::RunConfig::from_env();
+    if let Some(path) = socket {
+        config.socket_path = Some(path);
+    }
+    // The unit's readiness signal: no socket, no service.
+    config.socket_required = true;
+
+    let report = daemon::run(&config)?;
+    eprintln!("agenthound: ingested {} events", report.appended);
+    Ok(())
+}
+
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let command = match cli.command {
+        Command::Up {
+            headless,
+            socket,
+            sink,
+        } => return up(headless, socket, sink),
         Command::Agents { home } => {
             let home = match home {
                 Some(home) => home,
