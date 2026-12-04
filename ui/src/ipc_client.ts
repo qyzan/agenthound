@@ -26,6 +26,22 @@ export async function daemonStatus(): Promise<DaemonState> {
     }
 }
 
+/**
+ * The shell command that runs `agenthoundd` when it is not there and waits for its socket
+ * (`docs/desktop.md` §8, *Start monitoring*). The result is the daemon's answer, never an
+ * optimistic "started": a spawn that produced no socket stays degraded with its reason.
+ */
+export async function startMonitoring(): Promise<DaemonState> {
+    if (!inShell()) {
+        return { state: "degraded", reason: "not running inside the agenthound shell" };
+    }
+    try {
+        return await invoke<DaemonState>("start_monitoring");
+    } catch (error) {
+        return { state: "degraded", reason: String(error) };
+    }
+}
+
 /** Any other method of the IPC surface, unchanged. Throws with the daemon's own reason. */
 export async function daemonRequest<T>(method: string): Promise<T> {
     if (!inShell()) {

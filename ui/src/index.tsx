@@ -1,15 +1,13 @@
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { HelpShortcut } from "./a11y/ShortcutSheet";
-import { Wizard } from "./wizard/Wizard";
+import { App } from "./app/App";
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-const SOCKET_PATH = "/home/eric/.local/share/agenthound/agenthound.sock";
-
+// The window's root (T-144). `App` owns the nav and the §8 notice; the screens below it are the
+// ones the cards built, and each one states its own degraded case.
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>
-        <Wizard />
+        <App />
         <HelpShortcut />
     </React.StrictMode>
 );

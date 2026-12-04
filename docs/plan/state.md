@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-143 done; board 97/98, T-144 open)
+**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-144 done; board 98/99, T-145 open)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-144 | desktop shell: screen routing + start the daemon | L | ⬜ |
+| T-145 | daemon: `mono` resets per process, so a restart over an existing store dies | M | ⬜ |
 
 ## Next
 
-1. Nothing queued; the next posture step would be a card for the other fifteen families.
+1. T-145 blocks every daemon start after the first one; then posture readers for the other fifteen families.
 
 ## Blocked
 
@@ -23,8 +23,8 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-144 | ui: root App, Overview, screen routing, §8 notice + *Start monitoring* | 2026-12-04 |
 | T-143 | ui: desktop shell builds and renders (tray-icon, deep link, icons, Vite entry) | 2026-12-04 |
-| T-142 | inventory: §7 config collector (posture beyond `ok 0`) | 2026-12-04 |
 | T-140 | settings: 17 seeded families as allowlist pickers | 2026-12-04 |
 | T-141 | inventory: Freebuff family (`~/.config/manicode`) | 2026-12-04 |
 | T-091b | xtask: Codex hook row (Bash, apply_patch, fail-open) | 2026-12-04 |

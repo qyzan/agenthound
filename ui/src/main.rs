@@ -20,6 +20,12 @@ fn daemon_status() -> DaemonState {
     bridge::status()
 }
 
+/// `docs/desktop.md` §8: *Start monitoring* — run `agenthoundd` and wait for its socket.
+#[tauri::command]
+fn start_monitoring() -> DaemonState {
+    bridge::start_monitoring()
+}
+
 #[tauri::command]
 fn daemon_request(method: String) -> Result<serde_json::Value, String> {
     bridge::request(&method).map_err(|error| error.to_string())
@@ -87,7 +93,11 @@ fn main() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![daemon_status, daemon_request])
+        .invoke_handler(tauri::generate_handler![
+            daemon_status,
+            daemon_request,
+            start_monitoring
+        ])
         .run(tauri::generate_context!())
         .expect("agenthound shell failed to start");
 }
