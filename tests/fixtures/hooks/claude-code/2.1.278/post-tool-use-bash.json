@@ -1,13 +1,12 @@
 {
   "cwd": "<cwd>",
-  "duration_ms": 223,
+  "duration_ms": 246,
   "hook_event_name": "PostToolUse",
   "permission_mode": "default",
   "prompt_id": "<prompt id>",
   "session_id": "<session id>",
   "tool_input": {
-    "command": "curl -sI https://example.com/ | head -1",
-    "description": "Fetch HTTP headers from example.com"
+    "command": "curl -sI https://example.com/ | head -1"
   },
   "tool_name": "Bash",
   "tool_response": {

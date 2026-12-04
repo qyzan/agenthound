@@ -1,0 +1,7 @@
+{
+  "cwd": "<cwd>",
+  "hook_event_name": "SessionEnd",
+  "reason": "other",
+  "session_id": "<session id>",
+  "transcript_path": "<transcript path>"
+}

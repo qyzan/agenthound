@@ -1,0 +1,15 @@
+{
+  "cwd": "<cwd>",
+  "hook_event_name": "PostToolUse",
+  "model": "gpt-6-luna",
+  "permission_mode": "default",
+  "session_id": "<session id>",
+  "tool_input": {
+    "command": "*** Begin Patch\n*** Add File: spike.txt\n+hi\n*** End Patch"
+  },
+  "tool_name": "apply_patch",
+  "tool_response": "<tool response>",
+  "tool_use_id": "<tool use id>",
+  "transcript_path": "<transcript path>",
+  "turn_id": "<turn id>"
+}

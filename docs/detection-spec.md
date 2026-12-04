@@ -300,54 +300,57 @@ Semantics:
   reach the store.
 - Positive and negative fixtures are required before this rule ships (backlog T-034).
 
-#### What actually arrives (spike S2, T-091a live capture)
+#### What actually arrives (spike S2, T-091 live capture)
 
-Captured from Claude Code 2.1.278 on Linux, with command hooks registered through
-`--settings` in a throwaway project. `cargo run -p xtask -- spike hooks --out
-tests/fixtures/hooks/` repeats the run and writes the redacted payloads and the field table
-(`tests/fixtures/hooks/README.md`):
+Captured on Linux from Claude Code 2.1.278 and Codex 0.174.0, with command hooks registered
+in a throwaway project (Claude: `--settings`; Codex: inline `-c hooks.*` plus
+`--dangerously-bypass-hook-trust`, so no `CODEX_HOME` and no credential file is touched).
+`cargo run -p xtask -- spike hooks --out tests/fixtures/hooks/` repeats both runs and writes
+the redacted payloads and the field table (`tests/fixtures/hooks/README.md`):
 
-| Event | Fields observed |
-|---|---|
-| `SessionStart` | `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `source` |
-| `UserPromptSubmit` | above plus `prompt_id`, `permission_mode`, `prompt` |
-| `PreToolUse` | above minus `prompt`, plus `tool_name`, `tool_input`, `tool_use_id` |
-| `PostToolUse` | `PreToolUse`'s fields plus `tool_response`, `duration_ms` |
-| `SessionEnd` | `session_id`, `transcript_path`, `cwd`, `prompt_id`, `reason` |
+| Event | Claude Code 2.1.278 | Codex 0.174.0 |
+|---|---|---|
+| `SessionStart` | `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `source` | above plus `model`, `permission_mode` |
+| `UserPromptSubmit` | above plus `prompt_id`, `permission_mode`, `prompt` | `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `model`, `permission_mode`, `prompt`, `turn_id` |
+| `PreToolUse` | above minus `prompt`, plus `tool_name`, `tool_input`, `tool_use_id` | same set, plus `model`, `turn_id` |
+| `PostToolUse` | `PreToolUse`'s fields plus `tool_response`, `duration_ms` | `PreToolUse`'s fields plus `tool_response` (no `duration_ms`) |
+| `SessionEnd` | `session_id`, `transcript_path`, `cwd`, `prompt_id`, `reason` | `session_id`, `transcript_path`, `cwd`, `reason` |
 
-Confirmed live (2.1.278), not from the docs:
+Confirmed live, not from the docs:
 
 - `PreToolUse` for `WebFetch` carries `tool_input {url, prompt}` — the host is there before
 the packet exists. `offset` is absent in 2.1.278 and appears from 2.1.290.
-- `PreToolUse` for `Bash` carries `tool_input {command, description}`; the URL is text
-inside `command` — extractable, but not structured, and it can hide behind variables or
-base64.
-- `PostToolUse` also carries the tool's output (`tool_response`: `stdout`, `stderr`,
-`interrupted`, `isImage`, `noOutputExpected` for `Bash`) and the tool's own `duration_ms`.
-That is useful evidence, but it costs a second invocation per tool call, so AI-CAN-002 and
-`hook.health` read `PreToolUse` only.
-- The agent routes its own tool discovery (`ToolSearch`) through the same hook, so a
-detector must tolerate tool names it does not model.
-- Hook cost: 9 invocations at 6.1–9.4 ms each, median 7.4 ms, process spawn included — well
-under the 500 ms budget.
+- `PreToolUse` for `Bash` carries `tool_input {command, description}` in Claude and
+`{command}` in Codex; the URL is text inside `command` — extractable, but not structured, and
+it can hide behind variables or base64. Codex reports `apply_patch` the same way, with the
+whole `*** Begin Patch` text in `tool_input.command`, so a file path is text too.
+- Codex rides `model` and `turn_id` on every tool event and has no `prompt_id`; its
+`tool_response` is a bare string, while Claude's is an object with `stdout`/`stderr`/…
+- `PostToolUse` also carries the tool's output (`tool_response`) and, in Claude, the tool's own
+`duration_ms`. That is useful evidence, but it costs a second invocation per tool call, so
+AI-CAN-002 and `hook.health` read `PreToolUse` only.
+- Claude routes its own tool discovery (`ToolSearch`) through the same hook, so a detector must
+tolerate tool names it does not model.
+- Hook cost: Claude 9 invocations at 6.3–9.5 ms (median 6.9), Codex 7 invocations at
+6.2–8.1 ms (median 7.3), process spawn included — well under the 500 ms budget.
 
 **The fail-open hole is the real risk.** A command hook that exits non-zero, times out, or
 is missing is a *non-blocking* error: the tool call proceeds and only a transcript notice
-records it (`onFailure: "block"` is opt-in from 2.1.295). This is now measured, not
-inferred: with the hook exiting 1 and with the hook path missing, the `Bash` tool still ran
-and the session reported the command's output. So AI-CAN-002 exists only while this hook is
+records it (`onFailure: "block"` is opt-in from Claude 2.1.295; Codex instead blocks only on
+exit code 2 with a reason on stderr). This is now measured, not inferred, in **both** agents:
+with the hook exiting 1 and with the hook path missing, the shell tool still ran and the
+session reported the command's output. So AI-CAN-002 exists only while this hook is
 installed, executable, fast and trusted; `--bare`, a revoked project trust, or a vendor
 schema change removes the signal silently. Nothing else in the default profile observes the
 URL, which makes a dead hook **no detection, not weak detection**. The app must therefore
 track hook health per agent (age of the last `hook.tool_use`) and show "hook not firing",
 never "no canary found".
 
-**Codex** is narrower: its hooks cover `Bash`, `apply_patch` and MCP tools, while hosted
-tools such as `WebSearch` do not pass through the local tool-hook path. AI-CAN-002 covers
-Codex only for shell-visible fetches; a hosted fetch is invisible and must be rendered as
-coverage, not patched with more regex. That assessment is still docs-only: no `codex` is
-installed on the capture machine, so the fixture table carries a `codex | not installed`
-row and backlog T-091b tracks the missing live row.
+**Codex** is narrower in reach, not in schema: its hooks cover `Bash`, `apply_patch` and MCP
+tools (all confirmed live in the table above), while hosted tools such as `WebSearch` do not
+pass through the local tool-hook path. AI-CAN-002 covers Codex only for shell-visible
+fetches; a hosted fetch is invisible and must be rendered as coverage, not patched with more
+regex.
 
 ### 3.7 Rule status
 

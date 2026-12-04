@@ -1,0 +1,15 @@
+{
+  "cwd": "<cwd>",
+  "hook_event_name": "PostToolUse",
+  "model": "gpt-6-luna",
+  "permission_mode": "default",
+  "session_id": "<session id>",
+  "tool_input": {
+    "command": "echo spike-hook-check"
+  },
+  "tool_name": "Bash",
+  "tool_response": "<tool response>",
+  "tool_use_id": "<tool use id>",
+  "transcript_path": "<transcript path>",
+  "turn_id": "<turn id>"
+}

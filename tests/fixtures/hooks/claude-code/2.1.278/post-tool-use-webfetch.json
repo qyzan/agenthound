@@ -1,6 +1,6 @@
 {
   "cwd": "<cwd>",
-  "duration_ms": 1344,
+  "duration_ms": 1461,
   "hook_event_name": "PostToolUse",
   "permission_mode": "default",
   "prompt_id": "<prompt id>",

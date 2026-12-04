@@ -1,18 +1,19 @@
-//! Spike T-091: what Claude Code hook events actually deliver, including the tool-level
-//! `tool_input.url` that spike S2 (2026-12-01) could not capture because the local session
-//! was unauthenticated.
+//! Spike T-091: what agent hook events actually deliver, including the tool-level
+//! `tool_input` that spike S2 (2026-12-01) could not capture because the local Claude
+//! session was unauthenticated.
 //!
-//! The rig registers command hooks through `--settings` in a throwaway project, so the user's
-//! `~/.claude/settings.json` is never touched. Three sessions run back to back:
+//! The rig registers command hooks in a throwaway project, so the user's own hook files are
+//! never touched: Claude Code gets a `--settings` file, Codex gets inline `-c hooks.*`
+//! overrides. Each agent runs three sessions back to back:
 //!
 //! 1. a normal hook: capture every event, and time each invocation from the hook itself;
 //! 2. a hook that exits 1: does the tool call still run (fail-open)?
 //! 3. a hook path that does not exist: same question for a *missing* hook.
 //!
 //! Payloads contain prompts and tool inputs, so they are redacted on the way out: only field
-//! names, `tool_name`, `tool_input.url`/`command`, and timing survive into
-//! `tests/fixtures/hooks/`. Nothing here is product code; it lives in xtask because the card's
-//! Verify runs it.
+//! names, `tool_name`, `tool_input.url`/`command`, `model`, and timing survive into
+//! `tests/fixtures/hooks/`. Nothing here is product code; it lives in xtask because the
+//! card's Verify runs it.
 
 use std::collections::BTreeSet;
 use std::env;
@@ -24,16 +25,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-/// The two tools the card asks about: `WebFetch` carries a structured `url`, `Bash` hides it
-/// as text inside `command`.
-const TOOLS: &str = "Bash,WebFetch";
-
-const TOOL_PROMPT: &str = "Use the Bash tool to run exactly: curl -sI https://example.com/ | head -1. \
+/// Claude needs both tools: `WebFetch` carries a structured `url`, `Bash` hides it as text.
+const CLAUDE_PROMPT: &str = "Use the Bash tool to run exactly: curl -sI https://example.com/ | head -1. \
 Then use the WebFetch tool on https://example.com/ and report its main heading. \
 Reply with both results, one per line, and nothing else.";
 
-const FAIL_OPEN_PROMPT: &str = "Use the Bash tool to run exactly: \
-curl -s -o /dev/null -w '%{http_code}' https://example.com/ and reply with the number only.";
+/// Codex's shell runs inside its sandbox, so the probe stays local: a shell call and a patch.
+const CODEX_PROMPT: &str = "Do both: (1) use the Bash tool to run exactly: echo spike-hook-check \
+(2) use apply_patch to create spike.txt with the single line hi. Then reply with one line.";
+
+/// The fail-open probe: an exit-1 or missing hook must not stop a working shell call.
+const FAIL_OPEN_PROMPT: &str = "Use the Bash tool to run exactly: echo fail-open-check and reply with \
+its output only.";
 
 /// Run the spike and write fixtures + the field-presence table under `out`.
 pub fn run(out: &Path) -> ExitCode {
@@ -47,89 +50,47 @@ pub fn run(out: &Path) -> ExitCode {
 }
 
 fn capture(out: &Path) -> Result<(), String> {
-    let claude = version_of("claude")
-        .ok_or("no `claude` on PATH: install Claude Code and run `claude /login` first")?;
+    let claude = version_of("claude");
     let codex = version_of("codex");
+    if claude.is_none() && codex.is_none() {
+        return Err("no `claude` or `codex` on PATH: install one and log in first".to_string());
+    }
 
     let work = scratch_dir()?;
-    let project = work.join("project");
-    let payloads = work.join("payloads");
-    let failing = work.join("payloads-failing");
-    let missing = work.join("payloads-missing");
-    for dir in [&project, &payloads, &failing, &missing] {
-        fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let mut captures = Vec::new();
+    let claude_missing = claude.is_none();
+    let codex_missing = codex.is_none();
+    if let Some(version) = &claude {
+        captures.push(capture_claude(&work, version)?);
+    }
+    if let Some(version) = &codex {
+        captures.push(capture_codex(&work, version)?);
     }
 
-    let result = (|| -> Result<Captured, String> {
-        let hook = write_hook(&work, &payloads)?;
-        let settings = write_settings(&work, "settings.json", &hook)?;
-        let normal = session(&project, &settings, TOOL_PROMPT)?;
-        if !normal.status.success() {
-            return Err(format!("capture session failed:\n{}", stderr(&normal)));
-        }
-
-        let fail_hook = write_failing_hook(&work)?;
-        let fail_settings = write_settings(&work, "settings-fail.json", &fail_hook)?;
-        let fail_open = session(&project, &fail_settings, FAIL_OPEN_PROMPT)?;
-
-        let missing_settings = write_settings(
-            &work,
-            "settings-missing.json",
-            Path::new("/nonexistent/agenthound-hook.sh"),
-        )?;
-        let missing_hook = session(&project, &missing_settings, FAIL_OPEN_PROMPT)?;
-
-        Ok(Captured {
-            fail_open,
-            missing_hook,
-        })
-    })();
-
-    let captured = result?;
-    let events = read_payloads(&payloads)?;
-    let latencies = read_latencies(&payloads.join("invocations.log"))?;
-
-    let has_webfetch = events
-        .iter()
-        .any(|event| event.name == "PreToolUse" && event.tool.as_deref() == Some("WebFetch"));
-    let has_bash = events
-        .iter()
-        .any(|event| event.name == "PreToolUse" && event.tool.as_deref() == Some("Bash"));
-    if !has_webfetch || !has_bash {
-        return Err(format!(
-            "the session did not emit PreToolUse for both tools (WebFetch: {has_webfetch}, Bash: {has_bash})"
-        ));
+    for capture in &captures {
+        write_fixtures(out, capture)?;
     }
-
-    let fail_open_ran = tool_ran(&captured.fail_open, "200");
-    let missing_hook_ran = tool_ran(&captured.missing_hook, "200");
-
-    write_fixtures(out, &claude, &events)?;
-    let table = render_table(
-        &claude,
-        codex.as_deref(),
-        &events,
-        &latencies,
-        fail_open_ran,
-        missing_hook_ran,
-    );
+    let table = render_table(&captures, codex_missing, claude_missing);
     fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
     let readme = out.join("README.md");
     fs::write(&readme, &table).map_err(|error| format!("{}: {error}", readme.display()))?;
     println!("{table}");
-    println!(
-        "spike hooks: wrote {} payload fixtures + {} ",
-        events.len(),
-        readme.display()
-    );
+    println!("spike hooks: wrote fixtures + {}", readme.display());
 
     let _ = fs::remove_dir_all(&work);
     Ok(())
 }
 
-struct Captured {
-    fail_open: std::process::Output,
-    missing_hook: std::process::Output,
+/// One agent's live run: what arrived, how slow it was, and whether it failed open.
+struct Capture {
+    agent: &'static str,
+    version: String,
+    events: Vec<Event>,
+    latencies: Vec<u64>,
+    fail_open_ran: bool,
+    missing_hook_ran: bool,
+    /// The tool the fail-open sessions exercised, for the table's wording.
+    fail_open_output: String,
 }
 
 struct Event {
@@ -138,19 +99,194 @@ struct Event {
     value: Value,
 }
 
+fn capture_claude(work: &Path, version: &str) -> Result<Capture, String> {
+    let root = work.join("claude");
+    let project = root.join("project");
+    let payloads = root.join("payloads");
+    let failing = root.join("failing");
+    let missing = root.join("missing");
+    for dir in [&project, &payloads, &failing, &missing] {
+        fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    }
+
+    let hook = write_hook(work, "claude-hook.sh", &payloads)?;
+    let settings = write_claude_settings(work, "claude-settings.json", &hook)?;
+    let normal = run_program(
+        "claude",
+        &[
+            "-p".into(),
+            CLAUDE_PROMPT.into(),
+            "--settings".into(),
+            settings.into_os_string(),
+            "--allowedTools".into(),
+            "Bash,WebFetch".into(),
+        ],
+        &project,
+        &[],
+    )?;
+    if !normal.status.success() {
+        return Err(format!(
+            "claude capture session failed:\n{}\n(a `claude /login` may be needed)",
+            stderr(&normal)
+        ));
+    }
+
+    let events = read_payloads(&payloads)?;
+    require_tool(&events, "WebFetch")?;
+    require_tool(&events, "Bash")?;
+    let latencies = read_latencies(&payloads.join("invocations.log"))?;
+
+    let fail_hook = write_failing_hook(work, "claude-hook-fail.sh")?;
+    let fail_settings = write_claude_settings(work, "claude-settings-fail.json", &fail_hook)?;
+    let fail_open = run_program(
+        "claude",
+        &[
+            "-p".into(),
+            FAIL_OPEN_PROMPT.into(),
+            "--settings".into(),
+            fail_settings.into_os_string(),
+            "--allowedTools".into(),
+            "Bash".into(),
+        ],
+        &project,
+        &[],
+    )?;
+
+    let missing_settings = write_claude_settings(
+        work,
+        "claude-settings-missing.json",
+        Path::new("/nonexistent/agenthound-hook.sh"),
+    )?;
+    let missing_hook = run_program(
+        "claude",
+        &[
+            "-p".into(),
+            FAIL_OPEN_PROMPT.into(),
+            "--settings".into(),
+            missing_settings.into_os_string(),
+            "--allowedTools".into(),
+            "Bash".into(),
+        ],
+        &project,
+        &[],
+    )?;
+
+    Ok(Capture {
+        agent: "claude-code",
+        version: version.to_string(),
+        events,
+        latencies,
+        fail_open_ran: tool_ran(&fail_open, "fail-open-check"),
+        missing_hook_ran: tool_ran(&missing_hook, "fail-open-check"),
+        fail_open_output: "the shell call still ran and the session printed its output".to_string(),
+    })
+}
+
+fn capture_codex(work: &Path, version: &str) -> Result<Capture, String> {
+    let root = work.join("codex");
+    let project = root.join("project");
+    let payloads = root.join("payloads");
+    let failing = root.join("failing");
+    let missing = root.join("missing");
+    for dir in [&project, &payloads, &failing, &missing] {
+        fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    }
+
+    let hook = write_hook(work, "codex-hook.sh", &payloads)?;
+    let normal = codex_session(&project, &hook, CODEX_PROMPT)?;
+    if !normal.status.success() {
+        return Err(format!(
+            "codex capture session failed:\n{}\n(a `codex login` may be needed)",
+            stderr(&normal)
+        ));
+    }
+
+    let events = read_payloads(&payloads)?;
+    require_tool(&events, "Bash")?;
+    require_tool(&events, "apply_patch")?;
+    let latencies = read_latencies(&payloads.join("invocations.log"))?;
+
+    let fail_hook = write_failing_hook(work, "codex-hook-fail.sh")?;
+    let fail_open = codex_session(&project, &fail_hook, FAIL_OPEN_PROMPT)?;
+    let missing_hook = codex_session(
+        &project,
+        Path::new("/nonexistent/agenthound-hook.sh"),
+        FAIL_OPEN_PROMPT,
+    )?;
+
+    Ok(Capture {
+        agent: "codex",
+        version: version.to_string(),
+        events,
+        latencies,
+        fail_open_ran: tool_ran(&fail_open, "fail-open-check"),
+        missing_hook_ran: tool_ran(&missing_hook, "fail-open-check"),
+        fail_open_output: "the shell call still ran and the session printed its output".to_string(),
+    })
+}
+
+/// Codex takes its hooks as inline TOML, so no `CODEX_HOME` (and no credential file) is
+/// touched; `--dangerously-bypass-hook-trust` is what lets an untrusted throwaway script run.
+fn codex_session(
+    project: &Path,
+    hook: &Path,
+    prompt: &str,
+) -> Result<std::process::Output, String> {
+    let command = hook.to_string_lossy();
+    let mut args: Vec<std::ffi::OsString> = vec![
+        "exec".into(),
+        "--dangerously-bypass-hook-trust".into(),
+        "--skip-git-repo-check".into(),
+        "--sandbox".into(),
+        "workspace-write".into(),
+        "-c".into(),
+        "hooks={}".into(),
+    ];
+    for event in ["PreToolUse", "PostToolUse"] {
+        args.push("-c".into());
+        args.push(
+            format!(
+                "hooks.{event}=[{{matcher='*',hooks=[{{type='command',command='{command}'}}]}}]"
+            )
+            .into(),
+        );
+    }
+    for event in ["SessionStart", "UserPromptSubmit", "SessionEnd"] {
+        args.push("-c".into());
+        args.push(
+            format!("hooks.{event}=[{{hooks=[{{type='command',command='{command}'}}]}}]").into(),
+        );
+    }
+    args.push(prompt.into());
+    run_program("codex", &args, project, &[])
+}
+
+fn run_program(
+    program: &str,
+    args: &[std::ffi::OsString],
+    project: &Path,
+    extra_env: &[(&str, &str)],
+) -> Result<std::process::Output, String> {
+    let mut command = Command::new(program);
+    command.args(args).current_dir(project).stdin(Stdio::null());
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    command
+        .output()
+        .map_err(|error| format!("could not run `{program}`: {error}"))
+}
+
 fn version_of(binary: &str) -> Option<String> {
     let output = Command::new(binary).arg("--version").output().ok()?;
     if !output.status.success() {
         return None;
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    let first = text
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    if first.is_empty() { None } else { Some(first) }
+    // `2.1.278 (Claude Code)` and `codex-cli 0.174.0` both carry the number as one token.
+    text.split_whitespace()
+        .find(|token| token.starts_with(|ch: char| ch.is_ascii_digit()))
+        .map(str::to_string)
 }
 
 /// A private directory under the system temp dir; payloads carry prompts and tool inputs.
@@ -165,7 +301,7 @@ fn scratch_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn write_hook(work: &Path, payloads: &Path) -> Result<PathBuf, String> {
+fn write_hook(work: &Path, name: &str, payloads: &Path) -> Result<PathBuf, String> {
     let log = payloads.join("invocations.log");
     let script = format!(
         "#!/bin/sh\n\
@@ -181,12 +317,12 @@ fn write_hook(work: &Path, payloads: &Path) -> Result<PathBuf, String> {
         payloads.display(),
         log.display()
     );
-    write_executable(&work.join("hook.sh"), &script)
+    write_executable(&work.join(name), &script)
 }
 
-fn write_failing_hook(work: &Path) -> Result<PathBuf, String> {
+fn write_failing_hook(work: &Path, name: &str) -> Result<PathBuf, String> {
     write_executable(
-        &work.join("hook-fail.sh"),
+        &work.join(name),
         "#!/bin/sh\n# Spike T-091: a hook that refuses. Does the tool call still run?\ncat > /dev/null\necho 'spike hook refusing' >&2\nexit 1\n",
     )
 }
@@ -198,7 +334,7 @@ fn write_executable(path: &Path, script: &str) -> Result<PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
-fn write_settings(work: &Path, name: &str, hook: &Path) -> Result<PathBuf, String> {
+fn write_claude_settings(work: &Path, name: &str, hook: &Path) -> Result<PathBuf, String> {
     let command = hook.to_string_lossy();
     let registered = json!({ "hooks": [{ "type": "command", "command": command }] });
     let matched = json!([{ "matcher": "*", "hooks": [{ "type": "command", "command": command }] }]);
@@ -220,28 +356,25 @@ fn write_settings(work: &Path, name: &str, hook: &Path) -> Result<PathBuf, Strin
     Ok(path)
 }
 
-fn session(project: &Path, settings: &Path, prompt: &str) -> Result<std::process::Output, String> {
-    Command::new("claude")
-        .arg("-p")
-        .arg(prompt)
-        .arg("--settings")
-        .arg(settings)
-        .arg("--allowedTools")
-        .arg(TOOLS)
-        .current_dir(project)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| format!("could not run `claude`: {error}"))
-}
-
 fn stderr(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stderr).trim().to_string()
 }
 
-/// A hook that fails or is missing must not stop the tool: the command's output still names the
-/// HTTP status, so the probe looks for it in the session's reply.
+/// A hook that fails or is missing must not stop the tool: the command's output still names
+/// the probe string, so the check looks for it in the session's reply.
 fn tool_ran(output: &std::process::Output, needle: &str) -> bool {
     output.status.success() && String::from_utf8_lossy(&output.stdout).contains(needle)
+}
+
+fn require_tool(events: &[Event], tool: &str) -> Result<(), String> {
+    if events
+        .iter()
+        .any(|event| event.name == "PreToolUse" && event.tool.as_deref() == Some(tool))
+    {
+        Ok(())
+    } else {
+        Err(format!("no PreToolUse payload for `{tool}`"))
+    }
 }
 
 fn read_payloads(dir: &Path) -> Result<Vec<Event>, String> {
@@ -292,10 +425,10 @@ fn read_latencies(log: &Path) -> Result<Vec<u64>, String> {
     Ok(micros)
 }
 
-fn write_fixtures(out: &Path, version: &str, events: &[Event]) -> Result<(), String> {
-    let dir = out.join("claude-code").join(version);
+fn write_fixtures(out: &Path, capture: &Capture) -> Result<(), String> {
+    let dir = out.join(capture.agent).join(&capture.version);
     fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    for event in events {
+    for event in &capture.events {
         let name = fixture_name(event);
         let path = dir.join(format!("{name}.json"));
         let redacted = redact(&event.value);
@@ -322,7 +455,8 @@ fn fixture_name(event: &Event) -> String {
 }
 
 /// Drop everything value-shaped: prompts, ids, paths, tool responses. Field names, the tool
-/// name, the URL and the Bash command text stay, because those are what the card measures.
+/// name, the URL, the Bash/patch command text and the model name stay, because those are what
+/// the card measures.
 fn redact(value: &Value) -> Value {
     let mut object = value.clone();
     let map = match object.as_object_mut() {
@@ -333,6 +467,9 @@ fn redact(value: &Value) -> Value {
         "session_id",
         "prompt_id",
         "tool_use_id",
+        "turn_id",
+        "agent_id",
+        "parent_tool_use_id",
         "transcript_path",
         "cwd",
     ] {
@@ -352,94 +489,105 @@ fn redact(value: &Value) -> Value {
     {
         *prompt = "<tool prompt>".to_string();
     }
-    if let Some(Value::Object(response)) = map.get_mut("tool_response") {
-        for value in response.values_mut() {
-            *value = Value::String("<tool response>".to_string());
+    match map.get_mut("tool_response") {
+        Some(Value::Object(response)) => {
+            for value in response.values_mut() {
+                *value = Value::String("<tool response>".to_string());
+            }
         }
+        Some(response @ Value::String(_)) => {
+            *response = Value::String("<tool response>".to_string())
+        }
+        _ => {}
     }
     object
 }
 
-fn render_table(
-    claude: &str,
-    codex: Option<&str>,
-    events: &[Event],
-    latencies: &[u64],
-    fail_open_ran: bool,
-    missing_hook_ran: bool,
-) -> String {
+fn render_table(captures: &[Capture], codex_missing: bool, claude_missing: bool) -> String {
     let mut lines = vec![
         "# Hook payload fixtures (T-091)".to_string(),
         String::new(),
-        "Generated by `cargo run -p xtask -- spike hooks --out tests/fixtures/hooks/` from a live \
-         session on this machine. Payloads are verbatim structure with values replaced by \
+        "Generated by `cargo run -p xtask -- spike hooks --out tests/fixtures/hooks/` from live \
+         sessions on this machine. Payloads are verbatim structure with values replaced by \
          `<…>`: prompts, ids, paths and tool responses are redacted; field names, `tool_name`, \
-         `tool_input.url` and `tool_input.command` are kept because they are what the detector \
-         reads."
+         `tool_input.url`, `tool_input.command` and the model name are kept because they are \
+         what the detector reads."
             .to_string(),
         String::new(),
         "| Agent | Version | Event | Fields |".to_string(),
         "|---|---|---|---|".to_string(),
     ];
-    for event in events {
-        let fields: BTreeSet<&str> = event
-            .value
-            .as_object()
-            .map(|map| map.keys().map(String::as_str).collect())
-            .unwrap_or_default();
-        let fields = fields.into_iter().collect::<Vec<_>>().join(", ");
-        lines.push(format!(
-            "| claude-code | {claude} | {}{} | {fields} |",
-            event.name,
-            event
-                .tool
-                .as_ref()
-                .map(|tool| format!(" ({tool})"))
-                .unwrap_or_default()
-        ));
+    for capture in captures {
+        for event in &capture.events {
+            let fields: BTreeSet<&str> = event
+                .value
+                .as_object()
+                .map(|map| map.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            let fields = fields.into_iter().collect::<Vec<_>>().join(", ");
+            lines.push(format!(
+                "| {} | {} | {}{} | {fields} |",
+                capture.agent,
+                capture.version,
+                event.name,
+                event
+                    .tool
+                    .as_ref()
+                    .map(|tool| format!(" ({tool})"))
+                    .unwrap_or_default()
+            ));
+        }
     }
-    match codex {
-        Some(version) => lines.push(format!(
-            "| codex | {version} | not captured | the rig has no Codex hook config yet; this row \
-             must be filled before the card can claim per-agent coverage |"
-        )),
-        None => lines.push(
-            "| codex | not installed | — | no live session on this machine, so no row: Codex \
-             coverage stays a docs-only assessment (Bash, `apply_patch`, MCP tools) |"
+    if codex_missing {
+        lines.push(
+            "| codex | not installed | — | no live session on this machine, so no row |"
                 .to_string(),
-        ),
+        );
+    }
+    if claude_missing {
+        lines.push(
+            "| claude-code | not installed | — | no live session on this machine, so no row |"
+                .to_string(),
+        );
     }
     lines.push(String::new());
-    if !latencies.is_empty() {
-        let min = latencies[0];
-        let median = latencies[latencies.len() / 2];
-        let max = latencies[latencies.len() - 1];
+    for capture in captures {
+        if capture.latencies.is_empty() {
+            continue;
+        }
+        let min = capture.latencies[0];
+        let median = capture.latencies[capture.latencies.len() / 2];
+        let max = capture.latencies[capture.latencies.len() - 1];
         lines.push(format!(
-            "Hook cost, measured inside the hook from first byte to last (process spawn included): \
-             {} invocations, min {} µs, median {} µs, max {} µs.",
-            latencies.len(),
+            "Hook cost, measured inside the hook from first byte to last (process spawn included) — \
+             {}: {} invocations, min {} µs, median {} µs, max {} µs.",
+            capture.agent,
+            capture.latencies.len(),
             min,
             median,
             max
         ));
-        lines.push(String::new());
     }
-    lines.push(format!(
-        "- fail-open, hook exits 1: {}",
-        if fail_open_ran {
-            "the Bash tool still ran and the session reported the status (no block)"
-        } else {
-            "NOT observed — the tool call did not run, or the session failed"
-        }
-    ));
-    lines.push(format!(
-        "- fail-open, hook path missing: {}",
-        if missing_hook_ran {
-            "same result, the tool ran anyway (the failure is only a transcript notice)"
-        } else {
-            "NOT observed — investigate before relying on the hook"
-        }
-    ));
     lines.push(String::new());
+    for capture in captures {
+        lines.push(format!(
+            "- {} fail-open, hook exits 1: {}",
+            capture.agent,
+            if capture.fail_open_ran {
+                capture.fail_open_output.as_str()
+            } else {
+                "NOT observed — the tool did not run, or the session failed"
+            }
+        ));
+        lines.push(format!(
+            "- {} fail-open, hook path missing: {}",
+            capture.agent,
+            if capture.missing_hook_ran {
+                "same result, the tool ran anyway"
+            } else {
+                "NOT observed — investigate before relying on the hook"
+            }
+        ));
+    }
     lines.join("\n").trim_end().to_string() + "\n"
 }

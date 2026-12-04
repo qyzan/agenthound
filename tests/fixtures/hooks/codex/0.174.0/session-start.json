@@ -1,0 +1,9 @@
+{
+  "cwd": "<cwd>",
+  "hook_event_name": "SessionStart",
+  "model": "gpt-6-luna",
+  "permission_mode": "default",
+  "session_id": "<session id>",
+  "source": "startup",
+  "transcript_path": "<transcript path>"
+}

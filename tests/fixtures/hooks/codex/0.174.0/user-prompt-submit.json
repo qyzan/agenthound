@@ -1,0 +1,10 @@
+{
+  "cwd": "<cwd>",
+  "hook_event_name": "UserPromptSubmit",
+  "model": "gpt-6-luna",
+  "permission_mode": "default",
+  "prompt": "<prompt>",
+  "session_id": "<session id>",
+  "transcript_path": "<transcript path>",
+  "turn_id": "<turn id>"
+}
