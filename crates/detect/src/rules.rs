@@ -8,10 +8,33 @@
 //! Nothing here reads a YAML rule or a predicate grammar: `detection-spec.md` §3.1–§3.3 describe
 //! the shapes, and ADR-0008 makes the code the authority for the shipping set.
 
+use std::fmt;
+
 use serde::Deserialize;
 use serde_yaml::Value;
 
 use crate::run::Finding;
+
+/// Tier level for a rule (§3.7), ordered from most to least severe. Scoring and baselines key on
+/// it; it lived in the removed YAML parser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tier {
+    D1,
+    D2,
+    D3,
+    D4,
+}
+
+impl fmt::Display for Tier {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Tier::D1 => formatter.write_str("D1"),
+            Tier::D2 => formatter.write_str("D2"),
+            Tier::D3 => formatter.write_str("D3"),
+            Tier::D4 => formatter.write_str("D4"),
+        }
+    }
+}
 
 /// Identity and scoring of one shipped rule: the part the rule table (§3.7) fixes.
 #[derive(Clone, Debug, Deserialize)]

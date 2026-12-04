@@ -6,32 +6,32 @@ use detect::{Modifier, apply_canary_override, base_score, compute_score, confide
 /// Base score per tier (detection-spec §4).
 #[test]
 fn score_base_d1() {
-    use detect::parser::Tier;
+    use detect::rules::Tier;
     assert_eq!(base_score(&Tier::D1), 95);
 }
 
 #[test]
 fn score_base_d2() {
-    use detect::parser::Tier;
+    use detect::rules::Tier;
     assert_eq!(base_score(&Tier::D2), 82);
 }
 
 #[test]
 fn score_base_d3() {
-    use detect::parser::Tier;
+    use detect::rules::Tier;
     assert_eq!(base_score(&Tier::D3), 70);
 }
 
 #[test]
 fn score_base_d4() {
-    use detect::parser::Tier;
+    use detect::rules::Tier;
     assert_eq!(base_score(&Tier::D4), 45);
 }
 
 /// Score computation: base + capped modifiers.
 #[test]
 fn score_compute_basic() {
-    use detect::parser::Tier;
+    use detect::rules::Tier;
     let m = vec![
         Modifier::new("large_pos", 50),
         Modifier::new("large_neg", 50),
@@ -42,7 +42,7 @@ fn score_compute_basic() {
 
 #[test]
 fn score_compute_negative() {
-    use detect::parser::Tier;
+    use detect::rules::Tier;
     let m = vec![Modifier::new("destination_declared_endpoint", -40)];
     assert_eq!(compute_score(&Tier::D2, &m), 42); // 82 - 40 = 42
     assert_eq!(compute_score(&Tier::D4, &m), 5); // 45 - 40 = 5
@@ -50,7 +50,7 @@ fn score_compute_negative() {
 
 #[test]
 fn score_compute_capped() {
-    use detect::parser::Tier;
+    use detect::rules::Tier;
     let m = vec![
         Modifier::new("large_pos", 50),
         Modifier::new("large_neg", 50),
@@ -61,7 +61,7 @@ fn score_compute_capped() {
 
 #[test]
 fn score_compute_capped_positive() {
-    use detect::parser::Tier;
+    use detect::rules::Tier;
     let m = vec![Modifier::new("large_pos", 100)];
     // Raw sum = 100, clamped to +40 → base_score + 40
     assert_eq!(compute_score(&Tier::D2, &m), 100); // 82 + 40 = 122 → capped 100
@@ -72,7 +72,7 @@ fn score_compute_capped_positive() {
 
 #[test]
 fn score_canary_override() {
-    use detect::parser::Tier;
+    use detect::rules::Tier;
     let base = compute_score(&Tier::D2, &[]); // 82
     // Canary override → 100
     assert_eq!(apply_canary_override(base, true), 100);
@@ -82,32 +82,32 @@ fn score_canary_override() {
 /// Confidence per tier
 #[test]
 fn score_confidence_d1() {
-    use detect::parser::Tier;
+    use detect::rules::Tier;
     assert_eq!(confidence(&Tier::D1), detect::Confidence::Certain);
 }
 
 #[test]
 fn score_confidence_d2() {
-    use detect::parser::Tier;
+    use detect::rules::Tier;
     assert_eq!(confidence(&Tier::D2), detect::Confidence::Likely);
 }
 
 #[test]
 fn score_confidence_d3() {
-    use detect::parser::Tier;
+    use detect::rules::Tier;
     assert_eq!(confidence(&Tier::D3), detect::Confidence::Likely);
 }
 
 #[test]
 fn score_confidence_d4() {
-    use detect::parser::Tier;
+    use detect::rules::Tier;
     assert_eq!(confidence(&Tier::D4), detect::Confidence::Possible);
 }
 
 /// Presentation per score threshold
 #[test]
 fn score_presentation_critical() {
-    use detect::parser::Tier;
+    use detect::rules::Tier;
     let s = compute_score(&Tier::D1, &[]); // 95
     assert!(s >= 80);
     assert_eq!(detect::presentation(s), detect::Presentation::Critical);
@@ -115,7 +115,7 @@ fn score_presentation_critical() {
 
 #[test]
 fn score_presentation_high() {
-    use detect::parser::Tier;
+    use detect::rules::Tier;
     let s = compute_score(&Tier::D3, &[detect::Modifier::new("penalty", -15)]); // 70 - 15 = 55
     assert!((40..60).contains(&s));
     assert_eq!(detect::presentation(s), detect::Presentation::Info);
@@ -123,7 +123,7 @@ fn score_presentation_high() {
 
 #[test]
 fn score_presentation_info() {
-    use detect::parser::Tier;
+    use detect::rules::Tier;
     let s = compute_score(&Tier::D3, &[]); // 70
     assert!((60..80).contains(&s));
     assert_eq!(detect::presentation(s), detect::Presentation::High);
@@ -131,7 +131,7 @@ fn score_presentation_info() {
 
 #[test]
 fn score_presentation_log() {
-    use detect::parser::Tier;
+    use detect::rules::Tier;
     // D4 is 45 → ≥ 40 → Info. For Log we need < 40: 45 + (-10) = 35 → Log.
     let s2 = detect::compute_score(&Tier::D4, &[detect::Modifier::new("penalty", -10)]);
     assert!(s2 < 40);

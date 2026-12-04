@@ -1,6 +1,6 @@
 //! Scoring, confidence, presentation, and dedupe keys per detection-spec §4 and §6.
 
-use crate::parser::Tier;
+use crate::rules::Tier;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 

@@ -161,13 +161,13 @@ impl LearnEngine {
     pub fn should_suppress(
         &self,
         family: &str,
-        tier: &crate::parser::Tier,
+        tier: &crate::rules::Tier,
         class: Option<&str>,
         egress_bytes: Option<u64>,
         endpoint: Option<&str>,
     ) -> (bool, String) {
         // D1/D2 are never suppressed
-        if tier == &crate::parser::Tier::D1 || tier == &crate::parser::Tier::D2 {
+        if tier == &crate::rules::Tier::D1 || tier == &crate::rules::Tier::D2 {
             return (false, "".to_string());
         }
 

@@ -1,7 +1,7 @@
 //! Tests for baseline profiles and learn mode (detection-spec §5).
 //! Verify with: cargo test -p detect baseline_
 
-use detect::{baseline::*, parser::Tier};
+use detect::{baseline::*, rules::Tier};
 
 /// Baseline profile: new, observe, is_ready.
 #[test]

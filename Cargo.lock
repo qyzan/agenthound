@@ -914,7 +914,6 @@ name = "detect"
 version = "0.1.0"
 dependencies = [
  "core",
- "regex",
  "serde",
  "serde_json",
  "serde_yaml",
