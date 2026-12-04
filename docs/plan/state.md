@@ -45,9 +45,8 @@
 - `handle_request` refuses `token: None` (`missing token`) and a wrong token (`invalid token`); nothing is exempt.
 - `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`); `publish` holds ≤ 8192, drops the oldest.
 - Fake homes: `tests/fixtures/homes/<family>/` (6); `agenthound agents` scans `$HOME`/`--home`, sorted, nothing when empty, `version` `-` (T-013).
-- `agenthoundd` binds its IPC socket before the sensors (readiness; `AGENTHOUNDD_SOCKET`) and polls it
-  non-blocking every tick; `status.get` reports the started sensors, rows go to the 250 ms coalescer,
-  and shutdown removes the socket and its token.
+- `agenthoundd` binds its socket before the sensors and polls it non-blocking each tick; `status.get` reports
+  the started sensors, rows enter the 250 ms coalescer, shutdown removes socket + token (`AGENTHOUNDD_SOCKET`).
 - Detect stage (T-129): each tick reads rows back and runs `detect::run` over this run's events; one envelope per new
   finding enters the spool (`install`/`binary_hash` `-`, version `1`, incident = alert id, no actions; rules embedded).
 - Sensors: `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, `net.sample_gap`);
