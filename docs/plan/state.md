@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-141 done; board 94/95)
+**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-141 done, T-142 filed; board 94/96)
 
 ## Now
 
@@ -13,11 +13,12 @@
 
 ## Next
 
-1. T-140 (UI picker + custom entry); then the §7 config collector still has no card.
+1. T-140 (UI picker + custom entry).
+2. T-142 (§7's config collector: today a real scan scores every agent `ok 0`).
 
 ## Blocked
 
-- T-137's other half: §7's config-side inputs have no collector, so a real scan scores every agent 0.
+- T-137's other half is T-142: without the collector a real scan reports `ok 0` for every home.
 
 ## Done (last 5)
 
