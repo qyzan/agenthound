@@ -5,7 +5,14 @@
 //! The machine-wide figure is the worst agent's band and score (`"risky 52"`), `"ok 0"` for a
 //! scanned home with no agents, and `"unknown"` before the first scan.
 
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::scan::Install;
+use crate::signature::{Signature, default_signatures};
 
 /// The nine §7 checks. Everything unknown is `false`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,9 +126,166 @@ pub fn render(report: Option<&PostureReport>) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
+/// Read §7's config-side inputs for every family a scan found (T-142).
+///
+/// Everything here is a *read*: a missing or unreadable file leaves its check `false`, which
+/// ADR-0010 decision 2 scores as 0. Only the families below have a config reader; the two
+/// credential checks come from the signature, so they work for every family.
+///
+/// `old_version` stays `false`: the scan reports no version to date (T-013), so there is nothing to
+/// compare against 90 days.
+pub fn collect(home: &Path, installed: &[Install]) -> PostureReport {
+    let signatures = default_signatures();
+    let mut families: Vec<&str> = installed
+        .iter()
+        .filter_map(|install| install.family.as_deref())
+        .collect();
+    families.sort_unstable();
+    families.dedup();
+
+    let shared = shared_key_families(&credential_digests(home, &signatures));
+
+    let agents = families
+        .into_iter()
+        .map(|family| {
+            let mut inputs = PostureInputs::default();
+            match family {
+                "claude-code" => collect_claude(home, &mut inputs),
+                "codex" => collect_codex(home, &mut inputs),
+                _ => {}
+            }
+            if let Some(signature) = signatures.iter().find(|entry| entry.family == family) {
+                inputs.loose_credential_mode = loose_credential_mode(home, signature);
+            }
+            inputs.shared_key = shared.contains(family);
+            AgentPosture {
+                family: family.to_string(),
+                inputs,
+            }
+        })
+        .collect();
+
+    PostureReport { agents }
+}
+
+/// Claude Code keeps its permission-mode and deny rules in `~/.claude/settings.json`, and its MCP
+/// servers elsewhere: user scope is the top-level `mcpServers` of `~/.claude.json` (project servers
+/// live in `.mcp.json`, local scope under the project entry). `settings.json` has no `mcpServers`.
+fn collect_claude(home: &Path, inputs: &mut PostureInputs) {
+    if let Some(settings) = read_json(&home.join(".claude/settings.json")) {
+        let permissions = &settings["permissions"];
+        if let Some(mode) = permissions["defaultMode"].as_str() {
+            // `bypassPermissions`, `dontAsk` and `auto` all run tools without the routine prompt.
+            inputs.auto_approve = matches!(mode, "bypassPermissions" | "dontAsk" | "auto");
+        }
+        if let Some(rules) = permissions["deny"].as_array() {
+            inputs.no_deny_rule = !rules
+                .iter()
+                .filter_map(|rule| rule.as_str())
+                .any(|rule| rule.starts_with("Read(") && rule.contains(".env"));
+        }
+    }
+    if let Some(state) = read_json(&home.join(".claude.json"))
+        && let Some(servers) = state["mcpServers"].as_object()
+    {
+        inputs.mcp_servers = u8::try_from(servers.len()).unwrap_or(u8::MAX);
+    }
+}
+
+/// Codex keeps both flags in `~/.codex/config.toml`. Sandboxing is off for `danger-full-access`,
+/// through the named profile `:danger-full-access`, or when the workspace sandbox may write and
+/// reach the network (§7: "network in write sandbox").
+fn collect_codex(home: &Path, inputs: &mut PostureInputs) {
+    let Ok(text) = std::fs::read_to_string(home.join(".codex/config.toml")) else {
+        return;
+    };
+    let Ok(table) = toml::from_str::<toml::Table>(&text) else {
+        return;
+    };
+    inputs.auto_approve = table
+        .get("approval_policy")
+        .and_then(|value| value.as_str())
+        == Some("never");
+    let sandbox = table.get("sandbox_mode").and_then(|value| value.as_str());
+    let named = table
+        .get("default_permissions")
+        .and_then(|value| value.as_str());
+    let network = table
+        .get("sandbox_workspace_write")
+        .and_then(|value| value.get("network_access"))
+        .and_then(|value| value.as_bool());
+    inputs.sandbox_disabled = sandbox == Some("danger-full-access")
+        || named == Some(":danger-full-access")
+        || network == Some(true);
+}
+
+fn read_json(path: &Path) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn expand_home(home: &Path, path: &str) -> PathBuf {
+    match path.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(path),
+    }
+}
+
+fn credential_digest(home: &Path, signature: &Signature) -> Option<[u8; 32]> {
+    signature
+        .credential_files
+        .iter()
+        .map(|path| expand_home(home, path))
+        .find(|path| path.is_file())
+        .and_then(|path| std::fs::read(path).ok())
+        .map(|bytes| Sha256::digest(&bytes).into())
+}
+
+fn credential_digests(home: &Path, signatures: &[Signature]) -> HashMap<[u8; 32], Vec<String>> {
+    let mut by_digest: HashMap<[u8; 32], Vec<String>> = HashMap::new();
+    for signature in signatures {
+        if let Some(digest) = credential_digest(home, signature) {
+            by_digest
+                .entry(digest)
+                .or_default()
+                .push(signature.family.clone());
+        }
+    }
+    by_digest
+}
+
+/// Families whose credential file is byte-identical to another family's: one key in two places.
+fn shared_key_families(by_digest: &HashMap<[u8; 32], Vec<String>>) -> HashSet<String> {
+    by_digest
+        .values()
+        .filter(|families| families.len() > 1)
+        .flat_map(|families| families.iter().cloned())
+        .collect()
+}
+
+fn loose_credential_mode(home: &Path, signature: &Signature) -> bool {
+    signature
+        .credential_files
+        .iter()
+        .map(|path| expand_home(home, path))
+        .filter_map(|path| std::fs::metadata(path).ok())
+        .any(|metadata| loose_permission_bits(&metadata))
+}
+
+#[cfg(unix)]
+fn loose_permission_bits(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode() & 0o077 != 0
+}
+
+#[cfg(not(unix))]
+fn loose_permission_bits(_metadata: &std::fs::Metadata) -> bool {
+    false
+}
+
 impl PostureReport {
-    /// What a scan can say today: the families it found, with no config-side input collected yet
-    /// (ADR-0010 consequence), so each starts at 0 until that collector lands.
+    /// The families a scan found, with every config-side input unset. `collect` is what a real
+    /// scan uses; this stays for callers that only have names.
     pub fn from_families<'a>(families: impl IntoIterator<Item = &'a str>) -> Self {
         let mut agents: Vec<AgentPosture> = Vec::new();
         for family in families {
@@ -228,5 +392,156 @@ mod tests {
     fn posture_renders_unknown_and_empty_reports() {
         assert_eq!(render(None), "unknown");
         assert_eq!(render(Some(&PostureReport::default())), "ok 0");
+    }
+
+    fn temp_home(name: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("agenthound-posture-collect-{name}"));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        home
+    }
+
+    fn write(home: &Path, path: &str, body: &str) -> PathBuf {
+        let full = home.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(&full, body).unwrap();
+        full
+    }
+
+    #[cfg(unix)]
+    fn chmod(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn install(family: &str, home: &Path) -> Install {
+        Install {
+            family: Some(family.to_string()),
+            path: home.to_path_buf(),
+            ..Install::default()
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn posture_collect_reads_the_config_files_it_names() {
+        let home = temp_home("positive");
+        write(
+            &home,
+            ".claude/settings.json",
+            r#"{"permissions":{"defaultMode":"bypassPermissions","deny":["Bash(curl *)"]}}"#,
+        );
+        // MCP servers are not a `settings.json` key: user scope lives in `~/.claude.json`.
+        write(
+            &home,
+            ".claude.json",
+            r#"{"mcpServers":{"files":{},"browser":{}}}"#,
+        );
+        let claude_key = write(&home, ".claude/.credentials.json", "shared-secret");
+        chmod(&claude_key, 0o644);
+        write(
+            &home,
+            ".codex/config.toml",
+            "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n",
+        );
+        let codex_key = write(&home, ".codex/auth.json", "shared-secret");
+        chmod(&codex_key, 0o600);
+
+        let report = collect(
+            &home,
+            &[install("claude-code", &home), install("codex", &home)],
+        );
+
+        let claude = report
+            .agents
+            .iter()
+            .find(|agent| agent.family == "claude-code")
+            .expect("claude-code is in the report");
+        assert_eq!(
+            claude.inputs,
+            PostureInputs {
+                auto_approve: true,
+                no_deny_rule: true,
+                loose_credential_mode: true,
+                mcp_servers: 2,
+                shared_key: true,
+                ..PostureInputs::default()
+            }
+        );
+        // 15 + 10 + 10 + 2x5 + 10.
+        assert_eq!(render_agent(claude), "risky 55");
+
+        let codex = report
+            .agents
+            .iter()
+            .find(|agent| agent.family == "codex")
+            .expect("codex is in the report");
+        assert_eq!(
+            codex.inputs,
+            PostureInputs {
+                auto_approve: true,
+                sandbox_disabled: true,
+                shared_key: true,
+                ..PostureInputs::default()
+            }
+        );
+        assert_eq!(render_agent(codex), "review 40");
+        assert_eq!(report.render(), "risky 55");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn posture_collect_leaves_benign_configs_at_zero() {
+        let home = temp_home("benign");
+        write(
+            &home,
+            ".claude/settings.json",
+            r#"{"permissions":{"defaultMode":"default","deny":["Read(./.env)","Read(./.env.*)"]}}"#,
+        );
+        write(&home, ".claude.json", r#"{"mcpServers":{}}"#);
+        let claude_key = write(&home, ".claude/.credentials.json", "claude-only");
+        chmod(&claude_key, 0o600);
+        write(
+            &home,
+            ".codex/config.toml",
+            "approval_policy = \"on-request\"\nsandbox_mode = \"workspace-write\"\n\n[sandbox_workspace_write]\nnetwork_access = false\n",
+        );
+        let codex_key = write(&home, ".codex/auth.json", "codex-only");
+        chmod(&codex_key, 0o600);
+
+        // `aider` has neither a reader nor a credential file: unread contributes 0, never a finding.
+        let report = collect(
+            &home,
+            &[
+                install("claude-code", &home),
+                install("codex", &home),
+                install("aider", &home),
+            ],
+        );
+        assert_eq!(report.agents.len(), 3);
+        for agent in &report.agents {
+            assert_eq!(
+                score(&agent.inputs),
+                0,
+                "{} should not be scored on a benign home",
+                agent.family
+            );
+        }
+        assert_eq!(report.render(), "ok 0");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn posture_collect_treats_the_codex_named_profile_as_sandbox_off() {
+        let home = temp_home("named-profile");
+        write(
+            &home,
+            ".codex/config.toml",
+            "default_permissions = \":danger-full-access\"\n",
+        );
+        let report = collect(&home, &[install("codex", &home)]);
+        let codex = &report.agents[0];
+        assert!(codex.inputs.sandbox_disabled);
+        assert!(!codex.inputs.auto_approve);
     }
 }

@@ -3,32 +3,31 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-140 done, T-142 queued; board 95/96)
+**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-142 done; board 96/96)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-142 | §7 config collector: posture beyond `ok 0` | M | queued |
+| — | queue empty | — | — |
 
 ## Next
 
-1. T-142 (§7's config collector: today a real scan scores every agent `ok 0`).
+1. Nothing queued; the next posture step would be a card for the other fifteen families.
 
 ## Blocked
 
-- T-137's other half is T-142: without the collector a real scan reports `ok 0` for every home.
+- Nothing blocked. T-091's auth prerequisite and T-091b's Codex install both cleared.
 
 ## Done (last 5)
 
 | ID | Task | Date |
 |---|---|---|
+| T-142 | inventory: §7 config collector (posture beyond `ok 0`) | 2026-12-04 |
 | T-140 | settings: 17 seeded families as allowlist pickers | 2026-12-04 |
 | T-141 | inventory: Freebuff family (`~/.config/manicode`) | 2026-12-04 |
 | T-091b | xtask: Codex hook row (Bash, apply_patch, fail-open) | 2026-12-04 |
 | T-091a | xtask: live hook payloads and measured fail-open | 2026-12-04 |
-| T-137 | daemon: `status.get` reports the worst agent's posture | 2026-12-04 |
-| T-136 | daemon: `net.sample_gap` reaches `Status.gaps` | 2026-12-04 |
 
 ## Facts a resuming agent needs
 
@@ -65,10 +64,11 @@
 - Settings (T-052): one entry per §3 key; effective value + `source` always shown; invalid windows rejected before `settings.set`; delete-all typed; secrets masked. The allowlist (T-140) offers the 17 seeded families as pickers with display name + default dirs, writes the family id only, and still takes a typed custom id.
 - Shell (T-050): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; token `<socket>.token` `0600`; one shell per session (needs GTK/WebKit headers).
 - Watch rate (T-094): npm install 2.9k events/s (6x the 500/s trigger, peak 14.9k/s, 1.2k paths), cargo ~100/s, editor 203/s; debounce folds 67/58/95 % at depth 6 but not the aggregate.
+- Posture (T-142): `posture::collect` reads Claude's `settings.json` (`defaultMode`, `.env` deny) + `~/.claude.json`
+  `mcpServers`, Codex `approval_policy`/`sandbox_mode`/`default_permissions`/`sandbox_workspace_write.network_access`,
+  plus credential mode and shared-key digests; unread stays 0; a resume rebuilds from the full install list.
 - ADR-0009 landed (T-134): `Event.extras` (`#[serde(flatten)]`) goes through `set_extra`, which refuses the 13 envelope names; chain and redaction covered it. `sensor-config` (T-135) polls settings files every 250 ms; first read = baseline, one `config.change` row per changed leaf, `file` folded to `~/…`.
-- Hooks (T-091): both agents deliver `PreToolUse.tool_input` — `url` for Claude's `WebFetch`, `command`
-  for `Bash` (`apply_patch` patch text in Codex); Codex adds `model`+`turn_id`, no `prompt_id`; 6.2–9.5 ms;
-  exit-1 and missing hooks fail open in both. Fixtures + table in `tests/fixtures/hooks/`.
+- Hooks (T-091): both deliver `PreToolUse.tool_input` (`url`/`command`; Codex patch text, `model`+`turn_id`, no `prompt_id`), 6.2–9.5 ms, fail open on exit 1 or a missing hook.
 - Rule shape (T-095): rules fit as Rust + TOML; 13 of §3.1's constructs used, 9 unused. ADR-0008 accepted; T-133 does the swap.
 - Detonation (T-062): the fixture corpus replays through the four detectors (`--test detonation`); §9's upload/model switch have no scenario yet.
 - Audits (2026-12-04): every Verify of T-001–T-044 and the 13 of T-100–T-123 exits 0 with `clippy --all-targets`; probes filed T-125 (64 KiB cap + 40 KiB events → 96 KiB, 1 row, `Ok`) and T-126/T-127 (non-list `any_of:`, second operator accepted).

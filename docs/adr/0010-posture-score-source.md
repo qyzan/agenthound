@@ -85,5 +85,7 @@ the number the inventory page shows.
 - T-137 is unblocked: it adds `inventory::posture`, persists the report, and reports the worst
   agent's band+score (or `unknown`) from `status.get`.
 - The daemon gains a dependency on `inventory` but reads only stored data.
-- §7's config-side inputs (YOLO/sandbox flags, deny rules, credential mode, allowlist) still have
-  no collector; until one lands those checks contribute 0 under decision 2.
+- §7's config-side inputs now have a collector (T-142): `inventory::posture::collect` reads Claude
+  Code's `settings.json` and `~/.claude.json` (MCP servers), Codex's `config.toml`, and the
+  signature's credential file for mode and sharing, so a real scan no longer reports `"ok 0"`. The
+  remaining families, `shell_access` and `old_version` still contribute 0 under decision 2.

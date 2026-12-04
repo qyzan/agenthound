@@ -243,6 +243,8 @@ pub fn orchestrate(
     // Ticking again with the filtered (changed-only) list would forget every unchanged
     // path, so the next restart would report the whole home as changed.
     let mut reconciled = false;
+    // What the posture report is built from: every install in the home, not just the changed ones.
+    let mut report_installs: Vec<Install> = Vec::new();
 
     let installed = if state.refresh_requested || (cold && state.last_cold.is_none()) {
         // forced full or first-ever scan
@@ -256,12 +258,16 @@ pub fn orchestrate(
         let (new_state, changed) = state.reconcile(&current_installs);
         state = new_state;
         reconciled = true;
-        // Rebuild the Install list from only the changed paths
+        // Rebuild the Install list from only the changed paths, but keep the full set for the
+        // report: a resume that changed nothing must not erase the posture of every family.
         let changed_set: std::collections::HashSet<_> = changed.iter().collect();
-        current_installs
-            .into_iter()
+        let changed_installs = current_installs
+            .iter()
             .filter(|inst| changed_set.contains(&inst.path))
-            .collect()
+            .cloned()
+            .collect();
+        report_installs = current_installs;
+        changed_installs
     } else {
         // normal incremental: just tick integrity, keep prior installs
         let installed = scan::scan_home(home);
@@ -275,11 +281,11 @@ pub fn orchestrate(
         final_state.tick(&installed);
     }
     final_state.mark_cold();
-    final_state.report = Some(crate::posture::PostureReport::from_families(
-        installed
-            .iter()
-            .filter_map(|install| install.family.as_deref()),
-    ));
+    if report_installs.is_empty() {
+        report_installs = installed.clone();
+    }
+    // §7's config-side inputs are read from the home this scan just walked (T-142).
+    final_state.report = Some(crate::posture::collect(home, &report_installs));
     persist_state(&state_path, &final_state)?;
 
     Ok((installed, final_state))
@@ -379,5 +385,30 @@ mod tests {
         let (_installed2, state2) = orchestrate(&home, false, false, true).unwrap();
         // installed2 may differ but state2 has last_cold still set
         assert!(state2.last_cold.is_some());
+    }
+
+    #[test]
+    fn posture_collect_resume_keeps_every_family() {
+        let home = std::env::temp_dir().join("agenthound-posture-collect-resume");
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join("bin")).unwrap();
+        fs::write(home.join("bin/claude"), b"#!/bin/sh\n").unwrap();
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::write(
+            home.join(".claude/settings.json"),
+            br#"{"permissions":{"defaultMode":"bypassPermissions","deny":[]}}"#,
+        )
+        .unwrap();
+
+        let (_installed, cold) = orchestrate(&home, false, true, false).unwrap();
+        // 15 (YOLO mode) + 10 (no `.env` deny rule): a real read, not the old `ok 0`.
+        let cold_report = cold.report.expect("a cold scan persists a report");
+        assert_eq!(cold_report.render(), "review 25");
+
+        // Resume with nothing changed: the report must still describe the family. A report built
+        // from the changed-only list would collapse to `ok 0` here.
+        let (_installed, resumed) = orchestrate(&home, false, false, true).unwrap();
+        let resumed_report = resumed.report.expect("a resume keeps the report");
+        assert_eq!(resumed_report.render(), "review 25");
     }
 }
