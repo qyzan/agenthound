@@ -3,25 +3,26 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 code complete; M6.5 runtime wiring open · **Updated:** 2026-12-04 (planning: T-128–T-132 filed)
+**Milestone:** M0–M6 code complete; M6.5 runtime wiring open · **Updated:** 2026-12-04 (runtime first; name kept)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-090 | spike: egress attribution coverage and its CPU/wakeup cost | L | queued |
-| T-091 | spike: what Claude Code and Codex hooks actually emit | M | queued |
-| T-093 | spike: store insert rate and p99 latency | M | queued |
+| T-128 | runtime: run loop into a library, sensor → store | M | queued |
+| T-129 | runtime: detector → envelope → spool | M | queued |
+| T-130 | runtime: IPC accept loop and a live `status.get` | M | queued |
+| T-131 | runtime: `agenthound up --headless` | M | queued |
+| T-132 | runtime: fake home → file sink, end to end | M | queued |
 
 ## Next
 
-1. Runtime wiring T-128–T-132 (filed 2026-12-04; release blocker — `contrib/` calls `up`, the CLI lacks it, and the daemon runs no sensor, detector or accept loop); starts after the spikes.
-2. Rename decision — the repo cannot go public under `agenthound` (see Blocked).
-3. Accept ADR-0008, then replace the YAML rule engine with detectors + TOML.
+1. Spikes T-090 → T-091 → T-093, after T-132; they may run on this machine (redacted payloads only).
+2. ADR-0008: accept or defer, then replace the YAML rule engine with detectors + TOML.
 
 ## Blocked
 
-Going public waits on a rename: `agenthound` is taken on PyPI and by 12 GitHub repos (one 468★, same field) — the T-063 log has the checklist; T-064’s files are ready to ship.
+— (rename decided 2026-12-04: keep `agenthound`; the PyPI/GitHub collision is accepted, so T-064 ships on your word).
 
 ## Done (last 5)
 
@@ -70,8 +71,7 @@ Going public waits on a rename: `agenthound` is taken on PyPI and by 12 GitHub r
 - Rule shape (T-095): rules fit as Rust + TOML; 13 of §3.1's constructs used, 9 unused. ADR-0008 (proposed).
 - Detonation (T-062): shipped rules are `rules/detection/*.yaml` (4 of v0.1), run by `detect::run`
   (event rules + sequence matcher); §9's whole-repo upload and model switch have no scenario yet.
-- Backlog audit (2026-12-04): each Verify of T-001–T-044 ran once, all exit 0; 21 rows gained ✅ (T-012 had one), no new card.
-- Re-audit (2026-12-04): the 13 Verify commands of T-100–T-123 and `clippy --all-targets` all pass; probes found T-125 (64 KiB cap + 40 KiB events → 96 KiB, 1 row, `Ok`) and T-126/T-127 (a non-list `any_of:` and a second operator are accepted silently).
+- Audits (2026-12-04): every Verify of T-001–T-044 and the 13 of T-100–T-123 exits 0 with `clippy --all-targets`; probes filed T-125 (64 KiB cap + 40 KiB events → 96 KiB, 1 row, `Ok`) and T-126/T-127 (non-list `any_of:`, second operator accepted).
 - Budgets: idle < 0.1 % CPU, ≤ 60 MB RSS, ≤ 0.2 wakeups/s, verdict p99 < 2 s (`docs/stack.md`).
 
 ## Do not
