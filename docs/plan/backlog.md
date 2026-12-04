@@ -15,8 +15,10 @@ dropped, widening the clause). Earlier: T-100–T-123 filed 2026-12-03; T-124 fi
 review finding (a cap trim reads as a chain break). Planning 2026-12-04: T-124–T-127 are done,
 so T-128–T-132 are filed for the runtime wiring (M6.5) — the unit calls `agenthound up`, which
 the CLI does not have, and the daemon runs no sensor, detector or accept loop. ADR-0008 was
-accepted 2026-12-04, so T-133 files the engine swap it commits to. IDs are assigned
-in one batch and stay fixed.
+accepted 2026-12-04, so T-133 files the engine swap it commits to. ADR-0009 was accepted later the
+same day (option 1), so T-134/T-135 implement it and T-136–T-138 file the runtime gaps that
+T-130–T-132 exposed (remote sinks, `posture`, gap markers). IDs are assigned in one batch and stay
+fixed.
 
 ---
 
@@ -159,7 +161,7 @@ delivery loop with no sensor, detector or accept loop — so no event ever becom
 | T-129 | M | T-128, T-032, T-040 | The loop feeds the stored events to `detect::run` with the shipped rules, then builds an `AlertEnvelope` from each `Finding` plus its episode — evidence ids, agent, subject, machine, which `Finding` does not carry today — and enqueues it in the `BoundedSpool` the delivery loop already drains; no finding, no envelope | detection-spec §6, `crates/detect/src/run.rs`, `crates/alert/src/lib.rs` | `cargo test -p daemon runtime_detect_` | ✅ |
 | T-130 | M | T-005, T-128 | The loop polls a non-blocking listener instead of blocking inside `accept` (the socket stays bound before the sensors start): `WouldBlock` falls through to the next tick, each connection is served through `handle_request` until it closes, publishes appended events into the 250 ms coalescer, sets `Status` from the live sensors and gaps, and removes the socket on shutdown | `docs/desktop.md` §5, ARCHITECTURE §4/§15, `crates/core/src/ipc/mod.rs` | `cargo test -p daemon runtime_ipc_` | ✅ |
 | T-131 | M | T-130, T-043 | `agenthound up --headless [--socket PATH] [--sink LIST]` calls `daemon::run` (T-128's library), so `contrib/agenthound.service`'s `ExecStart` is the real command; a socket that cannot bind exits nonzero and names the path, and `contrib/` is unchanged | `docs/alerting.md` §2, `crates/cli/src/main.rs`, `contrib/agenthound.service` | `cargo test -p cli up_` | ✅ |
-| T-132 | M | T-129, T-131, T-062 | End to end: scan `tests/fixtures/homes/claude-code/`, start `up --headless` on a temp socket, write the settings change that fires AI-REL-001, and see one line in the file sink within 2 s (verdict p99 budget) with no real paths; an unchanged home writes nothing | detection-spec §9, `tests/fixtures/homes/`, `docs/alerting.md` §4 | `cargo test -p daemon --test e2e` | ⛔ ADR-0009 |
+| T-132 | M | T-129, T-131, T-062 | End to end: scan `tests/fixtures/homes/claude-code/`, start `up --headless` on a temp socket, write the settings change that fires AI-REL-001, and see one line in the file sink within 2 s (verdict p99 budget) with no real paths; an unchanged home writes nothing | detection-spec §9, `tests/fixtures/homes/`, `docs/alerting.md` §4 | `cargo test -p daemon --test e2e` | ⛔ dep T-134, T-135 |
 
 ---
 
@@ -171,6 +173,23 @@ and the pipeline is unchanged until this lands.
 | ID | S | Dep | Deliverable | Read | Verify |
 |---|---|---|---|---|---|
 | T-133 | L | T-095, T-132 | ADR-0008 lands: the §3.1–§3.4 YAML engine becomes Rust detectors plus TOML data for the four shipped rules (AI-EXF-014, AI-MCP-001, AI-REL-001, AI-SUP-003), `detect::run` keeps its event-stream entry point, and the parser surface the rules no longer use is deleted; split the card before starting if both halves do not fit one turn | ADR-0008, detection-spec §3.1–§3.7, `rules/detection/` | `cargo test -p detect` | ⛔ dep T-132 |
+
+---
+
+## M6.6 — runtime gaps found by the first queue (2026-12-04)
+
+T-130–T-132 and the spikes left three gaps between what the run loop reports and what the
+contracts promise, and ADR-0009 left the field work behind T-132 unowned. ADR-0009 is accepted
+(option 1), so T-134 implements it and T-135 supplies the producer T-132 needs; T-136–T-138 are the
+three gaps the queue reported and did not fix. Filed 2026-12-04, five cards, in this order.
+
+| ID | S | Dep | Deliverable | Read | Verify |
+|---|---|---|---|---|---|
+| T-134 | M | T-004 | ADR-0009 lands: `Event` gains `#[serde(flatten)] extras: BTreeMap<String, Value>` written through `set_extra`, which refuses every envelope key; a redaction fixture plants a secret inside an extra and expects `RedactionFailure`; a seal + replay fixture keeps the `id` verifiable, and editing an extra reports `IdMismatch`; `config.change` carries `file`, `delta[{key,old,new}]`, `keys[]` and `new_value` | ADR-0009, `crates/core/src/event/mod.rs`, `crates/core/src/store/mod.rs` | `cargo test -p core event_` |
+| T-135 | M | T-134, T-023 | `sensor-config` and `compute_diff` feed the run loop: a leaf change in a watched agent settings file appends one `config.change` row carrying `file`, `delta` and the rule-facing `keys`/`new_value`; an unchanged file appends nothing | ADR-0009, `crates/sensors/src/config_sensor.rs`, `crates/daemon/src/lib.rs` | `cargo test -p daemon runtime_config_` |
+| T-136 | S | T-130, T-022 | An overrun sampling tick reaches the board: the net sensor's `net.sample_gap` is carried into the loop and reported in `Status.gaps`, degrading the verdict rather than disappearing between sensor and `status.get` | ARCHITECTURE §6.4, `crates/core/src/ipc/mod.rs`, `crates/daemon/src/lib.rs` | `cargo test -p daemon runtime_gap_` |
+| T-137 | S | T-130, T-012 | `status.get` reports `posture`: the run loop sends the inventory's score and band instead of an empty string, and an unscanned home reports `unknown` rather than an empty success | `docs/inventory.md` §7, `crates/daemon/src/lib.rs`, `crates/core/src/ipc/mod.rs` | `cargo test -p daemon runtime_posture_` |
+| T-138 | M | T-131, T-042 | Remote sinks deliver from the run loop: `--sink slack,telegram,webhook` enqueues envelopes into the existing spool and retry ladder instead of `up` refusing every name but `file`; an unknown name still exits nonzero naming it | `docs/alerting.md` §3/§8, `crates/cli/src/main.rs`, `crates/alert/src/lib.rs` | `cargo test -p cli up_sink_` |
 
 ---
 

@@ -1,7 +1,7 @@
 # ADR-0009 — how `core::Event` carries per-kind fields
 
-- **Status:** proposed (2026-12-04)
-- **Blocks:** T-132, T-133
+- **Status:** accepted (2026-12-04)
+- **Blocks:** T-132, T-133 — both unblocked by T-134/T-135
 - **Related:** `docs/detection-spec.md` §1/§1.1, ARCHITECTURE §4, ADR-0002
 
 ## Context
@@ -33,28 +33,60 @@ new}]`, while the shipped AI-REL-001 matches `keys:` and `new_value:` as flat fi
 (`crates/detect/src/parser.rs` resolves dotted paths only). Either the rule data or the event
 shape has to move; that choice belongs with this ADR, not with a card.
 
-## Decision (proposed)
+## Decision
 
-Not yet decided. The options, with what each costs:
+**Option 1: one `extras` map, flattened into the event object — with four conditions.**
 
-1. **A `#[serde(flatten)] extras: BTreeMap<String, Value>` on `Event`.** Matches §1's
-   "additive fields" rule literally and keeps one type. Cost: the chain hash then covers
-   whatever a sensor puts in the map, so redaction (`assert_redacted`) must walk it, and
-   `canonical()` already serialises the flattened map, so stored rows stay verifiable.
-2. **Typed optional fields per kind (`dst`, `delta`, `argv`, …) on `Event`.** A closed,
-   reviewable schema; the redaction walker stays small. Cost: §1's additive promise becomes
-   "add a field per kind" — every new sensor edits `core`.
-3. **A `kind` payload enum with one variant per kind.** Strongest typing, and a rule can only
-   read fields the kind defines. Cost: the largest change, and every consumer that treats an
-   event as a JSON object (the IPC subscriber, the store payload) has to be reshaped.
+```rust
+#[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+pub extras: BTreeMap<String, Value>,
+```
 
-Whichever wins also has to settle the config-change payload: `delta[{key, old, new}]` as §1.1
-says, with AI-REL-001 rewritten to read `delta`, or flat `keys`/`new_value` with §1.1 amended.
-The spec is normative, so the first is the default unless this ADR says otherwise.
+The map is written through `Event::set_extra(&mut self, key: &str, value: Value)`, not by
+hand, and the four conditions below are what makes it safe in *this* codebase.
+
+1. **Envelope keys win, at insert time.** `set_extra` refuses `id`, `prev`, `ts`, `mono`,
+   `kind`, `sensor`, `fidelity`, `proc`, `path`, `class`, `secret_refs`, `bytes` and `extras`
+   itself. `serde(flatten)` merges the map into the same JSON object; a duplicate key would
+   make `serde_json::to_value` keep one copy while replay hashes the line as stored, so the
+   event would verify only by accident. A test writes every reserved key and expects the
+   refusal.
+2. **Redaction needs no walker change.** `Store::assert_redacted` calls
+   `redaction_violation`, which serialises the whole event (`serde_json::to_string`) and scans
+   the text for each known secret. Extras are inside that text already, so the cost written
+   under option 1 during the proposal does not apply here. T-134 adds a fixture with a planted
+   secret inside an extra and expects `StoreError::RedactionFailure`.
+3. **The chain needs no change either.** `canonical`/`canonical_value` sort the serialised
+   object's keys, and `replay` re-hashes the stored bytes rather than the current struct shape,
+   so extras are covered by `id`. T-134 adds a seal + replay fixture with extras, and a replay
+   of a line whose extra was edited must report `IdMismatch`.
+4. **`config.change` carries both shapes.** `file` plus `delta[{key, old, new}]` as §1.1 says,
+   plus the flat `keys[]` and `new_value` the shipped AI-REL-001 matches; §1.1 gains
+   `keys`/`new_value` as the rule-facing summary. Only `delta` would need a resolver change —
+   `resolve_field` walks mapping keys and has no index step, so no rule could read an array
+   element. Only the flat fields would lose the old/new pairs §1.1 promises and T-133's Rust
+   detector can iterate. `new_value` is the new value of the matched key (one endpoint key in
+   practice). T-133 reads `delta` directly and the summary stops being load-bearing once the
+   YAML engine is gone.
+
+**Why not option 2 (typed optional fields).** It contradicts §1's additive promise: a new
+sensor field becomes an edit to `core`, another `Option` on the type every crate derives over,
+and another schema review. It does not even buy the safety it looks like, because `delta` and
+`argv` would still be `Value`.
+
+**Why not option 3 (payload enum per kind).** Strongest typing, but the store writes
+`serde_json::to_value(&Event)` and replays `Event::deserialize(&Value)`, the IPC subscriber
+serialises `Event` as the wire shape, and the rule resolver reads dotted JSON paths. A kind
+enum perturbs all three plus the UI types, and `detect::run` keeps its JSON-shaped contract
+until T-133 — the cost buys nothing the engine can use.
 
 ## Consequences
 
-Until this is accepted and implemented, `detect::run` runs over rows that can only match rules
-written against envelope fields (`kind`, `path`, `class`, `bytes`, `proc`, `sensor`,
-`fidelity`), and T-132/T-133 stay blocked. A follow-up card has to wire the config sensor
-(and its `compute_diff`) into the daemon run loop as the producer of `config.change`.
+- Any sensor can attach a per-kind field (T-134) without touching chain, redaction or IPC code,
+  and the wire shape stays the flat one §1 describes.
+- An event without extras serialises byte-identically to today (the key is skipped), so stored
+  rows, fixtures and golden payloads stay compatible.
+- `config.change` is produced by wiring `sensor-config` and `compute_diff` into the run loop
+  (T-135); T-132 then asserts one sink line within 2 s, and T-133 follows.
+- A reserved-key attach is a programming error caught by a test, not by `append`. Sensors must
+  use `set_extra`, so the guard cannot be bypassed by struct literal construction in new code.

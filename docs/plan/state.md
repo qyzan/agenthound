@@ -3,24 +3,25 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 code complete; M6.5 runtime wiring open · **Updated:** 2026-12-04 (T-129 done; detect stage live)
+**Milestone:** M0–M6 code complete; M6.5 closed except T-132 · **Updated:** 2026-12-04 (ADR-0009 accepted; T-134/T-135 next)
 
 ## Now
 
-— (empty: T-132 is blocked, see below; the spikes are unblocked work)
+| ID | Task | Size | Status |
+|---|---|---|---|
+| T-134 | core: `Event` carries per-kind fields in a flattened `extras` map (ADR-0009) | M | queued |
+| T-135 | daemon: the config sensor emits `config.change` into the run loop | M | queued |
 
 ## Next
 
-1. T-091 after a `claude /login` (and a Codex install): capture the tool payloads.
-2. T-133 after T-132: replace the YAML rule engine with detectors + TOML (ADR-0008 accepted).
+1. T-132 (e2e relay → sink), then T-133 (detectors + TOML): both wait on T-134/T-135.
+2. T-136 (`net.sample_gap` → `Status.gaps`), T-137 (`posture` in `status.get`), T-138 (remote sinks).
+3. T-091 after a `claude /login` (and a Codex install): capture the tool payloads.
 
 ## Blocked
 
-- T-132 (e2e relay → sink): nothing emits `config.change`, and `core::Event` cannot carry `file`/
-  `delta`; needs ADR-0009 (proposed) plus a config-sensor card. T-133 waits on it.
 - T-091 (hook payloads): the local `claude` 2.1.278 session fails with "OAuth session expired", and
   no `codex` is installed, so no live `PreToolUse` payload can be captured on this machine.
-- Rename decided 2026-12-04: keep `agenthound`; the PyPI/GitHub collision is accepted (T-064).
 
 ## Done (last 5)
 
@@ -47,17 +48,14 @@
 - Fake homes: `tests/fixtures/homes/<family>/` (6); `agenthound agents` scans `$HOME`/`--home`, sorted, nothing when empty, `version` `-` (T-013).
 - `agenthoundd` binds its socket before the sensors and polls it non-blocking each tick; `status.get` reports
   the started sensors, rows enter the 250 ms coalescer, shutdown removes socket + token (`AGENTHOUNDD_SOCKET`).
-- Detect stage (T-129): each tick reads rows back and runs `detect::run` over this run's events; one envelope per new
-  finding enters the spool (`install`/`binary_hash` `-`, version `1`, incident = alert id, no actions; rules embedded).
-- Sensors: `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, `net.sample_gap`);
-  `sensor-file` reports a path once then on a stamp change, ≤ 1 per 200 ms (`.env`/creds `Secret`
-  30 d, agent config `D1`, else `Raw`); `sensor-process` polls `/proc` every 1 s, prefers netlink.
-- `append` rejects a sealed event with no `prev`; `open` resumes a stored head but silently restarts
-  at genesis if the last row has no id (`replay` flags it).
-- Unmatched files are `Candidate`s, never `Install`s; `counts.installs` is distinct `(family, scope)`;
-  checkpoints in `<home>/.inventory_scan_checkpoints.db`, fingerprint = one `stat` (mtime+ctime s+ns, size, inode).
+- Detect stage (T-129): each tick reads rows back, runs `detect::run` over this run's events, and puts one
+  envelope per new finding into the spool (`install`/`binary_hash` `-`, version `1`, incident = alert id, rules embedded).
+- Sensors: `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, `net.sample_gap`); `sensor-file` reports
+  a path once then on a stamp change, ≤ 1 per 200 ms (`.env`/creds `Secret` 30 d, agent config `D1`, else `Raw`); `sensor-process` polls every 1 s, prefers netlink.
+- `append` rejects a sealed event with no `prev`; `open` resumes a stored head, or restarts at genesis if the last row has no id (`replay` flags it).
+- Unmatched files are `Candidate`s, never `Install`s; `counts.installs` is distinct `(family, scope)`; checkpoints in `<home>/.inventory_scan_checkpoints.db`, fingerprint = one `stat` (mtime+ctime s+ns, size, inode).
 - Tray (T-054): red = critical, amber = degraded/pause; badge counts open critical/high; pause 15 m/1 h/4 h
-  resumes itself; hidden freezes the webview on the next tick; tray off = quit (0 MB).
+  resumes itself; hidden freezes the webview; tray off = quit (0 MB).
 - Memory (T-056): 125.1 open / 80.5 tray / 0 closed vs 150/90/0; hidden freezes the webview at once and the shell sets `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
 - Wizard (T-051): step 2 calls `scan.start`; only a finished scan earns "Monitoring now active", and a real run stops in step 2 today.
 - Supply chain (T-061): `deny.toml` allows ten licenses, denies wildcards/foreign registries, no advisory ignores; `cargo audit` clean; `scripts/sbom.sh` writes CycloneDX per package.
@@ -68,6 +66,8 @@
 - Settings (T-052): one entry per §3 key; effective value + `source` always shown; invalid windows rejected before `settings.set`; delete-all typed; secrets masked.
 - Shell (T-050): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; token `<socket>.token` `0600`; one shell per session (needs GTK/WebKit headers).
 - Watch rate (T-094): npm install 2.9k events/s (6x the 500/s trigger, peak 14.9k/s, 1.2k paths), cargo ~100/s, editor 203/s; debounce folds 67/58/95 % at depth 6 but not the aggregate.
+- ADR-0009 accepted (2026-12-04): `Event` gains `#[serde(flatten)] extras` filled by `set_extra`, which refuses
+  envelope keys; redaction and the chain already cover it; `config.change` carries `file`, `delta`, `keys[]`, `new_value`.
 - Rule shape (T-095): rules fit as Rust + TOML; 13 of §3.1's constructs used, 9 unused. ADR-0008 accepted; T-133 does the swap.
 - Detonation (T-062): shipped rules are `rules/detection/*.yaml` (4 of v0.1), run by `detect::run`
   (event rules + sequence matcher); §9's whole-repo upload and model switch have no scenario yet.
