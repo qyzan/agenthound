@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-138 done; T-137 blocked on ADR-0010)
+**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-138 done; ADR-0010 accepted, T-137 next)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-091 | spike: capture Claude/Codex hook payloads | S | blocked (OAuth expired, no Codex) |
+| T-137 | daemon: `status.get` reports posture (worst agent, or unknown) | M | next (ADR-0010 accepted) |
 
 ## Next
 

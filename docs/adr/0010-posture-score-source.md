@@ -1,7 +1,7 @@
 # ADR-0010 — where `status.get`'s `posture` comes from
 
-- **Status:** proposed (2026-12-04)
-- **Blocks:** T-137
+- **Status:** accepted (2026-12-04) — option 1
+- **Unblocks:** T-137
 - **Related:** `docs/inventory.md` §4/§7, `docs/desktop.md` §3, `crates/core/src/ipc/mod.rs`
 
 ## Context
@@ -46,21 +46,44 @@ but `status.get` keeps answering an empty string and T-137 stays unfulfilled.
 
 ## Decision
 
-Proposed: **option 1**, because it is the only one that reports what §7 already promises, and it
-keeps the score next to the data it scores. It needs three answers before a card can implement it,
-and this ADR is where they belong:
+**Option 1**, accepted 2026-12-04: the score is computed where its inputs are. The three open
+questions are answered here and are normative for T-137 and every later posture surface.
 
-1. Which agent a machine-wide `posture` string describes — the worst band (ties broken by score),
-   and its exact rendering.
-2. What a check whose input is unavailable contributes (skip its weight, or treat it as a
-   `review`-level finding?), so two machines with the same agents cannot score differently by
-   accident.
-3. Where the daemon reads a completed scan: a fresh `inventory::scan_cold` at start (cost, and a
-   start that scans a home nobody asked about) or the persisted scan state/checkpoints under
-   `<home>/.inventory_scan_checkpoints.db` (which is also what makes "never scanned" a real state).
+### 1. One string, one agent, one rendering
+
+`posture` describes the **single worst agent**: highest band, then the higher score within that
+band, then the lexicographically smaller family name so the answer is stable between runs. The
+string is `"<band> <score>"` — the lower-case band from §7's table, a space, the integer: `"risky
+52"`, `"critical 85"`, `"ok 0"`. A scanned home with no agents is `"ok 0"`. A home that has never
+been scanned is the literal `"unknown"`, never an empty string.
+
+### 2. An unread check contributes nothing
+
+A check whose input was not read (no config file, no permission, no allowlist to read) contributes
+**0** and is skipped; unknown is not scored as a `review`-level finding. The weights are additive
+evidence capped at 100 — they sum to 125, so not every check can fire — and inventing a finding
+would report risk nobody observed and would make an unreadable file look like a posture change.
+The band therefore describes **observed** risk and is a floor, which §7 now says in one sentence.
+
+### 3. The daemon reads a persisted report, never scans at start
+
+Neither of the two obvious sources works as-is:
+
+- `scan_cold(home)` walks the home; calling it from the daemon's start would scan a home nobody
+  asked about and put filesystem latency on `status.get`.
+- Today's checkpoint row cannot answer either: `ScanState` holds `last_cold`, path sets and
+  fingerprints but **no installs and no families**, so no per-agent score is derivable from it.
+
+So the scan persists its **report** — the `Install` list plus the per-agent posture inputs — next
+to the existing state (written by `persist_state` into the same per-home checkpoint store). The
+daemon loads that report read-only, scores it with `inventory::posture`, and answers `"unknown"`
+when no report exists. "Never scanned" is a real, cheap state, and the number the daemon prints is
+the number the inventory page shows.
 
 ## Consequences
 
-- Until it is accepted, `status.get` keeps answering `posture: ""`; T-137 is blocked, not done.
-- Accepting option 1 adds a daemon dependency on `inventory` and a config read in the inventory
-  path; accepting option 2 requires editing §7 first.
+- T-137 is unblocked: it adds `inventory::posture`, persists the report, and reports the worst
+  agent's band+score (or `unknown`) from `status.get`.
+- The daemon gains a dependency on `inventory` but reads only stored data.
+- §7's config-side inputs (YOLO/sandbox flags, deny rules, credential mode, allowlist) still have
+  no collector; until one lands those checks contribute 0 under decision 2.

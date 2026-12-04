@@ -209,7 +209,9 @@ not mistaken for "6 problems".
 | MCP servers attached | 5 per, max 15 | each is a tool surface |
 | key shared across families | 10 | key sprawl |
 
-Bands: 0–20 `ok`, 21–45 `review`, 46–70 `risky`, 71+ `critical`.
+Bands: 0–20 `ok`, 21–45 `review`, 46–70 `risky`, 71+ `critical`. Weights add up and cap at 100; a check whose input cannot be read
+contributes 0, so the band describes observed risk (ADR-0010). The machine-wide figure is the
+worst agent's band and score (`"risky 52"`), or `unknown` before the first scan.
 
 ## 8. Refresh
 
