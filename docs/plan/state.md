@@ -3,34 +3,35 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-132/T-133 done; T-136 next)
+**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-136 done; T-137 blocked on ADR-0010)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-136 | daemon: `net.sample_gap` reaches `Status.gaps` and degrades the verdict | S | queued |
-| T-137 | daemon: `status.get` reports `posture` from the inventory scan | S | queued |
+| T-138 | daemon/cli: remote sinks deliver from the run loop | M | queued |
 
 ## Next
 
-1. T-138 (remote sinks from the run loop).
-2. T-091 after a `claude /login` (and a Codex install): capture the tool payloads.
+1. T-137 waits on ADR-0010 (posture score semantics), then T-091 after a `claude /login` and a
+   Codex install: capture the tool payloads.
 
 ## Blocked
 
 - T-091 (hook payloads): the local `claude` 2.1.278 session fails with "OAuth session expired", and
   no `codex` is installed, so no live `PreToolUse` payload can be captured on this machine.
+- T-137 (`posture` in `status.get`): §7's score needs inputs no code collects (`auth_kinds`, sandbox/
+  YOLO flags, credential mode, endpoint allowlist) and `Status.posture` has no format; ADR-0010.
 
 ## Done (last 5)
 
 | ID | Task | Date |
 |---|---|---|
+| T-136 | daemon: `net.sample_gap` reaches `Status.gaps` | 2026-12-04 |
 | T-133 | detect: four detectors + TOML, YAML engine deleted (ADR-0008) | 2026-12-04 |
 | T-132 | e2e: a settings write reaches the file sink in < 2 s | 2026-12-04 |
 | T-135 | config sensor: one `config.change` row per changed leaf | 2026-12-04 |
 | T-134 | core: per-kind fields ride inside `Event.extras` (ADR-0009) | 2026-12-04 |
-| T-093 | spike: the store holds ≈14.5 k events/s with a p99 of 0.12 ms | 2026-12-04 |
 
 ## Facts a resuming agent needs
 
