@@ -21,6 +21,30 @@ use crate::event::{
 
 const DEFAULT_CAP_BYTES: u64 = 512 * 1024 * 1024;
 
+/// `0700` on the directory the store lives in: nothing another account can read or list.
+fn tighten_dir(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if dir.is_dir() {
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
+}
+
+/// `0600` on the store and the sidecars SQLite creates lazily next to it (T-161).
+fn tighten_store_files(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut targets: Vec<PathBuf> = vec![path.to_path_buf()];
+    for suffix in ["-wal", "-shm"] {
+        let mut os = path.as_os_str().to_os_string();
+        os.push(suffix);
+        targets.push(PathBuf::from(os));
+    }
+    for target in targets {
+        if target.exists() {
+            let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum StoreError {
     Sqlite(rusqlite::Error),
@@ -133,6 +157,10 @@ impl Store {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
+            // A pre-existing looser directory is tightened, not trusted (T-161): the store holds
+            // every command line this machine ran under an agent, which can carry tokens
+            // (`docs/threat-model.md` §3 A3).
+            tighten_dir(parent);
         }
         let conn = Connection::open(&path)?;
         // A FIFO cap has to hand pages back to the filesystem without rewriting the
@@ -172,6 +200,9 @@ impl Store {
         // A cap eviction removes rows from the middle of the chain. Their ids are kept
         // so `verify` can tell a trim from tampering (T-124).
         conn.execute_batch("CREATE TABLE IF NOT EXISTS evicted_events (id TEXT PRIMARY KEY);")?;
+        // After the first write, because SQLite creates `-wal`/`-shm` lazily on the first
+        // transaction and they inherit the process umask rather than the store's mode (T-161).
+        tighten_store_files(&path);
         // Triage is a decision the user made about an incident, not a fact about this process:
         // it lives with the events so a restart shows what was already acknowledged or snoozed
         // (T-148). `snoozed_until` is a unix second, `NULL` when the incident is not snoozed.

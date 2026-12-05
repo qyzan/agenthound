@@ -614,3 +614,65 @@ fn store_triage_survives_a_reopen() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+/// Positive: a fresh store directory is `0700` and every file in it is `0600` (T-161).
+#[test]
+fn store_mode_fresh_files_are_private() {
+    let dir = std::env::temp_dir().join(format!(
+        "agenthound-store-mode-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    // Not created here: `Store::open` makes the directory the daemon would.
+    let path = dir.join("events.db");
+    let store = Store::open(&path).unwrap();
+    store.append(&ev(1)).unwrap();
+
+    assert_eq!(mode_of(&dir), 0o700, "the data directory is 0700");
+    assert_eq!(mode_of(&path), 0o600, "the store is 0600");
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{}{suffix}", path.display()));
+        assert!(sidecar.exists(), "{suffix} exists while the store is open");
+        assert_eq!(mode_of(&sidecar), 0o600, "{suffix} is 0600");
+    }
+
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Negative: a directory that already exists looser is tightened on open, not trusted.
+#[test]
+fn store_mode_loose_directory_is_tightened() {
+    let dir = std::env::temp_dir().join(format!(
+        "agenthound-store-mode-loose-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+    }
+    assert_eq!(mode_of(&dir), 0o775, "the fixture starts group-readable");
+
+    let store = Store::open(dir.join("events.db")).unwrap();
+    assert_eq!(
+        mode_of(&dir),
+        0o700,
+        "opening the store tightens a pre-existing directory"
+    );
+
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}

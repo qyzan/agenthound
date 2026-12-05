@@ -182,6 +182,10 @@ pub struct RunReport {
 /// Start the sensors, append what they emit, and drive the delivery loop until `run_for`
 /// elapses (or forever when it is `None`).
 pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
+    // Everything this process creates — the store, its `-wal`/`-shm` and `alerts.jsonl` — is
+    // private to the owner (T-161). Set before the store opens, so SQLite inherits it rather
+    // than us racing its lazily created sidecars.
+    unsafe { libc::umask(0o077) };
     // A stop request is process-wide, so the flag is cleared for this run and the handlers are
     // installed once (T-165).
     clear_stop_request();
