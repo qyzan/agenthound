@@ -932,7 +932,7 @@ impl Store {
             "DELETE FROM destinations WHERE last_seen < ?1",
             [now - DESTINATION_WINDOW],
         )?;
-        let start = observation_start(&conn, now)?;
+        let start = observation_start(&conn, now, "destinations_since")?;
         let known: Option<i64> = conn
             .query_row(
                 "SELECT first_seen FROM destinations WHERE host = ?1",
@@ -948,29 +948,35 @@ impl Store {
         Ok(known.is_none() && now - start >= FIRST_SEEN_OBSERVATION)
     }
 
+    /// §5: when this install's learn window began (unix seconds). Recorded the first time it is
+    /// asked and kept, so a restart continues the seven days instead of starting them over
+    /// (T-221).
+    pub fn learn_since(&self, now: i64) -> Result<i64, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        observation_start(&conn, now, "learn_since")
+    }
+
     /// When the destination table started observing (unix seconds): created on first use, so a
     /// fresh install cannot call anything first-seen until it has watched for seven days.
     pub fn destination_observation_start(&self, now: i64) -> Result<i64, StoreError> {
         let conn = self.conn.lock().unwrap();
-        observation_start(&conn, now)
+        observation_start(&conn, now, "destinations_since")
     }
 }
 
 /// The table's observation start, recorded the first time anyone asks.
-fn observation_start(conn: &Connection, now: i64) -> Result<i64, StoreError> {
+fn observation_start(conn: &Connection, now: i64, key: &str) -> Result<i64, StoreError> {
     let stored: Option<String> = conn
-        .query_row(
-            "SELECT value FROM meta WHERE key = 'destinations_since'",
-            [],
-            |row| row.get(0),
-        )
+        .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
         .optional()?;
     if let Some(stored) = stored {
         return Ok(stored.parse().unwrap_or(now));
     }
     conn.execute(
-        "INSERT INTO meta (key, value) VALUES ('destinations_since', ?1)",
-        [now.to_string()],
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+        params![key, now.to_string()],
     )?;
     Ok(now)
 }

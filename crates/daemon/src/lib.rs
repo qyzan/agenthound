@@ -403,6 +403,15 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     let mut detection = Detection::new_with(rule_context);
     let mut alerted: HashSet<String> = HashSet::new();
     let mut dedupe = Dedupe::default();
+    // §5: the window begins the first time this install runs and is persisted, so a restart
+    // continues the seven days instead of starting them again (T-221).
+    let mut learn = Learning::since(match store.learn_since(api::unix_now()) {
+        Ok(since) => u64::try_from(since).unwrap_or(0),
+        Err(error) => {
+            eprintln!("agenthoundd: the learn window was not read: {error}");
+            u64::try_from(api::unix_now()).unwrap_or(0)
+        }
+    });
     loop {
         let mut tick_rows: Vec<Value> = Vec::new();
         appended += drain_files(&file_rx, &store, &mut tick_rows, ipc.as_ref())?;
@@ -465,11 +474,18 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             &mut detection,
             tick_rows,
             &store,
-            &mut alerted,
-            &mut dedupe,
+            &mut Gate {
+                alerted: &mut alerted,
+                dedupe: &mut dedupe,
+                learn: &mut learn,
+            },
             &mut delivery,
             &api_state,
         );
+        // §5: one "baseline ready" summary per family, the first tick after its window closes.
+        for (family, summary) in learn.notices(u64::try_from(api::unix_now()).unwrap_or(0)) {
+            eprintln!("agenthoundd: baseline ready for {family}\n{summary}");
+        }
         if let Some(server) = &ipc {
             let mut status = live_status(
                 &files,
@@ -482,6 +498,8 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             );
             // T-194: the cord is a run-loop fact, not a sensor one.
             status.no_egress = api_state.no_egress();
+            // §5: "Learning (day n of 7)" while the window runs (T-221).
+            status.learn = learn.line(u64::try_from(api::unix_now()).unwrap_or(0));
             // T-202: §2's first-seen rule cannot fire before seven days of observation, so the
             // status carries when the destination table started watching.
             status.first_seen_since = store
@@ -2491,6 +2509,7 @@ fn status_from(
         gaps: gaps.to_vec(),
         no_egress: false,
         first_seen_since: None,
+        learn: None,
     }
 }
 
@@ -2696,6 +2715,144 @@ impl Detection {
     }
 }
 
+/// §5's learn mode as the run loop runs it: per-family profiles on a numbered clock, so a test
+/// steps the seven days instead of waiting for them (T-221).
+struct Learning {
+    engine: detect::baseline::LearnEngine,
+}
+
+impl Learning {
+    fn since(started_unix: u64) -> Self {
+        Self {
+            engine: detect::baseline::LearnEngine::since(started_unix),
+        }
+    }
+
+    /// What `status.get` says while the window runs, and nothing once it has closed (T-221).
+    fn line(&self, now: u64) -> Option<String> {
+        self.engine
+            .learning_at(now)
+            .then(|| format!("Learning (day {} of 7)", self.engine.day_at(now)))
+    }
+
+    /// Every row this tick stored, into its family's profile: the endpoints it reached, the bytes
+    /// it sent and the classes it read (§5).
+    fn observe(&mut self, rows: &[Value], now: u64) {
+        for row in rows {
+            let agent = row.get("proc").and_then(|proc| proc.get("agent"));
+            let Some(family) = agent
+                .and_then(|agent| agent.get("family"))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+            let version = agent
+                .and_then(|agent| agent.get("version"))
+                .and_then(Value::as_str)
+                .unwrap_or("-");
+            // §5: a new install or version resets that family's profile and no other's.
+            let signature = format!("{family}@{version}");
+            let class = row.get("class").and_then(Value::as_str);
+            let bytes = row.get("bytes_out").and_then(Value::as_u64);
+            let endpoint = row
+                .get("dst")
+                .and_then(Value::as_str)
+                .and_then(agenthound_core::origin_of)
+                .or_else(|| {
+                    row.get("new_value")
+                        .and_then(Value::as_str)
+                        .and_then(agenthound_core::origin_of)
+                });
+            self.engine
+                .observe_signed(family, &signature, class, bytes, endpoint.as_deref(), now);
+        }
+    }
+
+    /// §5's decision for one finding: D1/D2 always pass, and a D3/D4 that is ordinary for its
+    /// family inside the window is learned and counted.
+    fn withhold(&mut self, finding: &Finding, events: &[Value], now: u64) -> bool {
+        let Some(tier) = tier_of(&finding.tier) else {
+            return false;
+        };
+        let (family, class, bytes, endpoint) = learn_evidence(finding, events);
+        let (suppressed, _reason) = self.engine.should_suppress_at(
+            now,
+            &family,
+            &tier,
+            class.as_deref(),
+            bytes,
+            endpoint.as_deref(),
+        );
+        if suppressed {
+            self.engine.note_suppressed();
+        }
+        suppressed
+    }
+
+    /// §5's "baseline ready" summary, once per family, when its window closes (T-221).
+    fn notices(&mut self, now: u64) -> Vec<(String, String)> {
+        let families: Vec<String> = self.engine.profiles.keys().cloned().collect();
+        families
+            .into_iter()
+            .filter_map(|family| {
+                self.engine
+                    .take_notice(&family, now)
+                    .map(|summary| (family, summary))
+            })
+            .collect()
+    }
+}
+
+/// §4's tier name, back to the band learn mode judges on.
+fn tier_of(name: &str) -> Option<detect::Tier> {
+    match name {
+        "D1" => Some(detect::Tier::D1),
+        "D2" => Some(detect::Tier::D2),
+        "D3" => Some(detect::Tier::D3),
+        "D4" => Some(detect::Tier::D4),
+        _ => None,
+    }
+}
+
+/// What §5 needs from a finding's rows: the family it belongs to, the class it read, the bytes it
+/// sent and the endpoint it reached.
+fn learn_evidence(
+    finding: &Finding,
+    events: &[Value],
+) -> (String, Option<String>, Option<u64>, Option<String>) {
+    let cited = cited_rows(finding, events);
+    let agent = |key: &str| {
+        cited
+            .iter()
+            .find_map(|row| {
+                row.get("proc")
+                    .and_then(|proc| proc.get("agent"))
+                    .and_then(|agent| agent.get(key))
+                    .and_then(Value::as_str)
+            })
+            .map(str::to_string)
+    };
+    let family = agent("family").unwrap_or_else(|| "-".to_string());
+    let class = cited
+        .iter()
+        .find_map(|row| row.get("class").and_then(Value::as_str))
+        .map(str::to_string);
+    let bytes = cited
+        .iter()
+        .find_map(|row| row.get("bytes_out").and_then(Value::as_u64));
+    let endpoint = cited
+        .iter()
+        .find_map(|row| row.get("dst").and_then(Value::as_str))
+        .and_then(agenthound_core::origin_of)
+        .or_else(|| {
+            cited
+                .iter()
+                .find_map(|row| row.get("new_value").and_then(Value::as_str))
+                .and_then(agenthound_core::origin_of)
+        });
+    (family, class, bytes, endpoint)
+}
+
 /// §6's dedupe window: the keys this run has admitted, with when.
 ///
 /// `detect::scoring` owns the key and the window; this only remembers what it admitted, so a
@@ -2773,6 +2930,14 @@ fn cited_rows<'a>(finding: &Finding, events: &'a [Value]) -> Vec<&'a Value> {
                 .is_some_and(|id| finding.evidence.iter().any(|cited| cited == id))
         })
         .collect()
+}
+
+/// The per-run state `detect_into` decides with: what was already alerted, §6's dedupe window and
+/// §5's learn mode. Grouped so the signature stays readable (T-221).
+struct Gate<'a> {
+    alerted: &'a mut HashSet<String>,
+    dedupe: &'a mut Dedupe,
+    learn: &'a mut Learning,
 }
 
 /// What §6.1's allowlist does to one finding.
@@ -3001,13 +3166,23 @@ fn detect_into(
     detection: &mut Detection,
     rows: Vec<Value>,
     store: &Store,
-    alerted: &mut HashSet<String>,
-    dedupe: &mut Dedupe,
+    gate: &mut Gate<'_>,
     delivery: &mut DeliveryLoop<SinkSet>,
     state: &ApiState,
 ) {
+    let alerted = &mut *gate.alerted;
+    let dedupe = &mut *gate.dedupe;
+    let learn = &mut *gate.learn;
+    let now = u64::try_from(api::unix_now()).unwrap_or(0);
+    // §5: the rows are observed after the rules have spoken, and only what no rule cited — a
+    // finding is not evidence that it is ordinary (T-221).
+    let observed = rows.clone();
+    let mut cited: HashSet<String> = HashSet::new();
     let entries = state.allow_entries();
     for mut finding in detection.feed(rows) {
+        for id in &finding.evidence {
+            cited.insert(id.clone());
+        }
         // §6.1: what the allowlist does to this finding (T-220).
         let suppression = suppression(&entries, &finding, detection.events());
         if suppression == Suppression::Endpoints {
@@ -3023,6 +3198,11 @@ fn detect_into(
         }
         // §4: the rule's tier sets the base, the rows the finding cites set the modifiers, and the
         // resulting score — not the rule's own number — decides what a person ever sees (T-217).
+        // §5: in the first seven days a D3/D4 finding that is ordinary for its family is learned,
+        // not paged — and counted; D1/D2 are never withheld (T-221).
+        if learn.withhold(&finding, detection.events(), now) {
+            continue;
+        }
         let score = score_firing(&mut finding, detection.events());
         let presentation = scoring::presentation(score);
         // §6.1: a D3/D4 finding about something the user allowed stays evidence — stored and
@@ -3085,6 +3265,15 @@ fn detect_into(
         );
         alerted.insert(incident_id);
     }
+    let ordinary: Vec<Value> = observed
+        .into_iter()
+        .filter(|row| {
+            !row.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| cited.contains(id))
+        })
+        .collect();
+    learn.observe(&ordinary, now);
 }
 
 /// One finding as one envelope (`docs/alerting.md` §4).
@@ -3787,6 +3976,210 @@ mod tests {
 
     fn as_yaml(row: &serde_json::Value) -> Value {
         serde_yaml::to_value(row).expect("row to yaml")
+    }
+
+    const DAY: u64 = 24 * 60 * 60;
+    const LEARN_START: u64 = 1_700_000_000;
+
+    /// A family's ordinary traffic as the net sensor stores it: an upload to `dst` with a secret
+    /// class read alongside.
+    fn learned_egress_at(
+        id: &str,
+        mono: u64,
+        bytes: u64,
+        family: &str,
+        version: &str,
+        dst: &str,
+    ) -> serde_json::Value {
+        let mut row = row("net.egress", id, mono);
+        row["dst"] = serde_json::json!(dst);
+        row["bytes_out"] = serde_json::json!(bytes);
+        row["class"] = serde_json::json!("secret.env");
+        row["proc"]["agent"]["family"] = serde_json::json!(family);
+        row["proc"]["agent"]["version"] = serde_json::json!(version);
+        row
+    }
+
+    /// The same, for Claude Code talking to its vendor.
+    fn learned_egress(id: &str, mono: u64, bytes: u64, version: &str) -> serde_json::Value {
+        learned_egress_at(
+            id,
+            mono,
+            bytes,
+            "claude-code",
+            version,
+            "https://api.anthropic.com/v1/messages",
+        )
+    }
+
+    /// §5, positive: on day 2 a D4 finding that looks like the family's ordinary traffic is
+    /// learned — withheld and counted, not paged.
+    #[test]
+    fn learn_mode_a_typical_d4_is_withheld_and_counted_on_day_two() {
+        let now = LEARN_START + DAY;
+        let mut learn = Learning::since(LEARN_START);
+        let learned: Vec<Value> = [1024, 2048, 4096]
+            .iter()
+            .enumerate()
+            .map(|(index, bytes)| {
+                as_yaml(&learned_egress(
+                    &format!("s{index}"),
+                    index as u64 + 1,
+                    *bytes,
+                    "2.1.4",
+                ))
+            })
+            .collect();
+        learn.observe(&learned, now);
+
+        let upload = learned_egress("u", 10, 2048, "2.1.4");
+        let finding = scored(
+            "AI-EXF-020",
+            "D4",
+            &["u"],
+            serde_json::json!([upload.clone()]),
+        );
+
+        assert!(
+            learn.withhold(&finding, &[as_yaml(&upload)], now),
+            "day 2, ordinary volume and endpoint: learned, not paged"
+        );
+        assert_eq!(learn.engine.suppressed(), 1, "the suppression is counted");
+    }
+
+    /// §5, negative: D2 is never suppressed, even inside the window and inside the profile.
+    #[test]
+    fn learn_mode_never_withholds_a_d2_relay_on_day_two() {
+        let now = LEARN_START + DAY;
+        let mut learn = Learning::since(LEARN_START);
+        learn.observe(
+            &[as_yaml(&learned_egress_at(
+                "s0",
+                1,
+                2048,
+                "claude-code",
+                "2.1.4",
+                "https://llm.corp.example/v1/",
+            ))],
+            now,
+        );
+
+        // The relay the family was already talking to before, repointed at the same origin: the
+        // profile knows the endpoint, and D2 still fires.
+        let mut relay = gateway_row("r", "https://llm.corp.example");
+        relay["proc"]["agent"]["version"] = serde_json::json!("2.1.4");
+        let mut detection = Detection::new();
+        let findings = detection.feed([as_yaml(&relay)]);
+        let relay_finding = findings
+            .iter()
+            .find(|finding| finding.rule == "AI-REL-001")
+            .expect("a relay outside the vendor set is an AI-REL-001 firing");
+        assert_eq!(relay_finding.tier, "D2");
+        assert!(
+            !learn.withhold(relay_finding, detection.events(), now),
+            "D2 is never suppressed by learn mode"
+        );
+        assert_eq!(learn.engine.suppressed(), 0);
+    }
+
+    /// §5, negative: once the window has closed, the same D4 finding fires.
+    #[test]
+    fn learn_mode_a_typical_d4_fires_after_day_seven() {
+        let day_two = LEARN_START + DAY;
+        let mut learn = Learning::since(LEARN_START);
+        learn.observe(&[as_yaml(&learned_egress("s0", 1, 2048, "2.1.4"))], day_two);
+
+        let upload = learned_egress("u", 10, 2048, "2.1.4");
+        let finding = scored(
+            "AI-EXF-020",
+            "D4",
+            &["u"],
+            serde_json::json!([upload.clone()]),
+        );
+        let day_eight = LEARN_START + 8 * DAY;
+
+        assert!(learn.withhold(&finding, &[as_yaml(&upload)], day_two));
+        assert!(
+            !learn.withhold(&finding, &[as_yaml(&upload)], day_eight),
+            "the window is over: the finding fires"
+        );
+    }
+
+    /// §5: a new version resets that family's profile and leaves the others alone.
+    #[test]
+    fn learn_mode_a_version_bump_resets_only_that_family() {
+        let now = LEARN_START + DAY;
+        let mut learn = Learning::since(LEARN_START);
+        for index in 0..3 {
+            learn.observe(
+                &[
+                    as_yaml(&learned_egress(&format!("c{index}"), index, 2048, "2.1.4")),
+                    as_yaml(&learned_egress_at(
+                        &format!("o{index}"),
+                        index,
+                        2048,
+                        "codex-cli",
+                        "0.9.0",
+                        "https://api.openai.com/v1/responses",
+                    )),
+                ],
+                now,
+            );
+        }
+        assert_eq!(learn.engine.profiles["claude-code"].event_count, 3);
+        assert_eq!(learn.engine.profiles["codex-cli"].event_count, 3);
+
+        learn.observe(&[as_yaml(&learned_egress("bump", 99, 2048, "2.2.0"))], now);
+        assert_eq!(
+            learn.engine.profiles["claude-code"].event_count, 1,
+            "the new version starts this family's profile over"
+        );
+        assert_eq!(
+            learn.engine.profiles["claude-code"].signature,
+            "claude-code@2.2.0"
+        );
+        assert_eq!(
+            learn.engine.profiles["codex-cli"].event_count, 3,
+            "another family keeps its profile"
+        );
+    }
+
+    /// §5: one "baseline ready" notice per family, after its window closes.
+    #[test]
+    fn learn_mode_one_notice_per_family_after_seven_days() {
+        let mut learn = Learning::since(LEARN_START);
+        learn.observe(
+            &[as_yaml(&learned_egress("s0", 1, 2048, "2.1.4"))],
+            LEARN_START,
+        );
+
+        assert!(
+            learn.notices(LEARN_START + 6 * DAY).is_empty(),
+            "nothing to announce on day 6"
+        );
+        let notices = learn.notices(LEARN_START + 7 * DAY);
+        assert_eq!(notices.len(), 1, "one notice: {notices:?}");
+        assert_eq!(notices[0].0, "claude-code");
+        assert!(notices[0].1.contains("baseline ready"));
+        assert!(
+            learn.notices(LEARN_START + 8 * DAY).is_empty(),
+            "the notice is emitted once"
+        );
+    }
+
+    /// §5: `status.get` says which day of the window the install is on.
+    #[test]
+    fn learn_mode_status_names_the_day() {
+        let learn = Learning::since(LEARN_START);
+        assert_eq!(
+            learn.line(LEARN_START + DAY).as_deref(),
+            Some("Learning (day 2 of 7)")
+        );
+        assert_eq!(
+            learn.line(LEARN_START + 6 * DAY + 23 * 60 * 60).as_deref(),
+            Some("Learning (day 7 of 7)")
+        );
+        assert_eq!(learn.line(LEARN_START + 8 * DAY), None);
     }
 
     /// A store and the daemon API over it, in a temp directory of its own.

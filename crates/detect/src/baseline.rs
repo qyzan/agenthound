@@ -10,6 +10,9 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+/// §5's window: learn mode runs for the first seven days after install.
+pub const LEARN_WINDOW_SECS: u64 = 7 * 24 * 60 * 60;
+
 /// A per-family baseline profile accumulated during `learn` mode.
 ///
 /// Collected during the first ~7 days after install. Used to flag anomalous
@@ -26,6 +29,13 @@ pub struct BaselineProfile {
     pub start_time: Instant,
     /// How many events have been observed for this family.
     pub event_count: u64,
+    /// When this profile began, unix seconds — the clock §5's window is judged on (T-221).
+    pub started_unix: u64,
+    /// The install it was built for, `family@version`: a different one is a new install and starts
+    /// this family's profile over, and only this family's (§5, T-221).
+    pub signature: String,
+    /// §5's summary is emitted once per family (T-221).
+    pub notice_sent: bool,
 }
 
 #[allow(clippy::new_without_default)]
@@ -38,7 +48,24 @@ impl BaselineProfile {
             secret_classes_seen: HashSet::new(),
             start_time: Instant::now(),
             event_count: 0,
+            started_unix: 0,
+            signature: String::new(),
+            notice_sent: false,
         }
+    }
+
+    /// A profile that began at `started_unix` for the install `signature` (T-221).
+    pub fn since(started_unix: u64, signature: &str) -> Self {
+        Self {
+            started_unix,
+            signature: signature.to_string(),
+            ..Self::new()
+        }
+    }
+
+    /// §5's seven days, on the injected clock.
+    pub fn ready_at(&self, now: u64) -> bool {
+        now.saturating_sub(self.started_unix) >= LEARN_WINDOW_SECS
     }
 
     /// Record an event for profile accumulation.
@@ -107,6 +134,10 @@ pub struct LearnEngine {
     learn_mode_active: bool,
     /// Wall-clock when learn mode started.
     learn_start: Instant,
+    /// The same start on unix seconds: the clock a test can step (T-221).
+    learn_start_unix: u64,
+    /// How many findings learn mode has withheld (§5's "counted", T-221).
+    suppressed: u64,
 }
 
 impl LearnEngine {
@@ -116,7 +147,124 @@ impl LearnEngine {
             profiles: HashMap::new(),
             learn_mode_active: true,
             learn_start: Instant::now(),
+            learn_start_unix: 0,
+            suppressed: 0,
         }
+    }
+
+    /// A learner whose window began at `started_unix` (T-221).
+    pub fn since(started_unix: u64) -> Self {
+        Self {
+            learn_start_unix: started_unix,
+            ..Self::new()
+        }
+    }
+
+    /// §5's day number, 1-based and capped at seven, on the injected clock.
+    pub fn day_at(&self, now: u64) -> u32 {
+        let day = now.saturating_sub(self.learn_start_unix) / (24 * 60 * 60) + 1;
+        u32::try_from(day).unwrap_or(7).min(7)
+    }
+
+    /// Whether the seven-day window is still open on the injected clock.
+    pub fn learning_at(&self, now: u64) -> bool {
+        now.saturating_sub(self.learn_start_unix) < LEARN_WINDOW_SECS
+    }
+
+    /// Observe an event under the install signature that produced it. A signature that differs
+    /// from the profile's starts that family's profile over — a new install or version resets one
+    /// family, never the others (§5, T-221).
+    pub fn observe_signed(
+        &mut self,
+        family: &str,
+        signature: &str,
+        class: Option<&str>,
+        egress_bytes: Option<u64>,
+        endpoint: Option<&str>,
+        now: u64,
+    ) {
+        let profile = self
+            .profiles
+            .entry(family.to_string())
+            .or_insert_with(|| BaselineProfile::since(now, signature));
+        if !signature.is_empty() && !profile.signature.is_empty() && profile.signature != signature
+        {
+            *profile = BaselineProfile::since(now, signature);
+        } else if profile.signature.is_empty() {
+            profile.signature = signature.to_string();
+        }
+        profile.observe_event(class, egress_bytes, endpoint);
+    }
+
+    /// §5's decision on the injected clock: D1/D2 are never suppressed; a D3/D4 finding is only
+    /// while the window is open and only when it looks ordinary for its family.
+    pub fn should_suppress_at(
+        &self,
+        now: u64,
+        family: &str,
+        tier: &crate::rules::Tier,
+        class: Option<&str>,
+        egress_bytes: Option<u64>,
+        endpoint: Option<&str>,
+    ) -> (bool, String) {
+        if matches!(tier, crate::rules::Tier::D1 | crate::rules::Tier::D2) {
+            return (false, String::new());
+        }
+        if !self.learning_at(now) {
+            return (false, String::new());
+        }
+        match self.typical_reason(family, class, egress_bytes, endpoint) {
+            Some(reason) => (true, reason),
+            None => (false, String::new()),
+        }
+    }
+
+    /// §5's one "baseline ready" summary: `Some` on the first call after this family's window has
+    /// closed, `None` before that and on every call afterwards.
+    pub fn take_notice(&mut self, family: &str, now: u64) -> Option<String> {
+        let profile = self.profiles.get_mut(family)?;
+        if !profile.ready_at(now) || profile.notice_sent {
+            return None;
+        }
+        profile.notice_sent = true;
+        Some(baseline_summary(family, profile))
+    }
+
+    /// One finding was withheld by learn mode (T-221).
+    pub fn note_suppressed(&mut self) {
+        self.suppressed += 1;
+    }
+
+    /// How many findings learn mode has withheld.
+    pub fn suppressed(&self) -> u64 {
+        self.suppressed
+    }
+
+    /// The reason a finding is "typical" for a family, if it is.
+    fn typical_reason(
+        &self,
+        family: &str,
+        class: Option<&str>,
+        egress_bytes: Option<u64>,
+        endpoint: Option<&str>,
+    ) -> Option<String> {
+        let profile = self.profiles.get(family)?;
+        // §5: the destination is the strong half — a family that never talks to this host has no
+        // baseline for it, whatever it read. The measurement has to agree too: the volume it sent,
+        // or (when the finding carries no volume) the class it read.
+        let endpoint = endpoint.filter(|endpoint| profile.is_known_endpoint(endpoint))?;
+        let mut reasons = vec![format!("known endpoint {endpoint}")];
+        if let Some(bytes) = egress_bytes {
+            let (p25, p75) = profile.typical_egress_range()?;
+            if !(p25..=p75).contains(&bytes) {
+                return None;
+            }
+            reasons.push(format!("typical egress volume {bytes}"));
+        } else {
+            let class = class.filter(|class| profile.is_typical_secret(class))?;
+            reasons.push(format!("typical secret class {class}"));
+        }
+        Some(reasons.join(", "))
     }
 
     /// Reset learn mode and all profiles (called on new install/version).
@@ -178,56 +326,10 @@ impl LearnEngine {
 
         let profile = self.profiles.get(family);
         match profile {
-            Some(profile) => {
-                // D3/D4 are suppressed if the event looks "typical" for this family
-                let within_baseline = if let Some(c) = class {
-                    profile.is_typical_secret(c)
-                } else {
-                    false
-                } || if let Some(e) = egress_bytes {
-                    // Simple volume check: egress within typical range
-                    if let Some((p25, p75)) = profile.typical_egress_range() {
-                        e >= p25 && e <= p75
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                } || if let Some(e) = endpoint {
-                    profile.is_known_endpoint(e)
-                } else {
-                    false
-                };
-
-                if within_baseline {
-                    // Determine why it was suppressed
-                    let mut reasons = Vec::new();
-                    if class.is_some_and(|c| profile.is_typical_secret(c)) {
-                        reasons.push(format!(
-                            "typical secret class {}",
-                            class.unwrap_or_default()
-                        ));
-                    }
-                    if egress_bytes.is_some_and(|e| {
-                        if let Some((p25, p75)) = profile.typical_egress_range() {
-                            e >= p25 && e <= p75
-                        } else {
-                            false
-                        }
-                    }) {
-                        reasons.push(format!(
-                            "typical egress volume {}",
-                            egress_bytes.unwrap_or(0)
-                        ));
-                    }
-                    if endpoint.is_some_and(|e| profile.is_known_endpoint(e)) {
-                        reasons.push(format!("known endpoint {}", endpoint.unwrap_or_default()));
-                    }
-                    let reason = reasons.join(", ");
-                    return (true, reason);
-                }
-                (false, "".to_string())
-            }
+            Some(_) => match self.typical_reason(family, class, egress_bytes, endpoint) {
+                Some(reason) => (true, reason),
+                None => (false, String::new()),
+            },
             None => (false, "".to_string()),
         }
     }
@@ -248,22 +350,28 @@ impl LearnEngine {
     }
 
     fn emit_baseline_summary(&self, family: &str, profile: &BaselineProfile) -> String {
-        let mut summary = format!("baseline ready for family {}\n", family);
-        summary += &format!("  events observed: {}\n", profile.event_count);
-        if let Some((p25, p75)) = profile.typical_egress_range() {
-            summary += &format!("  typical egress range: {} - {} bytes\n", p25, p75);
-        }
-        if !profile.secret_classes_seen.is_empty() {
-            summary += &format!(
-                "  typical secret classes: {:?}\n",
-                profile.secret_classes_seen
-            );
-        }
-        if !profile.endpoints.is_empty() {
-            summary += &format!("  known endpoints: {:?}\n", profile.endpoints);
-        }
-        summary
+        baseline_summary(family, profile)
     }
+}
+
+/// §5's "baseline ready" summary for one family: what it learned, so the user knows what stops
+/// being notable (T-221).
+fn baseline_summary(family: &str, profile: &BaselineProfile) -> String {
+    let mut summary = format!("baseline ready for family {family}\n");
+    summary += &format!("  events observed: {}\n", profile.event_count);
+    if let Some((p25, p75)) = profile.typical_egress_range() {
+        summary += &format!("  typical egress range: {p25} - {p75} bytes\n");
+    }
+    if !profile.secret_classes_seen.is_empty() {
+        summary += &format!(
+            "  typical secret classes: {:?}\n",
+            profile.secret_classes_seen
+        );
+    }
+    if !profile.endpoints.is_empty() {
+        summary += &format!("  known endpoints: {:?}\n", profile.endpoints);
+    }
+    summary
 }
 
 impl Default for LearnEngine {

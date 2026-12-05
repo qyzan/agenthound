@@ -101,6 +101,10 @@ pub struct Status {
     /// new" (T-202). Absent until the table exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_seen_since: Option<String>,
+    /// §5: `Learning (day n of 7)` while the first week runs; absent once the baseline is ready
+    /// (T-221). The daemon decides it, so the window never depends on the window being open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learn: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

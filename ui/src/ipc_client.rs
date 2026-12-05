@@ -186,6 +186,7 @@ mod tests {
                 gaps: vec!["dns-name-visibility".into()],
                 no_egress: false,
                 first_seen_since: None,
+                learn: Some("Learning (day 2 of 7)".into()),
             },
         );
         let state = DaemonClient::new(&path).status();

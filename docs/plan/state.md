@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-220 done — §6.1's allowlist runs: `allowlist.add` stores an origin with a reason and an audit event, REL-001 stops firing for it, D3/D4 findings about it are kept as evidence; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 164/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-221 done — §5's learn mode runs: each family's profile starts on first sight and a D3/D4 finding inside it is withheld and counted, D1/D2 never, one `baseline ready` notice per family after seven days, `status.get.learn` names the day; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 165/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-221 | Learn mode (§5): the first 7 days profile each family (endpoints, egress volume, secret reads), never suppress D1/D2, and emit one "baseline ready" notice; a new install/version resets that family only; `status.get` says *Learning (day n of 7)* | M | todo |
+| T-222 | Snooze per rule or project (§6): expires, max 7 days, visible while active (`status.get` and Settings) | S | todo |
 
 ## Next
 
@@ -27,10 +27,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-221 | learn mode: `detect::baseline`'s `LearnEngine` in the daemon — a family's profile from the rows no rule cited, D3/D4 withheld only inside it (destination + volume), D1/D2 never, one `baseline ready` notice per family after seven days, a version bump resets that family only, `status.get.learn` = *Learning (day n of 7)* | 2026-12-05 |
 | T-220 | allowlist in the daemon: `allowlist.add`/`allowlist.list` over an append-only `allowlist` table and an `allowlist.add` event; AI-REL-001 does not fire for an allowed gateway, D3/D4 findings about an allowed destination or path are stored as evidence and never paged, D1/D2 untouched; the Incident screen owns the reason field | 2026-12-05 |
 | T-219 | docs: §6's allowlist — an entry is an origin or path with a mandatory reason, `who` and `when`, in an append-only `allowlist` table edited by `allowlist.add`/`allowlist.list`, audited as an `allowlist.add` event; D1/D2 are never suppressed | 2026-12-05 |
 | T-218 | daemon: `detect_into` asks §6's dedupe — `(rule, session, fields)` over `detect::scoring`'s key and ten-minute window — before scoring or spooling, so a relay written back twice is one incident | 2026-12-05 |
-| T-215 | detect+daemon: AI-INV-001 (D4/45, D2/82 after an install in the same window) and AI-INV-003 (D2/82, family absent from `inventory.allow`; `shadow_agents = "ignore"` silences it); both rules read the decision from a new `RuleContext` | 2026-12-05 |
 
 ## Facts a resuming agent needs
 
@@ -52,6 +52,7 @@
   dirs, so tests scope to the home (a host with `/usr/bin/cursor` has one extra row).
 - `agenthoundd` binds its socket before the sensors and polls it non-blocking each tick; `status.get` reports
   the started sensors, rows enter the 250 ms coalescer, its verdict is `Needs attention` while any incident is open (`api::is_open` over an in-memory set loaded at start, T-177), else §8's `Coverage incomplete`, else clean, shutdown removes socket + token (`AGENTHOUNDD_SOCKET`). `status.get.no_egress` is the cord `alerts.no_egress`/`up --no-egress` set: while it is on, every non-file sink answers `Ok` without posting (T-194).
+- Learn mode (T-221): `LearnEngine` (`detect::baseline`) runs as the daemon's `Learning`; the week starts once per store (`meta.learn_since`) and each family carries its `family@version` signature, so an upgrade resets only that family. `detect_into` observes only the rows no rule cited and withholds a D3/D4 finding only when the destination is in the profile *and* the volume (or, without bytes, the class) agrees — a class match alone hid the D3 exfil family; D1/D2 never. `status.get.learn` = *Learning (day n of 7)*. `cargo test -p ui` has two red live-daemon `ipc_*` tests on this host, red on T-220 too.
 - Detect stage (T-129/T-157): one `Detection` holds the shipped detectors and is fed only the rows each tick appended; its buffer keeps the longest rule window (300 s) by `mono`, and one envelope per new finding is spooled (`install`/`binary_hash` `-`, version `1`, incident = alert id).
 - Sensors: `sensor-file` and `sensor-config` watch their *directories* with `notify` (T-158), so a rename-over is seen: a path is reported once then on a stamp change, ≤ 1 per 200 ms (`.env`/creds `Secret` 30 d, agent config `D1`, else `Raw`), and only `Create`/`Modify(Data|Name|Any)`/`Remove` are forwarded — an `Access` read no longer wakes the sensor (T-184); a secret-read watcher (`SensorSecrets`, T-203) reports reads on the credential dirs, never their content, and only stores inside a session; `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, `net.sample_gap`, byte counters from a `NETLINK_SOCK_DIAG` dump, one `Closed` per connection with the last counters read, T-201); `sensor-process` polls every 1 s, prefers netlink; `proc.exec` carries `proc.agent.family` — the registry's `binaries` name it and the whole pid line inherits it (T-200).
 - `append` rejects a sealed event with no `prev`; `open` resumes a stored head, or restarts at genesis if the last row has no id (`replay` flags it).
