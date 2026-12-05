@@ -8,7 +8,7 @@ expression: payload
     "version": "2.1.4"
   },
   "alert_id": "test-001",
-  "confidence": "Likely",
+  "confidence": "likely",
   "created_at": "2026-12-02T00:00:00Z",
   "evidence_count": 3,
   "incident_id": "inc-test",
@@ -17,14 +17,14 @@ expression: payload
     "host": "laptop-7",
     "os": "linux"
   },
-  "privacy": "Minimal",
+  "privacy": "minimal",
   "rule": {
     "id": "AI-REL-001",
     "version": 1
   },
   "schema": "agenthound.alert/v1",
   "score": 82,
-  "severity": "High",
+  "severity": "high",
   "subject": {
     "allowlisted": false,
     "first_seen": "2026-12-02T00:00:00Z",

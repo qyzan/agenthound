@@ -147,7 +147,7 @@ fn e2e_a_settings_change_reaches_the_file_sink_within_two_seconds() {
     let envelope: serde_yaml::Value = serde_yaml::from_str(&line).expect("the sink line is JSON");
     assert_eq!(envelope["schema"].as_str(), Some("agenthound.alert/v1"));
     assert_eq!(envelope["rule"]["id"].as_str(), Some("AI-REL-001"));
-    assert_eq!(envelope["severity"].as_str(), Some("Critical"));
+    assert_eq!(envelope["severity"].as_str(), Some("critical"));
     assert!(
         !envelope["evidence"]
             .as_sequence()

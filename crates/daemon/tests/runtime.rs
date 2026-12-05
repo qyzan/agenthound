@@ -133,7 +133,7 @@ fn runtime_detect_a_matching_event_reaches_the_alert_file() {
     let line = text.lines().next().expect("one envelope per finding");
     let envelope: serde_yaml::Value = serde_yaml::from_str(line).expect("the envelope is JSON");
     assert_eq!(envelope["rule"]["id"].as_str(), Some("AI-REL-001"));
-    assert_eq!(envelope["severity"].as_str(), Some("Critical"));
+    assert_eq!(envelope["severity"].as_str(), Some("critical"));
     assert_eq!(envelope["schema"].as_str(), Some("agenthound.alert/v1"));
     let evidence = envelope["evidence"]
         .as_sequence()

@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.7 audit findings + M8 redesign open · **Updated:** 2026-12-05 (T-162 done, now T-153; board 106/128)
+**Milestone:** M6.7 audit findings + M8 redesign open · **Updated:** 2026-12-05 (T-152 done, now T-154; board 107/128)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-153 | alert: `minimal` privacy replaces paths instead of sending them to remote sinks | M | todo |
+| T-154 | ui: the Incident screen is reachable from the timeline and `agenthound://incident/<id>` | M | todo |
 
 ## Next
 
-1. T-154 (Incident screen reachable) → T-163 (stored incidents); then T-152, T-155–T-161, T-164, T-165. Findings and evidence: `docs/plan/audit-2026-12-05.md`. M8 redesign (Calm, dark first; T-166–T-174): T-166/T-167 can run beside the audit cards, the screen cards wait for T-154/T-156.
+1. T-153 (`minimal` leaks paths) → T-163 (stored incidents); then T-155–T-161, T-164, T-165. Findings and evidence: `docs/plan/audit-2026-12-05.md`. M8 redesign (Calm, dark first; T-166–T-174): T-166/T-167 can run beside the audit cards, the screen cards wait for T-154/T-156.
 2. Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names, full §6.4 session gating. §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
 
 ## Blocked
@@ -24,11 +24,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-152 | alert: the envelope's severity, confidence and privacy serialize lower case | 2026-12-05 |
 | T-162 | sensors: filling an empty table is one change, not an addition plus a removal | 2026-12-05 |
 | T-151 | detect: AI-REL-001 reads nested leaf keys and treats a removal as remediation | 2026-12-05 |
 | T-150 | detect/daemon: every firing is its own finding and incident, not one per rule | 2026-12-05 |
 | T-149 | ui: Telegram channel collects token + chat id, so the sink passes validation | 2026-12-05 |
-| T-148 | store: `triage` table keeps ack/snooze, so `incident.get` survives a restart | 2026-12-05 |
 
 ## Facts a resuming agent needs
 

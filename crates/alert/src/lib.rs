@@ -19,6 +19,7 @@ fn get_mono() -> u64 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Severity {
     #[default]
     Low,
@@ -39,6 +40,7 @@ impl Severity {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Confidence {
     #[default]
     Possible,
@@ -57,6 +59,7 @@ impl Confidence {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum PrivacyLevel {
     #[default]
     Minimal,
@@ -1534,5 +1537,70 @@ mod tests {
             "total_bytes should be 0 after removal"
         );
         assert!(spool.entries.is_empty());
+    }
+
+    /// T-152: §4 spells the envelope's enums in lower case.
+    #[test]
+    fn envelope_lowercase_matches_the_spec() {
+        let envelope = make_envelope(Severity::Critical, "crit-001");
+        let json = serde_json::to_string(&envelope).expect("the envelope is JSON");
+        assert!(
+            json.contains("\"severity\":\"critical\""),
+            "severity is lower case: {json}"
+        );
+        assert!(
+            json.contains("\"confidence\":\"certain\""),
+            "confidence is lower case: {json}"
+        );
+        assert!(
+            json.contains("\"privacy\":\"verbose\""),
+            "privacy is lower case: {json}"
+        );
+    }
+
+    /// Negative: no sink render carries a capitalised variant, only the spec's spelling (Slack
+    /// and Telegram upper-case the severity word for display, so upper case is allowed).
+    #[test]
+    fn envelope_lowercase_no_sink_render_capitalises() {
+        let envelope = make_envelope(Severity::Critical, "crit-001");
+        let dir = std::env::temp_dir().join(format!(
+            "agenthound-alert-lowercase-{}-{}",
+            std::process::id(),
+            get_mono()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("alerts.jsonl");
+        let mut file = FileSink::new(&path).expect("file sink");
+        file.write_alert(&envelope).expect("file sink write");
+        let file_render = std::fs::read_to_string(&path).expect("read back");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let renders = [
+            ("file", file_render),
+            (
+                "webhook",
+                WebhookSink::new("https://example.com/webhook").render(&envelope),
+            ),
+            (
+                "slack",
+                SlackSink::new("https://hooks.slack.com/test").render(&envelope),
+            ),
+            (
+                "telegram",
+                TelegramSink::new("bot_token", "chat_id").render(&envelope),
+            ),
+        ];
+        let capitalised = [
+            "Critical", "High", "Medium", "Low", "Possible", "Likely", "Certain", "Minimal",
+            "Standard", "Verbose",
+        ];
+        for (name, render) in &renders {
+            for variant in capitalised {
+                assert!(
+                    !render.contains(variant),
+                    "{name} render carries the capitalised variant {variant}: {render}"
+                );
+            }
+        }
     }
 }
