@@ -2,7 +2,7 @@
 // plus the two actions §3 lists as actions rather than keys. The default implementation is the
 // real socket; a test supplies its own.
 
-import { daemonRequest } from "../ipc_client";
+import { daemonRequest, openConfigFile } from "../ipc_client";
 import type { Source } from "./schema";
 
 export interface SettingsSnapshot {
@@ -38,8 +38,11 @@ export interface SettingsBackend {
     reset(): Promise<void>;
     /** `sinks.test` for one channel. */
     testSink(index: number): Promise<SinkTestResult>;
-    /** *Open in editor* for `app.config_path`. */
-    openConfig(): Promise<void>;
+    /**
+     * *Open in editor* for `app.config_path` (`ARCHITECTURE.md` §11.4): the shell opens the file,
+     * so no daemon method is involved — `config.open` does not exist and is never sent.
+     */
+    openConfig(path: string): Promise<void>;
     /** `snooze.list` — §6's rule and project mutes that are still running (T-222). */
     snoozes(): Promise<SnoozeView[]>;
 }
@@ -57,8 +60,8 @@ export const ipcSettings: SettingsBackend = {
     async testSink(index) {
         return await daemonRequest<SinkTestResult>("sinks.test", { index });
     },
-    async openConfig() {
-        await daemonRequest("config.open");
+    async openConfig(path) {
+        await openConfigFile(path);
     },
     async snoozes() {
         const answer = await daemonRequest<{ entries: SnoozeView[] }>("snooze.list");

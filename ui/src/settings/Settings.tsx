@@ -343,19 +343,28 @@ function Widget({
             );
         case "canaries":
             return <Canaries tokens={Array.isArray(value) ? (value as CanaryView[]) : []} />;
-        case "open-config":
+        case "open-config": {
+            // The shell opens the file the daemon reported; with no path there is nothing to open.
+            const configPath =
+                typeof values["app.config_path"] === "string"
+                    ? String(values["app.config_path"])
+                    : null;
             return (
                 <div>
                     <code style={{ display: "block", fontSize: "0.8rem", marginBottom: "0.25rem" }}>
-                        {typeof values["app.config_path"] === "string"
-                            ? String(values["app.config_path"])
-                            : "(default XDG path)"}
+                        {configPath ?? "(default XDG path)"}
                     </code>
-                    <button onClick={() => backend.openConfig()} disabled={disabled}>
+                    <button
+                        onClick={() => {
+                            if (configPath) void backend.openConfig(configPath);
+                        }}
+                        disabled={disabled || configPath === null}
+                    >
                         Open in editor
                     </button>
                 </div>
             );
+        }
         case "reset":
             return <DeleteAll backend={backend} />;
         case "status":

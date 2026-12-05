@@ -99,6 +99,42 @@ pub fn request(method: &str) -> Result<Value, ClientError> {
     DaemonClient::new(socket_path()).request(method)
 }
 
+/// *Open in editor* (`docs/desktop.md` §3, `ARCHITECTURE.md` §11.4): the desktop opens the config
+/// file the user already owns. There is no daemon method for it — the daemon has no window — so
+/// the path `settings.get` reported for `app.config_path` goes to the shell's own opener.
+pub fn open_config(path: &str) -> Result<(), String> {
+    open_config_with(path, opener())
+}
+
+/// The desktop's opener: `xdg-open` where freedesktop applies, `open` on macOS, `explorer` on
+/// Windows. Split out so a test can name a stub instead.
+fn opener() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(target_os = "windows") {
+        "explorer"
+    } else {
+        "xdg-open"
+    }
+}
+
+/// The same, with the program named. A relative path is refused rather than resolved against the
+/// app's working directory: the file the window shows is the daemon's absolute `app.config_path`.
+pub fn open_config_with(path: &str, program: &str) -> Result<(), String> {
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return Err(format!("not an absolute path: {}", path.display()));
+    }
+    Command::new(program)
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_child| ())
+        .map_err(|error| format!("cannot run {program}: {error}"))
+}
+
 /// The same round trip with the method's arguments (`settings.set`'s `path`/`value`,
 /// `sinks.test`'s `index`, an incident `id`). `daemon_request` forwards what the window sent
 /// instead of dropping it (T-147).
@@ -123,5 +159,56 @@ mod tests {
         assert_eq!(sibling_daemon(&dir), Some(binary.clone()));
         let _ = std::fs::remove_file(&binary);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// ARCHITECTURE §11.4: *Open in editor* hands the absolute config path to the desktop's
+    /// opener. The script stands in for `xdg-open` and records what it was given; a relative path
+    /// never reaches it.
+    #[test]
+    fn ipc_open_config_hands_the_absolute_path_to_the_opener() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+
+        let dir = std::env::temp_dir().join(format!("ah-ui-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let seen = dir.join("seen.txt");
+        let opener = dir.join("opener.sh");
+        std::fs::write(
+            &opener,
+            format!("#!/bin/sh\nprintf '%s' \"$1\" > '{}'\n", seen.display()),
+        )
+        .expect("stub opener");
+        std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let config = dir
+            .join("home")
+            .join(".config")
+            .join("agenthound")
+            .join("config.toml");
+        std::fs::create_dir_all(config.parent().expect("parent")).expect("config dir");
+        std::fs::write(&config, "[app]\n").expect("config file");
+
+        open_config_with(&config.display().to_string(), &opener.display().to_string())
+            .expect("the opener runs");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !seen.is_file() {
+            assert!(
+                Instant::now() < deadline,
+                "the opener was never given the path"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&seen).expect("what the opener saw"),
+            config.display().to_string()
+        );
+
+        match open_config_with("config.toml", &opener.display().to_string()) {
+            Err(reason) => assert!(reason.contains("absolute"), "got: {reason}"),
+            Ok(()) => panic!("a relative path must not reach the opener"),
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -26,6 +26,13 @@ fn start_monitoring() -> DaemonState {
     bridge::start_monitoring()
 }
 
+/// `docs/desktop.md` §3, ARCHITECTURE §11.4: *Open in editor* opens `app.config_path` in the
+/// desktop's own editor. The shell does it — the daemon has no window and no such method.
+#[tauri::command]
+fn open_config(path: String) -> Result<(), String> {
+    bridge::open_config(&path)
+}
+
 /// §5's methods take arguments (`settings.set`, `sinks.test`, `incident.ack`, …); the window
 /// sends them, and this passes them through unchanged (T-147).
 #[tauri::command]
@@ -171,6 +178,7 @@ fn main() {
             daemon_status,
             daemon_request,
             focus_window,
+            open_config,
             quit_app,
             set_tray_state,
             start_monitoring

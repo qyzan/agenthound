@@ -43,6 +43,17 @@ export async function startMonitoring(): Promise<DaemonState> {
 }
 
 /**
+ * *Open in editor* (`docs/desktop.md` §3, `ARCHITECTURE.md` §11.4): the shell opens
+ * `app.config_path` with the desktop's own handler. Never a daemon method — the daemon has no
+ * window — and a plain browser has nothing to open with, so there it is a no-op like the tray.
+ */
+export async function openConfigFile(path: string): Promise<void> {
+    if (!inShell()) return;
+    // An editor that fails to launch is the desktop's problem, not a reason to break the window.
+    await invoke("open_config", { path }).catch(() => {});
+}
+
+/**
  * Any other method of the IPC surface, with its arguments. Throws with the daemon's own reason;
  * `args` is omitted from the wire when the method needs none, so the daemon sees the same
  * request the CLI builds.

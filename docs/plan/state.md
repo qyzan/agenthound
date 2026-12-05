@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-195 done — §8's dead-man switch beats: the spool is built from `alerts.heartbeat_url` at one hour, the loop POSTs a signed `agenthound.heartbeat/v1` body through `alert::send_heartbeat`, skips it while `no_egress` is on, records the attempt on the run loop's own clock, and takes the hour as a wake deadline; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 169/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-196 done — *Open in editor* is the shell's now: `bridge::open_config` refuses a relative path and hands the absolute `app.config_path` to `xdg-open`, `ipcSettings.openConfig(path)` invokes `open_config` instead of the non-existent daemon method, and the button is disabled with no path; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 170/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-196 | *Open config file* opens `app.config_path` through the Tauri shell (`ARCHITECTURE.md` §11.4 "open in editor"); the window stops calling the non-existent daemon method `config.open` | S | todo |
+| T-228 | `alerts.default_privacy` is honoured: an envelope uses the sink's own privacy, else this default (today `PrivacyLevel::Minimal` is hard-coded, `lib.rs:1234`) | S | todo |
 
 ## Next
 
@@ -27,9 +27,9 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-196 | *Open in editor*: the shell opens `app.config_path` (`bridge::open_config` → `xdg-open`, absolute paths only), `ipcSettings.openConfig(path)` invokes `open_config`, and the window never sends the daemon method `config.open` | 2026-12-05 |
 | T-195 | dead-man heartbeat: `alert::send_heartbeat` (signed `agenthound.heartbeat/v1` body), the spool built from `alerts.heartbeat_url` with `HEARTBEAT_INTERVAL_MONO` = one hour, the loop's `check_dead_man_heartbeat_at(elapsed)` after the `no_egress` check so a cut cord posts nothing, the attempt recorded on the same clock, and the hour as a wake deadline so an idle install still pings | 2026-12-05 |
 | T-189 | Activity's config row: the episode carries `change {key, old, new}` from the sensor's `delta[0]`, an expanded config row draws the key and old → new on the diff's tokens (no more `read <id> → socket - → destination <id>`), an exfil row keeps its join, and the Incident screen's back button says *Back to Activity* | 2026-12-05 |
-| T-225 | branch titles: `RuleMeta` carries `title_endpoint`/`title_sandbox`/`title_telemetry`, `ConfigRelay::fires` answers which of §3.2's three branches fired and the finding takes that branch's title (falling back to the rule's `title`), so a sandbox switch is *Agent sandbox switched off* and silenced telemetry *Agent telemetry silenced* in the incident row, `timeline.query`, the hero and the envelope | 2026-12-05 |
 | T-224 | spec: `docs/detection-spec.md` §3.2 gives AI-REL-001 one title per branch — endpoint keeps *AI CLI endpoint redirected away from the vendor*, sandbox becomes *Agent sandbox switched off*, telemetry *Agent telemetry silenced* — with the title following the branch that fired in Activity, the hero, Incident and the envelope, §3.1's grammar naming a per-branch title, and a single-branch rule keeping one | 2026-12-05 |
 
 ## Facts a resuming agent needs
