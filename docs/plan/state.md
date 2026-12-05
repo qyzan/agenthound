@@ -3,17 +3,18 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.7 audit findings done · M8 redesign open · **Updated:** 2026-12-05 (T-173 partial, now T-174; board 126/128)
+**Milestone:** M6.8 re-audit findings open · **Updated:** 2026-12-05 (re-audit filed T-175–T-183; board 126/137)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| — | Nothing unblocked: every card is done except T-159 and T-173 (both partial on a red budget). | — | — |
+| T-175 | ui: the dark theme block is top-level, so the default theme applies (today the window is unstyled white) | S | todo |
 
 ## Next
 
-1. Every card is done except T-159 and T-173, both partial on a red budget (idle CPU/wakeups, window PSS). M8's Calm screens are complete and §6 holds in both themes (`docs/plan/audit-2026-12-05.md`). Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names, full §6.4 session gating. §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
+1. M6.8 from the re-audit (`docs/plan/audit-2026-12-05-ulang.md`): T-175 → T-176 (no remount per batch) → T-177 (`Needs attention` verdict) → T-178 (severity, not tier), then T-179–T-182. T-183 (§6.4 IDLE gating) is `L` and waits for the user to agree that non-agent processes stop being recorded; split it first.
+2. Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names; the §7 window budget (T-173). §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
 
 ## Blocked
 
@@ -28,7 +29,6 @@
 | T-172 | ui: Doctor, Settings and the wizard in Calm — capability rows, grouped setting cards, one card per step | 2026-12-05 |
 | T-171 | ui: Activity and Agents in Calm — calm episode list, hatched gap markers, agent cards | 2026-12-05 |
 | T-170 | ui: Incident in Calm — severity tag, recorded steps, `−`/`+` diff, one action panel | 2026-12-05 |
-| T-156 | ui: one `events.subscribe` while visible, and §8's stale banner on a failure | 2026-12-05 |
 
 ## Facts a resuming agent needs
 
@@ -63,7 +63,7 @@
 - Doctor (T-055): static matrix + daemon report; unreported = `unavailable`; one copy-paste fix per gap.
 - Timeline/Incident (T-053/T-154/T-170/T-171): rows expand to evidence ids, gaps inline as a hatched `role="note"` *Blind period*; `App` opens an incident from *Open incident* or `agenthound://incident/<id>`; Incident is the Calm layout — `what_happened` as title, recorded steps from evidence, a `−`/`+` diff from the evidence metadata's `key`/`old`/`new`, the daemon's `remediation` steps only (empty list = no button), *It was me — mark as reviewed* = ack, *Remind me in an hour* = snooze 60, *Export a safe report*. Home (T-169): verdict hero with the newest incident's `what_happened` and *See what happened*, posture ring (raw `status.posture` still printed), up to three `doctor.report` fixes, agent cards with running state called *not reported* because `agents.list` has none, coverage from `status.gaps`. Settings (T-052/T-172): one entry per §3 key in one card per group, effective value + `source:` on the same line for every key (T-172 test walks all of them), invalid values rejected before `settings.set`, delete-all typed, secrets masked; the allowlist (T-140) offers the 17 families as pickers and still takes a typed custom id. Doctor (T-172): a row per capability with a named state pill, *Sees*/*Cannot see*, `doctor exit N` and a copyable fix; degraded states listed below.
 - Shell (T-050/T-143/T-156): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; a live window keeps one `events.subscribe` in flight (250 ms after each answer) and a failure freezes the data behind §8's stale banner with its timestamp; token `<socket>.token` `0600`; one shell per session; build with `npm --prefix ui run build` first, then `cargo build -p ui --features desktop` (GTK/WebKit headers, `tray-icon` feature, icon in `ui/icons/`).
-- Design (T-166–T-168): every colour/size/radius is in `ui/src/theme/tokens.ts` (`dark`/`light`, `type`, `spacing`, `radius`, `focusRing`); `theme.css` declares them as `--ah-*` on `data-theme` (dark also bare `:root`), `App` sets it from `app.theme` (`system` follows live) and its toggle writes `app.theme`, `Settings::defaults` is dark; Manrope/Inter/JetBrains Mono are local variable woff2 + OFL in `ui/src/assets/fonts/`; `theme_contrast` holds every pair at 4.5:1 (3:1 large) and `theme_css` keeps the stylesheet equal to the tokens; the shell is header + tabs (Home/Activity/Agents/Health/Settings) on `components/primitives.tsx` (`Button`, `Card`, `Pill`, `SeverityTag`), no hex in components; `docs/design.md` is the direction and inventory.
+- Design (T-166–T-168): every colour/size/radius is in `ui/src/theme/tokens.ts` (`dark`/`light`, `type`, `spacing`, `radius`, `focusRing`); `theme.css` declares them as `--ah-*` on `data-theme` (the dark block is nested by mistake and never applies — T-175), `App` sets it from `app.theme` (`system` follows live) and its toggle writes `app.theme`, `Settings::defaults` is dark; Manrope/Inter/JetBrains Mono are local variable woff2 + OFL in `ui/src/assets/fonts/`; `theme_contrast` holds every pair at 4.5:1 (3:1 large) and `theme_css` keeps the stylesheet equal to the tokens; the shell is header + tabs (Home/Activity/Agents/Health/Settings) on `components/primitives.tsx` (`Button`, `Card`, `Pill`, `SeverityTag`), no hex in components; `docs/design.md` is the direction and inventory.
 - Posture (T-142): `posture::collect` reads Claude's `settings.json` (`defaultMode`, `.env` deny) + `~/.claude.json`
   `mcpServers`, Codex `approval_policy`/`sandbox_mode`/`default_permissions`/`sandbox_workspace_write.network_access`,
   plus credential mode and shared-key digests; unread stays 0; a resume rebuilds from the full install list.
