@@ -321,6 +321,8 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     // The sampler is told only when its set actually changes: every call pings the sensor awake.
     let mut sampled: Vec<u32> = Vec::new();
     let agent_binaries = agent_binaries();
+    // T-187: an agent that was already running is past its dwell, not invisible.
+    note_baseline_agents(&mut session, &agent_binaries);
     // An overrunning sample is a coverage gap, not a quiet success (ARCHITECTURE §6.4).
     let mut gaps: Vec<String> = Vec::new();
 
@@ -467,17 +469,53 @@ fn agent_binaries() -> HashSet<String> {
         .collect()
 }
 
+/// T-187: an agent already running when the daemon starts has outlived §6.7's dwell — it
+/// started before this run — so the baseline scan opens its session instead of treating it as
+/// "no news". Without this, an agent that was already up never had a session and its children
+/// were never recorded.
+fn note_baseline_agents(session: &mut Session, agent_binaries: &HashSet<String>) {
+    let now = Instant::now();
+    for info in sensors::read_proc_table() {
+        if agent_binaries.contains(&info.comm) {
+            session.note_agent(info.pid, now - WARM_DWELL);
+        }
+    }
+}
+
 /// ARCHITECTURE §6.4's session, as this run loop keeps it.
 ///
 /// An agent binary's exec opens a session after §6.7's 5 s dwell, and 90 s of silence closes it.
 /// While closed the run loop records no non-agent process and the net sampler walks nothing, which
 /// is the whole of §6.4's battery win (T-183).
+/// One exec from a pending agent's line, held until §6.7's dwell decides (T-187).
+struct HeldExec {
+    event: ProcessEvent,
+    /// The pending agent at the top of its line: if that agent exits inside the dwell, the exec
+    /// is dropped with it.
+    agent: u32,
+}
+
+/// Execs held during a dwell (T-187), and the pid graph that attributes one to an agent. Both
+/// bounded: an idle run holds nothing.
+const HELD_EXEC_MAX: usize = 256;
+const PARENT_MAX: usize = 512;
+/// How far up the pid graph an exec may climb to find its agent.
+const LINEAGE_HOPS: usize = 8;
+
 #[derive(Default)]
 struct Session {
     /// Agent pids this run has seen, with when it first saw them (the dwell's clock).
     agents: BTreeMap<u32, Instant>,
     /// While set and in the future, a session that has closed is still warm for §6.4's 90 s.
     warm_until: Option<Instant>,
+    /// The first seconds of a pending agent's line (T-187): §6.7's dwell gates network
+    /// sampling, not the record, so these are stored when the session opens.
+    held: Vec<HeldExec>,
+    /// `pid → ppid` for the processes this run has seen, so an exec can be attributed to an
+    /// agent ancestor rather than only to its immediate parent.
+    parents: BTreeMap<u32, u32>,
+    /// Insertion order of `parents`, so the map stays bounded.
+    parent_order: VecDeque<u32>,
 }
 
 impl Session {
@@ -487,6 +525,48 @@ impl Session {
 
     fn note_exit(&mut self, pid: u32) {
         self.agents.remove(&pid);
+        // T-187: an agent that exits inside its dwell takes its first seconds with it.
+        self.held.retain(|held| held.agent != pid);
+    }
+
+    /// Remember one edge of the pid graph, bounded by `PARENT_MAX`.
+    fn note_parent(&mut self, pid: u32, ppid: u32) {
+        if self.parents.insert(pid, ppid).is_some() {
+            return;
+        }
+        if self.parent_order.len() >= PARENT_MAX
+            && let Some(oldest) = self.parent_order.pop_front()
+        {
+            self.parents.remove(&oldest);
+        }
+        self.parent_order.push_back(pid);
+    }
+
+    /// The pending agent `ppid` descends from, if any: walks up at most `LINEAGE_HOPS` edges.
+    fn ancestor_agent(&self, ppid: u32) -> Option<u32> {
+        let mut cursor = Some(ppid);
+        for _ in 0..LINEAGE_HOPS {
+            let pid = cursor?;
+            if self.agents.contains_key(&pid) {
+                return Some(pid);
+            }
+            cursor = self.parents.get(&pid).copied();
+        }
+        None
+    }
+
+    fn hold(&mut self, event: ProcessEvent, agent: u32) {
+        if self.held.len() >= HELD_EXEC_MAX {
+            self.held.remove(0);
+        }
+        self.held.push(HeldExec { event, agent });
+    }
+
+    fn take_held(&mut self) -> Vec<ProcessEvent> {
+        std::mem::take(&mut self.held)
+            .into_iter()
+            .map(|held| held.event)
+            .collect()
     }
 
     /// `true` once an agent has outlived §6.7's dwell, and for 90 s after the last agent went
@@ -726,6 +806,314 @@ mod idle_gating_tests {
         assert_eq!(store.read_all().unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// T-187 drives real processes: a temp dir with a home, a helper compiled from the host's
+    /// `/bin/sh` under the name of an agent, and the sensor's own `observe` over `read_proc_table`.
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ah-idle-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn fake_home(dir: &Path) -> PathBuf {
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::write(home.join(".claude/settings.json"), "{\"model\":\"x\"}\n").unwrap();
+        std::fs::write(
+            home.join(".codex/config.toml"),
+            "sandbox_mode = \"workspace-write\"\n",
+        )
+        .unwrap();
+        home
+    }
+
+    /// The host's shell under an agent's name: a real image whose `comm` the registry matches.
+    /// The name is per test, because the sensor reads the whole host `/proc` and a sibling
+    /// test's helper — or a real `claude` — must not open this session.
+    fn agent_helper(dir: &Path, name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::copy("/bin/sh", &path).expect("copy /bin/sh as the fake agent");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn drain(
+        rx: &Receiver<ProcessEvent>,
+        store: &Store,
+        pids: &mut Vec<u32>,
+        session: &mut Session,
+        execs: &mut VecDeque<(u32, u64)>,
+        rows: &mut Vec<Value>,
+        agents: &HashSet<String>,
+    ) -> usize {
+        drain_processes(rx, store, rows, None, pids, session, agents, execs).unwrap()
+    }
+
+    /// The `proc.exec` rows for `ppid`'s children: the host starts processes of its own during a
+    /// test, so the assertions are scoped to the fake agent's line.
+    fn stored_children(store: &Store, ppid: u32) -> Vec<Event> {
+        store
+            .read_all()
+            .unwrap()
+            .into_iter()
+            .filter(|event| {
+                event.kind == EventKind::ProcExec
+                    && event.proc.as_ref().is_some_and(|proc| proc.ppid == ppid)
+            })
+            .collect()
+    }
+
+    fn stored_comm(store: &Store, comm: &str) -> Vec<Event> {
+        store
+            .read_all()
+            .unwrap()
+            .into_iter()
+            .filter(|event| {
+                event.kind == EventKind::ProcExec
+                    && event
+                        .proc
+                        .as_ref()
+                        .is_some_and(|proc| proc.cmdline == vec![comm.to_string()])
+            })
+            .collect()
+    }
+
+    /// T-187 (positive): §6.7's dwell gates network sampling, not the record — a child `claude`
+    /// starts at t=0 is held, then stored when the session opens five seconds later.
+    #[test]
+    fn idle_gating_holds_an_agents_child_through_the_dwell() {
+        let dir = temp_dir("dwell");
+        let home = fake_home(&dir);
+        let agent = agent_helper(&dir, "claude-dwell");
+        let store = Store::open(dir.join("events.db")).unwrap();
+        let agents = agent_set(&["claude-dwell"]);
+        let (tx, rx) = mpsc::channel();
+        let sensor = sensors::SensorProcess::new(tx);
+        sensor.observe(&sensors::read_proc_table()); // the baseline seed, as in a real run
+        let mut session = Session::default();
+        let mut pids: Vec<u32> = Vec::new();
+        let mut execs: VecDeque<(u32, u64)> = VecDeque::new();
+        let mut rows: Vec<Value> = Vec::new();
+
+        let mut child = std::process::Command::new(&agent)
+            .args(["-c", "sleep 6; true"])
+            .env("HOME", &home)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn the fake agent");
+        let agent_pid = child.id();
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && session.held.is_empty() {
+            sensor.observe(&sensors::read_proc_table());
+            drain(
+                &rx,
+                &store,
+                &mut pids,
+                &mut session,
+                &mut execs,
+                &mut rows,
+                &agents,
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            !session.held.is_empty(),
+            "the agent's child is held during the dwell, not lost"
+        );
+        assert!(
+            stored_children(&store, agent_pid).is_empty(),
+            "nothing of those first seconds is a row yet"
+        );
+
+        std::thread::sleep(Duration::from_secs(5));
+        sensor.observe(&sensors::read_proc_table());
+        drain(
+            &rx,
+            &store,
+            &mut pids,
+            &mut session,
+            &mut execs,
+            &mut rows,
+            &agents,
+        );
+        assert!(
+            session.is_warm(Instant::now()),
+            "the agent outlived the dwell, so its session is open"
+        );
+        let children = stored_children(&store, agent_pid);
+        assert_eq!(
+            children.len(),
+            1,
+            "the held child is stored once the session opens"
+        );
+        assert_eq!(
+            children[0].proc.as_ref().unwrap().cmdline,
+            vec!["sleep".to_string()],
+            "and it is the child that exec'd inside the dwell"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T-187 (positive): an agent already running when the run starts is past its dwell, so the
+    /// baseline scan opens its session and the child it starts afterwards is recorded.
+    #[test]
+    fn idle_gating_opens_a_session_for_an_agent_in_the_baseline() {
+        let dir = temp_dir("baseline");
+        let home = fake_home(&dir);
+        let agent = agent_helper(&dir, "claude-baseline");
+        let store = Store::open(dir.join("events.db")).unwrap();
+        let agents = agent_set(&["claude-baseline"]);
+
+        let mut child = std::process::Command::new(&agent)
+            .args(["-c", "sleep 3; sleep 5"])
+            .env("HOME", &home)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn the fake agent");
+
+        // Let the agent fork its first child, so the baseline really contains both.
+        std::thread::sleep(Duration::from_millis(300));
+        let mut session = Session::default();
+        note_baseline_agents(&mut session, &agents);
+        assert!(
+            session.is_warm(Instant::now()),
+            "an agent that was already running opens the session at start"
+        );
+
+        let (tx, rx) = mpsc::channel();
+        let sensor = sensors::SensorProcess::new(tx);
+        sensor.observe(&sensors::read_proc_table()); // seeds with the agent and its first child
+        let mut pids: Vec<u32> = Vec::new();
+        let mut execs: VecDeque<(u32, u64)> = VecDeque::new();
+        let mut rows: Vec<Value> = Vec::new();
+
+        let agent_pid = child.id();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline && stored_children(&store, agent_pid).is_empty() {
+            sensor.observe(&sensors::read_proc_table());
+            drain(
+                &rx,
+                &store,
+                &mut pids,
+                &mut session,
+                &mut execs,
+                &mut rows,
+                &agents,
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(
+            stored_children(&store, agent_pid).len(),
+            1,
+            "the child an already-running agent starts is recorded"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T-187 (negative): a one-shot agent that exits inside the dwell takes its held child with
+    /// it — no row for the child, and no session.
+    #[test]
+    fn idle_gating_drops_held_children_when_the_agent_exits_inside_the_dwell() {
+        let dir = temp_dir("oneshot");
+        let home = fake_home(&dir);
+        let agent = agent_helper(&dir, "claude-oneshot");
+        let store = Store::open(dir.join("events.db")).unwrap();
+        let agents = agent_set(&["claude-oneshot"]);
+        let (tx, rx) = mpsc::channel();
+        let sensor = sensors::SensorProcess::new(tx);
+        sensor.observe(&sensors::read_proc_table());
+        let mut session = Session::default();
+        let mut pids: Vec<u32> = Vec::new();
+        let mut execs: VecDeque<(u32, u64)> = VecDeque::new();
+        let mut rows: Vec<Value> = Vec::new();
+
+        let mut child = std::process::Command::new(&agent)
+            .args(["-c", "sleep 1; true"])
+            .env("HOME", &home)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn the fake agent");
+
+        // The loop is the daemon's awake window: it sees the exec at once, and the exit when
+        // the agent leaves — inside the dwell, as a one-shot command does.
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+            sensor.observe(&sensors::read_proc_table());
+            drain(
+                &rx,
+                &store,
+                &mut pids,
+                &mut session,
+                &mut execs,
+                &mut rows,
+                &agents,
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        // One more pass, so the exit this run's own observation is the one that closes it.
+        sensor.observe(&sensors::read_proc_table());
+        drain(
+            &rx,
+            &store,
+            &mut pids,
+            &mut session,
+            &mut execs,
+            &mut rows,
+            &agents,
+        );
+        assert!(
+            !session.is_warm(Instant::now()),
+            "a one-shot agent that exits inside the dwell opens no session"
+        );
+
+        // Well past the dwell: had the child been kept it would be a row by now.
+        std::thread::sleep(Duration::from_secs(4));
+        sensor.observe(&sensors::read_proc_table());
+        drain(
+            &rx,
+            &store,
+            &mut pids,
+            &mut session,
+            &mut execs,
+            &mut rows,
+            &agents,
+        );
+        assert!(
+            !session.is_warm(Instant::now()),
+            "a one-shot agent that exited inside the dwell opens no session"
+        );
+        assert!(
+            stored_comm(&store, "sleep").is_empty(),
+            "the child that lived inside the dwell is dropped with its agent"
+        );
+        assert_eq!(
+            stored_comm(&store, "claude-oneshot").len(),
+            1,
+            "the agent's own exec is still recorded"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// Set by the SIGTERM/SIGINT handlers, read once per tick.
@@ -869,11 +1257,18 @@ fn drain_processes(
                 // §6.4: an agent binary opens the session. Outside one, a non-agent exec is not
                 // recorded at all — the user's IDLE agreement (T-183); it neither reaches the store
                 // nor the sampler.
+                session.note_parent(event.pid, event.ppid);
                 let agent = agent_binaries.contains(&event.comm);
                 if agent {
                     session.note_agent(event.pid, now);
                 }
                 if !agent && !session.is_warm(now) {
+                    // T-187: the dwell gates network sampling, not the record. An exec inside a
+                    // pending agent's line is held until the session opens; a stranger's is
+                    // still dropped (§6.4's IDLE agreement).
+                    if let Some(root) = session.ancestor_agent(event.ppid) {
+                        session.hold(event, root);
+                    }
                     continue;
                 }
                 if !session_pids.contains(&event.pid) {
@@ -905,6 +1300,40 @@ fn drain_processes(
             }
         }
         queued.push(event);
+    }
+
+    // T-187: once the dwell has passed, the execs held from the agent's first seconds are rows
+    // too — in the order they happened, ahead of this tick's own.
+    if session.is_warm(Instant::now()) {
+        let mut flushed: Vec<ProcessEvent> = Vec::new();
+        for event in session.take_held() {
+            let key = (event.pid, event.start_time);
+            if stored_execs.contains(&key) {
+                continue;
+            }
+            // The same fold as above: a held fork's `Created` and the `Exec` that replaced it
+            // are one row, and the later event wins.
+            if let Some(held) = flushed
+                .iter_mut()
+                .find(|held| held.pid == key.0 && held.start_time == key.1)
+            {
+                *held = event;
+                continue;
+            }
+            // This tick's own events are later than anything held, so one of them already
+            // supersedes the held row.
+            if queued.iter().any(|queued| {
+                is_exec(&queued.event_type) && queued.pid == key.0 && queued.start_time == key.1
+            }) {
+                continue;
+            }
+            if stored_execs.len() >= STORED_EXECS_MAX {
+                stored_execs.pop_front();
+            }
+            stored_execs.push_back(key);
+            flushed.push(event);
+        }
+        queued.splice(0..0, flushed);
     }
 
     let mut appended = 0;
