@@ -241,6 +241,15 @@ The merge is the point: three findings, one story, one remediation — *"your Cl
 Code endpoint was repointed by a script you ran; `.env` was read afterwards and 38 KB
 went to that endpoint; rotate these 4 keys and remove the relay."*
 
+The same flow has one deliberate exit. A user who runs a company gateway — Bedrock, Vertex, a
+self-hosted LiteLLM — is not wrong to have `base_url` point there, so the incident card offers
+*Allow this destination*: `allowlist.add` stores the origin with a mandatory reason and the
+authenticated caller (`who`) and the time, appends an `allowlist.add` event, and `allowlist.list`
+shows the entry back. From then on D3/D4 findings about that destination are kept as evidence
+instead of pages. D1 and D2 never consult the list — a canary on an allowlisted host still fires,
+and an endpoint is still D2 the moment it leaves its family's declared set. The entry, its
+reason, and the incident it silenced stay in the store and in the export.
+
 ---
 
 ## 6. Execution model: scan once, then react
@@ -448,7 +457,9 @@ to 1 s batched reads for low-risk classes (`agent.transcript`), never for
 
 ## 8. Storage and retention
 
-SQLite (WAL), one append-only `events` table plus derived `incidents`.
+SQLite (WAL), one append-only `events` table plus derived `incidents`, and the small append-only
+`allowlist` table §5's *Allow this destination* writes (entries carry a reason, `who` and `when`;
+removal adds a row rather than editing one).
 
 | Class | Retention | Rationale |
 |---|---|---|

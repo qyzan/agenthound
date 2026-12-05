@@ -70,6 +70,7 @@ Rules:
 | `hook.tool_use` | `tool`, `input_digest`, `paths[]`, `urls[]` (hosts only) | hooks |
 | `canary.touch` | `canary_id`, `where`, `channel` (`file`/`dns`/`sni`/`payload`) | canary, net |
 | `log.tamper` | `expected_prev`, `found_prev`, `row` | storage |
+| `allowlist.add` | `kind` (`destination`/`path`), `value`, `reason`, `who` | daemon, on `allowlist.add` (§6.1) |
 
 ### 1.2 Redaction invariant
 
@@ -429,11 +430,48 @@ The first 7 days run in `learn` mode:
 | dedupe key | `(rule, session, dedupe_fields)` | one finding per key per 10 min |
 | incident merge | overlapping episodes, related rules | one card, multiple evidence ids |
 | snooze | project or rule, **expires** | max 7 days, shown in UI while active |
-| allowlist | destination or path, explicit | requires a reason string, audited |
+| allowlist | destination or path, explicit (§6.1) | requires a reason string, audited |
 | learn mode | family profile | never applies to D1/D2 |
 
 Suppression is always visible: a muted rule appears in `agenthound rules list` with
 its expiry and the reason it was muted.
+
+### 6.1 The allowlist
+
+An allowlist entry is a decision the user made on purpose, so it carries the three things
+that make a decision reviewable: what was allowed, why, and who allowed it when.
+
+| Field | Meaning |
+|---|---|
+| `kind` | `destination` or `path` |
+| `value` | A destination is the **origin**: scheme, host and port, case-folded, path and trailing slash ignored, so `https://api.anthropic.com/` and `https://api.anthropic.com` are one entry and `https://api.anthropic.com/v1` is too. A path is absolute and exact: no globs, no parent directory, no `~` shorthand. |
+| `reason` | Required and non-empty (≤ 200 characters), written by the user. An `allowlist.add` without one is refused, not stored with a placeholder. |
+| `who` | The caller the daemon authenticated: the peer's uid plus the originating surface (`app`, `cli`, `hook`). Never a free-text name and never a value taken from the request body. |
+| `when` | The daemon's clock at the add, so two machines' entries order consistently. |
+
+Entries live in the store's `allowlist` table. The table is append-only like `events`: removing
+an entry writes a second row (`removed_at`) instead of editing the first, so the history of a
+suppression survives the suppression. `allowlist.add` and `allowlist.list` are the only writers
+([`desktop.md` §5](desktop.md)); nothing adds an entry from a rule, from learn mode, or from an
+install-time default.
+
+Every add is also appended as an event — `allowlist.add`, with the entry's `kind`, `value`,
+`reason` and `who` (§1.1) — so the audit log answers "who allowed `api.corp.example`, and why"
+even after the entry is removed. The event is written in the same transaction as the table row.
+
+**What an entry does.** A D3 or D4 finding whose subject is an allowlisted destination or path
+carries `subject.allowlisted = true` and is not delivered: it stays in the store as evidence and
+appears in the timeline with the entry that allowed it. It never suppresses by rule id — allowing
+`api.corp.example` says nothing about the rule that noticed it, and a rule that fires about a
+different destination is unaffected.
+
+**What an entry never does.** D1 and D2 are not suppressible (§5): an allowlisted host still
+fires when a canary marker reaches it, and an endpoint that leaves its family's declared set is
+still a D2 no matter which entries exist. An entry is also not a mute: snooze and learn mode are
+time-boxed and scoped differently, and neither one writes to `allowlist`.
+
+Like every suppression, an entry is visible where the rule is: `allowlist.list` returns the entry
+with its reason, `who` and `when`, and the incident it silenced keeps the evidence.
 
 ---
 

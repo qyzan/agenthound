@@ -79,10 +79,14 @@ appear inline and in the export, so a quiet period can be told apart from a blin
 | Why it fired | rule id, tier, score contribution, threshold crossed |
 | Evidence | event ids with one-line descriptions, each expandable to metadata |
 | Remediation | ordered checklist: rotate these key labels, remove this config delta, uninstall this install path — each a button or a copyable command |
+| Allow | *Allow this destination* (the finding's origin) or *Allow this path*: opens one field for the **reason**, then `allowlist.add` stores the entry with the caller and the time. Shown only for D3/D4 findings — a D1 or D2 card never offers it, because those are not suppressible (§5 of [`detection-spec.md`](detection-spec.md)) |
 | Export | copy-safe bundle (paths and hosts optional per the privacy toggle) |
 
 Buttons are reversible actions (`open file`, `restore config`, `copy command`), never a
 silent block: prevention stays opt-in ([ADR-0004](adr/0004-detection-first-prevention-opt-in.md)).
+*Allow this destination* is one of them: it needs a reason before the button enables, it names the
+entry it wrote in the card afterwards, and Settings → Monitoring lists every entry with its reason,
+who added it and when, with a *Remove* that writes a removal rather than editing history.
 
 ### 2.5 Doctor
 
@@ -114,6 +118,7 @@ requires scrolling past advanced options.
 | | Sensitivity (Quiet / Balanced / Strict) | `detect.preset` |
 | | Shadow agents (flag / ignore) | `detect.shadow_agents` |
 | | Agent allowlist | `inventory.allow[]` |
+| | Allowed destinations and paths: every `allowlist` entry with its reason, who added it and when, and a *Remove* that writes a removal row | store `allowlist`, never a config key — the list is decisions, not settings ([`detection-spec.md` §6.1](detection-spec.md)) |
 | Fidelity | High-fidelity sensors | `sensors.high_fidelity` (privilege shown) |
 | | Canary tokens, each labelled with what can see it: hook URLs without root; DNS/SNI or payload only with capture, proxy, or high-fidelity | `canary.tokens[]` |
 | Alerts | Channels (add / edit / remove / test) | `alerts.sinks[]` |
@@ -248,6 +253,7 @@ for the GUI.
 | `sinks.test` | per-sink synthetic alert |
 | `scan.start` / `scan.cancel` | COLD pass, with progress events |
 | `export.bundle` | write a redacted bundle to a chosen path |
+| `allowlist.add` / `allowlist.list` | allow a destination or path with a mandatory reason; list entries with their reason, caller and time |
 | `events.subscribe` | push stream; replaces polling entirely |
 | `hook.event` | the installed Claude/Codex hook hands the daemon its `PreToolUse` payload; answers `stored: false` rather than failing, so a hook never blocks a tool call |
 
