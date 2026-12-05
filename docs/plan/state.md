@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.7 audit findings + M8 redesign open · **Updated:** 2026-12-05 (T-158 done, now T-154; board 116/128)
+**Milestone:** M6.7 audit findings + M8 redesign open · **Updated:** 2026-12-05 (T-159 partial, now T-154; board 116/128)
 
 ## Now
 
@@ -13,12 +13,13 @@
 
 ## Next
 
-1. T-155–T-156, T-159 after T-154. Findings and evidence: `docs/plan/audit-2026-12-05.md`. M8 redesign (Calm, dark first; T-166–T-174): T-166/T-167 can run beside the audit cards, the screen cards wait for T-154/T-156.
+1. T-155–T-156 after T-154. Findings and evidence: `docs/plan/audit-2026-12-05.md`. M8 redesign (Calm, dark first; T-166–T-174): T-166/T-167 can run beside the audit cards, the screen cards wait for T-154/T-156.
 2. Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names, full §6.4 session gating. §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
 
 ## Blocked
 
-- Nothing blocked. T-091's auth prerequisite and T-091b's Codex install both cleared.
+- **T-159 (partial):** the idle budget is red — CPU 1.348 %, 20.1 wakeups/s, ~470 MB/h against §6.9's 0.1 % / 0.2 /s / 1 MB/h. Cause: the process sensor walks `/proc` every 1 s and stores a `proc.exec` per new pid (271 of 293 rows in 31 s), plus 250 ms net sampling and the 250 ms loop. Needs a card for §6.4's IDLE gating (no session → no process/network sampling). Thresholds were not relaxed.
+- T-091's auth prerequisite and T-091b's Codex install both cleared.
 
 ## Done (last 5)
 
