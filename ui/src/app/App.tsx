@@ -34,6 +34,7 @@ import {
     type TrayFacts,
 } from "../tray/model";
 import { focusWindow, quitApp, setTrayState, subscribeTrayMenus } from "../tray/shell";
+import { ipcEvents, type EventStream } from "./stream";
 
 export interface AppProps {
     /** Defaults to `status.get` through the shell; tests pass their own. */
@@ -46,6 +47,8 @@ export interface AppProps {
     backend?: IncidentBackend;
     /** Defaults to the shell's `agenthound://tray` listener; tests pass their own. */
     subscribeTray?: (handler: (menuId: string) => void) => () => void;
+    /** Defaults to `events.subscribe`; tests pass their own. */
+    stream?: EventStream;
 }
 
 export function App({
@@ -54,6 +57,7 @@ export function App({
     subscribeDeepLink = subscribeDeepLinks,
     backend = ipcIncident,
     subscribeTray = subscribeTrayMenus,
+    stream = ipcEvents,
 }: AppProps) {
     const [state, setState] = useState<DaemonState | null>(null);
     const [screen, setScreen] = useState<Screen>("overview");
@@ -66,6 +70,12 @@ export function App({
     const [quitNotice, setQuitNotice] = useState<string | null>(null);
     const [incidents, setIncidents] = useState<OpenIncident[]>([]);
     const [now, setNow] = useState(() => Date.now());
+    // §8: when a call fails after the daemon was Live, the last data stays on screen but the
+    // window says it is stale, with the time of the last good answer.
+    const [lastGood, setLastGood] = useState<string | null>(null);
+    const [stale, setStale] = useState<{ at: string; reason: string } | null>(null);
+    // Bumped by every batch, so the open screen remounts and re-reads its own data.
+    const [revision, setRevision] = useState(0);
 
     // The icon's clock: a pause must visibly count down without a daemon round trip.
     useEffect(() => {
@@ -104,12 +114,56 @@ export function App({
     useEffect(() => {
         let cancelled = false;
         loadStatus().then(next => {
-            if (!cancelled) setState(next);
+            if (cancelled) return;
+            setState(next);
+            if (next.state === "live") setLastGood(new Date().toLocaleTimeString());
         });
         return () => {
             cancelled = true;
         };
     }, [loadStatus]);
+
+    const live = state !== null && state.state === "live";
+
+    // §5 "push, not poll": one `events.subscribe` in flight while the window is visible, each
+    // batch refreshing status and (by revision) the open screen. A hidden window is destroyed, so
+    // it has no subscription to keep (§7).
+    useEffect(() => {
+        if (!live) return;
+        let stopped = false;
+        let timer: number | undefined;
+
+        const pump = async (): Promise<void> => {
+            try {
+                const batch = await stream.subscribe();
+                if (stopped) return;
+                setStale(null);
+                setLastGood(new Date().toLocaleTimeString());
+                if (batch.events.length > 0 || batch.dropped > 0) setRevision(current => current + 1);
+                const next = await loadStatus();
+                if (stopped) return;
+                setState(next);
+                if (next.state !== "live") {
+                    setStale({ at: new Date().toLocaleTimeString(), reason: next.reason });
+                    return;
+                }
+                setLastGood(new Date().toLocaleTimeString());
+            } catch (problem) {
+                if (stopped) return;
+                // §8: no retry loop against a daemon that just refused; the banner offers the way
+                // back and the data on screen is marked stale, never passed off as live.
+                setStale({ at: new Date().toLocaleTimeString(), reason: String(problem) });
+                return;
+            }
+            timer = window.setTimeout(() => void pump(), 250);
+        };
+
+        void pump();
+        return () => {
+            stopped = true;
+            if (timer !== undefined) window.clearTimeout(timer);
+        };
+    }, [live, stream, loadStatus]);
 
     useEffect(
         () =>
@@ -161,9 +215,9 @@ export function App({
         [subscribeTray],
     );
 
-    const live = state !== null && state.state === "live" ? state : null;
+    const liveStatus = state !== null && state.state === "live" ? state : null;
     const facts: TrayFacts = {
-        degradedSensors: live ? live.gaps.length : 0,
+        degradedSensors: liveStatus ? liveStatus.gaps.length : 0,
         failingSinks: 0,
         openCritical: incidents.filter(incident => incident.severity === "critical").length,
         pausedUntil,
@@ -232,25 +286,35 @@ export function App({
                 </button>
             </nav>
             <main style={{ flex: 1, minWidth: 0 }}>
+                {stale && (
+                    <p role="alert" aria-label="daemon stale" style={staleBanner}>
+                        <strong>The daemon stopped answering at {stale.at}.</strong> Showing the last
+                        data from {lastGood ?? "before it went quiet"}, which may be out of date.{" "}
+                        <code>{stale.reason}</code>
+                    </p>
+                )}
                 {quitNotice && (
                     <p role="status" style={quitNoticeStyle}>
                         {quitNotice}
                     </p>
                 )}
-                {screen === "overview" && <Overview status={state} onNavigate={setScreen} />}
-                {screen === "agents" && <Agents />}
+                {screen === "overview" && (
+                    <Overview key={revision} status={state} onNavigate={setScreen} />
+                )}
+                {screen === "agents" && <Agents key={revision} />}
                 {screen === "timeline" &&
                     (incidentId ? (
                         <Incident
+                            key={revision}
                             id={incidentId}
                             backend={backend}
                             onBack={() => setIncidentId(null)}
                         />
                     ) : (
-                        <Timeline backend={backend} onOpenIncident={setIncidentId} />
+                        <Timeline key={revision} backend={backend} onOpenIncident={setIncidentId} />
                     ))}
-                {screen === "settings" && <Settings />}
-                {screen === "doctor" && <Doctor />}
+                {screen === "settings" && <Settings key={revision} />}
+                {screen === "doctor" && <Doctor key={revision} />}
                 {screen === "setup" && <Wizard onComplete={() => goTo("overview")} />}
             </main>
         </div>
@@ -270,6 +334,13 @@ const quitNoticeStyle: React.CSSProperties = {
     margin: 0,
     padding: "0.5rem 1rem",
     background: "#fff3cd",
+    fontSize: "0.85rem",
+};
+const staleBanner: React.CSSProperties = {
+    margin: 0,
+    padding: "0.5rem 1rem",
+    background: "#fff3cd",
+    borderBottom: "1px solid #ffe69c",
     fontSize: "0.85rem",
 };
 const navButton = (active: boolean): React.CSSProperties => ({

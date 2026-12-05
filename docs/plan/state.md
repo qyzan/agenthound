@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.7 audit findings + M8 redesign open · **Updated:** 2026-12-05 (T-155 done, now T-156; board 118/128)
+**Milestone:** M6.7 audit findings done · M8 redesign open · **Updated:** 2026-12-05 (T-156 done, now T-166; board 119/128)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-156 | ui: the window subscribes once and marks last-known data stale when the daemon stops | M | todo |
+| T-166 | ui: the Calm look becomes tokens and a page (`ui/src/theme/tokens.ts`) | S | todo |
 
 ## Next
 
-1. T-166/T-167 can run beside T-156. Findings and evidence: `docs/plan/audit-2026-12-05.md`. M8 redesign (Calm, dark first; T-166–T-174): the screen cards wait for T-156.
+1. M8 redesign (Calm, dark first; T-166–T-174): T-166 then T-167 (the window's theme); T-168–T-174 follow. Findings and evidence for the audit tail: `docs/plan/audit-2026-12-05.md`.
 2. Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names, full §6.4 session gating. §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
 
 ## Blocked
@@ -24,11 +24,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-156 | ui: one `events.subscribe` while visible, and §8's stale banner on a failure | 2026-12-05 |
 | T-155 | ui: the tray menu dispatches through the model and the icon follows the tone | 2026-12-05 |
 | T-154 | ui: the Incident screen is reachable from the timeline and `agenthound://incident/<id>` | 2026-12-05 |
 | T-158 | sensors: directory watches (notify) replace the file scan and the config poll | 2026-12-05 |
 | T-157 | daemon: one detector set fed per tick, and a buffer capped to the longest rule window | 2026-12-05 |
-| T-161 | store/daemon: data dir 0700, store files and `alerts.jsonl` 0600 | 2026-12-05 |
 
 ## Facts a resuming agent needs
 
@@ -62,7 +62,7 @@
 - A11y + memory (T-056): `?` sheet, Escape + focus return, named controls, no px sizes; 125.1/80.5/0 MB open/tray/closed vs 150/90/0, hidden freezes the webview (`WEBKIT_DISABLE_DMABUF_RENDERER=1`).
 - Doctor (T-055): static matrix + daemon report; unreported = `unavailable`; one copy-paste fix per gap.
 - Timeline/Incident (T-053/T-154): rows expand to evidence ids, gaps inline; `App` opens an incident from *Open incident* or `agenthound://incident/<id>`, and Acknowledge / Snooze 1 h call the daemon; an incident shows five lines, tier/score/threshold, evidence, reversible remediation. Settings (T-052): one entry per §3 key, effective value + `source` always shown, invalid values rejected before `settings.set`, delete-all typed, secrets masked; the allowlist (T-140) offers the 17 families as pickers and still takes a typed custom id.
-- Shell (T-050/T-143): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; token `<socket>.token` `0600`; one shell per session; build with `npm --prefix ui run build` first, then `cargo build -p ui --features desktop` (GTK/WebKit headers, `tray-icon` feature, icon in `ui/icons/`).
+- Shell (T-050/T-143/T-156): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; a live window keeps one `events.subscribe` in flight (250 ms after each answer) and a failure freezes the data behind §8's stale banner with its timestamp; token `<socket>.token` `0600`; one shell per session; build with `npm --prefix ui run build` first, then `cargo build -p ui --features desktop` (GTK/WebKit headers, `tray-icon` feature, icon in `ui/icons/`).
 - Posture (T-142): `posture::collect` reads Claude's `settings.json` (`defaultMode`, `.env` deny) + `~/.claude.json`
   `mcpServers`, Codex `approval_policy`/`sandbox_mode`/`default_permissions`/`sandbox_workspace_write.network_access`,
   plus credential mode and shared-key digests; unread stays 0; a resume rebuilds from the full install list.

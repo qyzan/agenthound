@@ -274,10 +274,71 @@ describe("app incident screen", () => {
         await waitFor(() => expect(text()).toContain("Watching, nothing suspicious"));
         act(() => push("agenthound://incident/inc_deadbeef"));
 
-        const alert = await screen.findByRole("alert");
-        expect(alert.textContent).toContain("Incident unavailable");
+        // The subscription's stale banner is also an alert, so find the incident's own error.
+        const alert = await waitFor(() => {
+            const found = screen
+                .getAllByRole("alert")
+                .find(node => (node.textContent ?? "").includes("Incident unavailable"));
+            expect(found).toBeTruthy();
+            return found!;
+        });
         expect(alert.textContent).toContain("no incident inc_deadbeef");
         // Not an empty incident dressed up as a real one.
         expect(text()).not.toContain("AI-REL-001");
+    });
+});
+
+// T-156: the window holds one `events.subscribe` while visible, and a daemon that stops answering
+// marks the data stale instead of freezing a *Live* verdict.
+describe("app subscription", () => {
+    it("app_subscription_batch_updates_the_verdict", async () => {
+        let calls = 0;
+        const loadStatus = async (): Promise<DaemonState> => {
+            calls += 1;
+            return {
+                state: "live",
+                verdict: calls === 1 ? "Watching, nothing suspicious" : "New events: 1",
+                posture: "ok 0",
+                sensors: ["net"],
+                gaps: [],
+            };
+        };
+        const stream = { subscribe: vi.fn(async () => ({ events: [{ kind: "proc.exec" }], dropped: 0 })) };
+
+        render(
+            <App
+                loadStatus={loadStatus}
+                subscribeDeepLink={noDeepLinks}
+                stream={stream}
+            />,
+        );
+
+        await waitFor(() => expect(text()).toContain("Watching, nothing suspicious"));
+        await waitFor(() => expect(text()).toContain("New events: 1"));
+        expect(stream.subscribe).toHaveBeenCalled();
+        expect(calls).toBeGreaterThan(1);
+    });
+
+    it("app_failing_subscribe_renders_the_stale_banner_with_a_timestamp", async () => {
+        const stream = {
+            subscribe: vi.fn(async () => {
+                throw new Error("daemon stopped answering");
+            }),
+        };
+
+        render(
+            <App
+                loadStatus={async () => LIVE}
+                subscribeDeepLink={noDeepLinks}
+                stream={stream}
+            />,
+        );
+
+        const banner = await screen.findByRole("alert", { name: "daemon stale" });
+        expect(banner.textContent).toContain("The daemon stopped answering at");
+        expect(banner.textContent).toMatch(/\d{1,2}:\d{2}:\d{2}/);
+        expect(banner.textContent).toContain("daemon stopped answering");
+        // The last-known data stays, and the banner is what says it is no longer current.
+        expect(text()).toContain("Watching, nothing suspicious");
     });
 });
