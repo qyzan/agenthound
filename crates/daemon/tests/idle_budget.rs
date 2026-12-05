@@ -1,4 +1,4 @@
-//! T-027 / T-112 / T-159: the IDLE budget measured against a live daemon.
+//! T-027 / T-112 / T-159 / T-185: the IDLE budget measured against a live daemon.
 //!
 //! The daemon binds its IPC socket when it is ready and keeps it until it exits, so the test
 //! waits (bounded) for that socket, lets it settle, then samples what `ARCHITECTURE.md` §6.9
@@ -6,8 +6,15 @@
 //! RSS, and growth of the data directory. A process that dies mid-window fails the measurement
 //! rather than passing it with zeros.
 //!
+//! T-185: the home is a *real* one — `~/.claude/settings.json` and `~/.codex/config.toml` exist,
+//! so both watchers have something to watch and their cost is inside the number. The same
+//! window is also measured on an empty home, and the two must agree within 0.1 wakeups/s: a
+//! watcher that spends its idle time polling shows up as that difference. The budget checks run
+//! on the realistic install, and a red one prints the threads that spend the wakeups.
+//!
 //! Run with: cargo test -p daemon --release --test idle_budget -- --nocapture
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -27,6 +34,8 @@ const MAX_WAKEUPS_PER_S: f64 = 0.2;
 const MAX_DISK_MB_PER_H: f64 = 1.0;
 /// The child has to outlive warm-up + window with room to spare.
 const RUN_MS: &str = "60000";
+/// A watcher may cost an empty home and a real one differently by at most this much (T-185).
+const MAX_HOME_DELTA_PER_S: f64 = 0.1;
 
 #[derive(Debug)]
 struct Measurement {
@@ -35,17 +44,34 @@ struct Measurement {
     cpu_pct: f64,
     wakeups_per_s: f64,
     disk_mb_per_h: f64,
+    /// `(tid, comm, wakeups)` over the window, busiest first.
+    threads: Vec<(String, String, u64)>,
 }
 
-/// Positive: a live daemon exposes its socket, stays up for the window, and has a real RSS
-/// inside the 60 MB IDLE budget.
-#[test]
-fn idle_budget_measures_a_live_daemon() {
-    let dir = temp_dir();
-    let socket = dir.join("daemon.sock");
-    let data = dir.join("data");
+/// A home with the two config files every real install has (T-185).
+fn realistic_home(dir: &Path) -> PathBuf {
+    let home = dir.join("real-home");
+    fs::create_dir_all(home.join(".claude")).expect("fake ~/.claude");
+    fs::create_dir_all(home.join(".codex")).expect("fake ~/.codex");
+    fs::write(
+        home.join(".claude/settings.json"),
+        "{\"model\":\"claude-sonnet-4\"}\n",
+    )
+    .expect("fake ~/.claude/settings.json");
+    fs::write(
+        home.join(".codex/config.toml"),
+        "sandbox_mode = \"workspace-write\"\n",
+    )
+    .expect("fake ~/.codex/config.toml");
+    home
+}
+
+/// Start one daemon on `home`, wait for its socket, measure one settled window, stop it.
+fn run_install(dir: &Path, label: &str, home: &Path) -> Measurement {
+    let socket = dir.join(format!("{label}.sock"));
+    let data = dir.join(format!("{label}-data"));
     fs::create_dir_all(&data).expect("temp data dir");
-    let log_path = dir.join("stderr.txt");
+    let log_path = dir.join(format!("{label}.stderr"));
     let log = fs::File::create(&log_path).expect("stderr file");
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_agenthoundd"))
@@ -53,22 +79,25 @@ fn idle_budget_measures_a_live_daemon() {
         // Outlive the measurement window; the skeleton's default is 2 s.
         .env("AGENTHOUNDD_RUN_MS", RUN_MS)
         .env("XDG_DATA_HOME", &data)
-        .env("HOME", &dir)
+        .env("HOME", home)
         .stderr(Stdio::from(log))
         .spawn()
         .expect("failed to spawn agenthoundd");
     let pid = child.id();
-    println!("idle_budget: daemon pid={pid} socket={}", socket.display());
+    println!(
+        "idle_budget: {label} daemon pid={pid} home={} socket={}",
+        home.display(),
+        socket.display()
+    );
 
     if let Err(error) = wait_until_ready(&mut child, &socket, READY_TIMEOUT) {
         let _ = child.kill();
         let _ = child.wait();
         panic!(
-            "daemon never became ready: {error}\nstderr:\n{}",
+            "{label} daemon never became ready: {error}\nstderr:\n{}",
             fs::read_to_string(&log_path).unwrap_or_default()
         );
     }
-    println!("idle_budget: socket ready, warming up for {WARM_UP:?}");
 
     let measured = measure(&mut child, WARM_UP, WINDOW);
     let stderr_text = fs::read_to_string(&log_path).unwrap_or_default();
@@ -77,48 +106,92 @@ fn idle_budget_measures_a_live_daemon() {
 
     let measured = match measured {
         Ok(measured) => measured,
-        Err(error) => panic!("measurement failed: {error}\nstderr:\n{stderr_text}"),
+        Err(error) => panic!("{label} measurement failed: {error}\nstderr:\n{stderr_text}"),
     };
 
     println!(
-        "idle_budget: {} samples over {WINDOW:?} — max RSS {:.1} MB (< {MAX_RSS_MB:.0}), \
+        "idle_budget: {label} — {} samples over {WINDOW:?} — max RSS {:.1} MB (< {MAX_RSS_MB:.0}), \
          CPU {:.3} % (< {MAX_CPU_PCT}), wakeups {:.3}/s (<= {MAX_WAKEUPS_PER_S}), \
-         disk {:.3} MB/h (< {MAX_DISK_MB_PER_H})",
+         disk {:.3} MB/h (< {MAX_DISK_MB_PER_H}); busiest threads: {}",
         measured.samples,
         measured.max_rss_mb,
         measured.cpu_pct,
         measured.wakeups_per_s,
         measured.disk_mb_per_h,
+        busiest_threads(&measured),
+    );
+    measured
+}
+
+/// The threads that spent the wakeups, busiest first, for a red budget's message.
+fn busiest_threads(measured: &Measurement) -> String {
+    let mut spent: Vec<String> = measured
+        .threads
+        .iter()
+        .filter(|(_, _, wakeups)| *wakeups > 0)
+        .map(|(tid, comm, wakeups)| format!("{comm} (tid {tid}) +{wakeups}"))
+        .collect();
+    if spent.is_empty() {
+        return "none".to_string();
+    }
+    spent.truncate(6);
+    spent.join(", ")
+}
+
+/// Positive: a live daemon on a realistic home idles like one on an empty home (so its watchers
+/// cost no polling), exposes its socket for the whole window, and has a real RSS inside the IDLE
+/// budget. T-185: the realistic home is what makes a watcher cost visible at all.
+#[test]
+fn idle_budget_measures_a_live_daemon() {
+    let dir = temp_dir();
+    let empty = run_install(&dir, "empty", &dir.join("empty-home"));
+    let real = run_install(&dir, "real", &realistic_home(&dir));
+
+    assert!(
+        empty.samples >= MIN_SAMPLES && real.samples >= MIN_SAMPLES,
+        "expected at least {MIN_SAMPLES} samples over {WINDOW:?} per home, took {} and {}",
+        empty.samples,
+        real.samples
+    );
+    assert!(
+        real.max_rss_mb > 0.0,
+        "a live daemon must have a measurable RSS; 0.0 MB means the harness read a dead process"
+    );
+
+    let delta = real.wakeups_per_s - empty.wakeups_per_s;
+    assert!(
+        delta.abs() <= MAX_HOME_DELTA_PER_S,
+        "a real install idles {:.3} wakeups/s against {:.3}/s on an empty home, {delta:+.3}/s apart \
+         (> {MAX_HOME_DELTA_PER_S}/s): a watcher is polling instead of waiting. Busiest threads \
+         on the real install: {}",
+        real.wakeups_per_s,
+        empty.wakeups_per_s,
+        busiest_threads(&real),
     );
 
     assert!(
-        measured.samples >= MIN_SAMPLES,
-        "expected at least {MIN_SAMPLES} samples over {WINDOW:?}, took {}",
-        measured.samples
-    );
-    assert!(
-        measured.max_rss_mb > 0.0,
-        "a live daemon must have a measurable RSS; 0.0 MB means the harness read a dead process"
-    );
-    assert!(
-        measured.max_rss_mb <= MAX_RSS_MB,
+        real.max_rss_mb <= MAX_RSS_MB,
         "max RSS {:.1} MB exceeds the {MAX_RSS_MB:.0} MB IDLE budget",
-        measured.max_rss_mb
+        real.max_rss_mb
     );
     assert!(
-        measured.cpu_pct < MAX_CPU_PCT,
-        "idle CPU {:.3} % exceeds the {MAX_CPU_PCT} % IDLE budget (ARCHITECTURE §6.9)",
-        measured.cpu_pct
+        real.cpu_pct < MAX_CPU_PCT,
+        "idle CPU {:.3} % exceeds the {MAX_CPU_PCT} % IDLE budget (ARCHITECTURE §6.9); busiest \
+         threads: {}",
+        real.cpu_pct,
+        busiest_threads(&real),
     );
     assert!(
-        measured.wakeups_per_s <= MAX_WAKEUPS_PER_S,
-        "{:.3} wakeups/s exceed the {MAX_WAKEUPS_PER_S}/s IDLE budget (ARCHITECTURE §6.9)",
-        measured.wakeups_per_s
+        real.wakeups_per_s <= MAX_WAKEUPS_PER_S,
+        "{:.3} wakeups/s exceed the {MAX_WAKEUPS_PER_S}/s IDLE budget (ARCHITECTURE §6.9); \
+         busiest threads: {}",
+        real.wakeups_per_s,
+        busiest_threads(&real),
     );
     assert!(
-        measured.disk_mb_per_h < MAX_DISK_MB_PER_H,
+        real.disk_mb_per_h < MAX_DISK_MB_PER_H,
         "{:.3} MB/h of data-dir growth exceeds the {MAX_DISK_MB_PER_H} MB/h IDLE budget",
-        measured.disk_mb_per_h
+        real.disk_mb_per_h
     );
 
     let _ = fs::remove_dir_all(&dir);
@@ -190,6 +263,9 @@ fn measure(child: &mut Child, warm_up: Duration, window: Duration) -> Result<Mea
     let mut samples = 0usize;
     let mut wakeups = 0u64;
     let mut previous_wakeups = wakeups_at(pid).unwrap_or(0);
+    // T-185: which thread spends the wakeups, so a red budget names it.
+    let mut thread_totals: BTreeMap<String, (String, u64)> = BTreeMap::new();
+    let mut previous_threads = thread_wakeups(pid).unwrap_or_default();
     let cpu_start =
         cpu_ticks(pid).ok_or_else(|| format!("no /proc/{pid}/stat CPU counters at the start"))?;
     // The data dir is whatever the daemon was pointed at (`XDG_DATA_HOME`); its size is read
@@ -208,6 +284,18 @@ fn measure(child: &mut Child, warm_up: Duration, window: Duration) -> Result<Mea
             // A thread that exited takes its counters with it, so only a positive delta counts.
             wakeups += current.saturating_sub(previous_wakeups);
             previous_wakeups = current;
+        }
+        if let Some(current) = thread_wakeups(pid) {
+            for (tid, (comm, total)) in &current {
+                let before = previous_threads.get(tid).map(|(_, t)| *t).unwrap_or(0);
+                if *total >= before {
+                    let entry = thread_totals
+                        .entry(tid.clone())
+                        .or_insert_with(|| (comm.clone(), 0));
+                    entry.1 += total - before;
+                }
+            }
+            previous_threads = current;
         }
         std::thread::sleep(SAMPLE_EVERY);
     }
@@ -229,12 +317,19 @@ fn measure(child: &mut Child, warm_up: Duration, window: Duration) -> Result<Mea
         .saturating_sub(bytes_start);
     let disk_mb_per_h = grown as f64 / 1_000_000.0 / (elapsed / 3600.0);
 
+    let mut threads: Vec<(String, String, u64)> = thread_totals
+        .into_iter()
+        .map(|(tid, (comm, spent))| (tid, comm, spent))
+        .collect();
+    threads.sort_by_key(|thread| std::cmp::Reverse(thread.2));
+
     Ok(Measurement {
         max_rss_mb,
         samples,
         cpu_pct,
         wakeups_per_s: wakeups as f64 / elapsed,
         disk_mb_per_h,
+        threads,
     })
 }
 
@@ -283,6 +378,33 @@ fn wakeups_at(pid: u32) -> Option<u64> {
         }
     }
     Some(total)
+}
+
+/// Per-thread voluntary + nonvoluntary context switches, keyed by tid: `(comm, total)`.
+fn thread_wakeups(pid: u32) -> Option<BTreeMap<String, (String, u64)>> {
+    let tasks = fs::read_dir(format!("/proc/{pid}/task")).ok()?;
+    let mut threads = BTreeMap::new();
+    for task in tasks.flatten() {
+        let tid = task.file_name().to_string_lossy().into_owned();
+        let comm = fs::read_to_string(task.path().join("comm"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let Ok(status) = fs::read_to_string(task.path().join("status")) else {
+            continue;
+        };
+        let mut total = 0u64;
+        for line in status.lines() {
+            if let Some(rest) = line
+                .strip_prefix("voluntary_ctxt_switches:")
+                .or_else(|| line.strip_prefix("nonvoluntary_ctxt_switches:"))
+            {
+                total += rest.trim().parse::<u64>().unwrap_or(0);
+            }
+        }
+        threads.insert(tid, (comm, total));
+    }
+    Some(threads)
 }
 
 /// The data directory the child was started with, from its environment.

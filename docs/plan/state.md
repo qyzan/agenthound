@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-194 done — `--no-egress` cuts every remote sink and the heartbeat; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 139/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-185 done — `idle_budget` measures a realistic home and an empty control in one run; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 140/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-185 | `idle_budget` measures a real install: the fake home carries `~/.claude/settings.json` and `~/.codex/config.toml`, so a watcher cost shows up; thresholds untouched | S | todo |
+| T-186 | Outside a session nothing about a stranger is stored: `drain_processes` stores `proc.exit` only for a pid whose exec it stored, and one exec is one `proc.exec` row (the sensor's `Created` and `Exec` for the same pid fold) | S | todo |
 
 ## Next
 
-1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B (T-185–T-188) → C exfil (T-200–T-208) → D v0.1 rules (T-209–T-216) → E anti-FP (T-191, T-217–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
+1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B (T-185 harness ✓, T-186–T-188) → C exfil (T-200–T-208) → D v0.1 rules (T-209–T-216) → E anti-FP (T-191, T-217–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
 2. The user's decisions are in backlog.md's M6.10 intro (`main` = T-182, IDLE gating kept with T-186/T-187, unprivileged-first reads, preset = depth/permission profile); do not reopen them.
 
 ## Blocked
@@ -27,11 +27,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-185 | `idle_budget`: realistic home (`~/.claude/settings.json`, `~/.codex/config.toml`) + empty-home control, busiest threads named; budget still red | 2026-12-05 |
 | T-194 | daemon: `alerts.no_egress` / `up --no-egress` gates every remote sink and the heartbeat, live, and `status.get` says so | 2026-12-05 |
 | T-199 | docs: ADR-0014 depth and permission profiles (Quiet / Balanced / Strict) + the `detect.preset` table | 2026-12-05 |
 | T-184 | sensors: `watch_dir` drops `Access(_)` so the config sensor's own read of `settings.json` no longer re-arms it (NEW-9) | 2026-12-05 |
 | T-198 | docs: the agent log rolls over at ~30 KB (`YYYY-MM-DD-2.md`), so a session no longer reads an 80 KB file | 2026-12-05 |
-| T-182 | sensors: both watchers block on `recv()` and `stop` wakes them — 19.8 → 8.8 context switches/s for the daemon | 2026-12-05 |
 
 ## Facts a resuming agent needs
 
@@ -72,7 +72,7 @@
 - Rule shape (T-095): rules fit as Rust + TOML; 13 of §3.1's constructs used, 9 unused. ADR-0008 accepted; T-133 does the swap.
 - Detonation (T-062): the fixture corpus replays through the four detectors (`--test detonation`); §9's upload/model switch have no scenario yet.
 - Audits (2026-12-04): every Verify of T-001–T-044 and the 13 of T-100–T-123 exits 0 with `clippy --all-targets`; probes filed T-125 (64 KiB cap + 40 KiB events → 96 KiB, 1 row, `Ok`) and T-126/T-127 (non-list `any_of:`, second operator accepted).
-- Budgets: idle < 0.1 % CPU, ≤ 60 MB RSS, ≤ 0.2 wakeups/s, verdict p99 < 2 s (`docs/stack.md`).
+- Budgets: idle < 0.1 % CPU, ≤ 60 MB RSS, ≤ 0.2 wakeups/s, verdict p99 < 2 s (`docs/stack.md`). T-185's realistic-home run: 0.548 wakeups/s (empty control 0.499, Δ0.049 — watchers do not poll), CPU 0.100 %, 80.5 MB/h, RSS 9.3 MB — still red on the first three.
 
 ## Do not
 
