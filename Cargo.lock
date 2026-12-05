@@ -876,6 +876,7 @@ name = "daemon"
 version = "0.1.0"
 dependencies = [
  "alert",
+ "clap",
  "core",
  "detect",
  "inventory",

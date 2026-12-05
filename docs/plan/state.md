@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.7 audit findings + M8 redesign open · **Updated:** 2026-12-05 (T-174 done, now T-154; board 111/128)
+**Milestone:** M6.7 audit findings + M8 redesign open · **Updated:** 2026-12-05 (T-160 done, now T-154; board 112/128)
 
 ## Now
 
@@ -13,7 +13,7 @@
 
 ## Next
 
-1. T-155–T-161, T-165 after T-154. Findings and evidence: `docs/plan/audit-2026-12-05.md`. M8 redesign (Calm, dark first; T-166–T-174): T-166/T-167 can run beside the audit cards, the screen cards wait for T-154/T-156.
+1. T-155–T-159, T-161, T-165 after T-154. Findings and evidence: `docs/plan/audit-2026-12-05.md`. M8 redesign (Calm, dark first; T-166–T-174): T-166/T-167 can run beside the audit cards, the screen cards wait for T-154/T-156.
 2. Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names, full §6.4 session gating. §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
 
 ## Blocked
@@ -24,11 +24,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-160 | daemon: `--help`/`--version` answer and a bad flag is refused, without a run | 2026-12-05 |
 | T-174 | api: AI-REL-001 and AI-EXF-014 answer real remediation steps | 2026-12-05 |
 | T-164 | daemon: a snooze window hides the incident from the badge and stops the re-alert | 2026-12-05 |
 | T-163 | store/daemon: incidents are stored rows, so a restart and an eviction keep them | 2026-12-05 |
 | T-153 | alert: `minimal` replaces a path subject with its class in every remote render | 2026-12-05 |
-| T-152 | alert: the envelope's severity, confidence and privacy serialize lower case | 2026-12-05 |
 
 ## Facts a resuming agent needs
 

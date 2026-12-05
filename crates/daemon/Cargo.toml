@@ -17,6 +17,9 @@ core = { version = "0.1.0", path = "../core" }
 detect = { version = "0.1.0", path = "../detect" }
 inventory = { version = "0.1.0", path = "../inventory" }
 sensors = { version = "0.1.0", path = "../sensors" }
+# `docs/stack.md`'s CLI choice, so `--help`/`--version` and a bad flag are answered by the same
+# parser the `agenthound` binary uses (T-160).
+clap = { version = "4.6.10", features = ["derive"] }
 # `CLOCK_MONOTONIC` for `mono`: the clock every process on the machine reads, so a restart
 # continues the sequence instead of restarting it at 0 (T-145). Already in the workspace.
 libc = "0.2"
