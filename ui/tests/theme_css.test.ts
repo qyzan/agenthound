@@ -42,8 +42,18 @@ function nestedDeclarations(sheet: string): string[] {
         .map((match) => match[1]);
 }
 
+/** Theme selectors that do not start a top-level rule: written inside another rule they read as
+ * `:root :root[…]`, so they can only match a descendant of the root, never the root. */
+function themeSelectorsBelowTopLevel(sheet: string): string[] {
+    const text = stripComments(sheet);
+    return [...text.matchAll(/:root\[data-theme="[a-z]+"\]/g)]
+        .filter((match) => depthAt(text, match.index ?? 0) > 0)
+        .map((match) => match[0]);
+}
+
 /** What the window reads: the sheet in the document, `data-theme` as the shell sets it (`null` is
- * the attribute-less root a fresh window starts on). */
+ * the attribute-less root a fresh window starts on). jsdom 31 resolves custom properties, so these
+ * are the values the cascade hands the window, not the text that should produce them. */
 function resolvedVariables(theme: string | null, sheet: string = css): Record<string, string> {
     const element = document.documentElement;
     if (theme === null) element.removeAttribute("data-theme");
@@ -84,6 +94,7 @@ describe("theme_css", () => {
     it("theme_css_theme_blocks_are_top_level", () => {
         // The shape that broke the window: a block whose declarations never reach `:root`.
         expect(nestedDeclarations(css)).toEqual([]);
+        expect(themeSelectorsBelowTopLevel(css)).toEqual([]);
         for (const name of ["dark", "light"] as const) {
             for (const [property, value] of Object.entries(resolvedVariables(name))) {
                 expect(value, `${property} is empty under ${name}`).not.toBe("");
@@ -94,6 +105,12 @@ describe("theme_css", () => {
     it("theme_css_nested_theme_block_is_not_applied", () => {
         const nested = `:root {\n    :root[data-theme="dark"] {\n        --ah-ground: #141517;\n    }\n}\n`;
         expect(nestedDeclarations(nested)).toEqual(["--ah-ground"]);
+        expect(themeSelectorsBelowTopLevel(nested)).toEqual([':root[data-theme="dark"]']);
+        // An empty nested block carries no declaration for the depth sweep to see, so the selector
+        // check is what catches it.
+        expect(themeSelectorsBelowTopLevel(`:root {\n    :root[data-theme="light"] {\n    }\n}\n`)).toEqual([
+            ':root[data-theme="light"]',
+        ]);
         // And the window gets nothing back, which is what NEW-1's white page was.
         expect(resolvedVariables("dark", nested)["--ah-ground"]).toBe("");
     });
