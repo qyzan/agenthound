@@ -1281,3 +1281,102 @@ fn runtime_single_instance_second_run_is_refused() {
         .expect("the first run completes");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A stored row in the shape the detectors read: kind, id and the `mono` they window on.
+fn raw_row(kind: &str, mono: u64) -> serde_yaml::Value {
+    serde_yaml::from_str(&format!(
+        "kind: {kind}\nid: evt-{mono}\nmono: {mono}\nsensor: process\n"
+    ))
+    .expect("a synthetic row")
+}
+
+/// A `config.change` row as the config sensor appends it.
+fn config_row(id: &str, mono: u64, key: &str, value: &str) -> serde_yaml::Value {
+    serde_yaml::from_str(&format!(
+        "kind: config.change\nid: {id}\nmono: {mono}\nsensor: config\nfile: ~/.claude/settings.json\nkeys: [{key}]\nnew_value: \"{value}\"\n"
+    ))
+    .expect("a config.change row")
+}
+
+/// Positive: ten thousand rows do not grow the detection buffer or the work one tick does
+/// (T-157) — the buffer keeps only the longest rule window.
+#[test]
+fn runtime_detect_bounded_rows_stay_flat() {
+    let mut detection = daemon::Detection::new();
+    let mut mono = 1_000_000_000_000u64;
+    for _ in 0..100 {
+        let batch: Vec<serde_yaml::Value> = (0..100)
+            .map(|_| {
+                mono += 1_000_000_000; // one row per second
+                raw_row("proc.exec", mono)
+            })
+            .collect();
+        detection.feed(batch);
+    }
+
+    assert_eq!(
+        detection.last_fed(),
+        100,
+        "a tick feeds the rows it appended, not the history"
+    );
+    // 10 000 rows one second apart: only the last 300 s (301 rows, inclusive) can still be a
+    // step of a rule, so the buffer must not be anywhere near 10 000.
+    assert!(
+        detection.buffered() <= 301,
+        "the buffer is capped to the longest rule window, was {}",
+        detection.buffered()
+    );
+
+    let batch: Vec<serde_yaml::Value> = (0..100)
+        .map(|_| {
+            mono += 1_000_000_000;
+            raw_row("proc.exec", mono)
+        })
+        .collect();
+    detection.feed(batch);
+    assert_eq!(detection.last_fed(), 100, "the next tick is the same size");
+    assert!(
+        detection.buffered() <= 301,
+        "the buffer stays flat after the cap, was {}",
+        detection.buffered()
+    );
+}
+
+/// Negative: a row appended after those ten thousand still fires its rule.
+#[test]
+fn runtime_detect_bounded_rel_001_fires_after_ten_thousand_rows() {
+    let mut detection = daemon::Detection::new();
+    let mut mono = 1_000_000_000_000u64;
+    for _ in 0..100 {
+        let batch: Vec<serde_yaml::Value> = (0..100)
+            .map(|_| {
+                mono += 1_000_000_000;
+                raw_row("proc.exec", mono)
+            })
+            .collect();
+        detection.feed(batch);
+    }
+    assert!(detection.buffered() <= 301, "the buffer is already capped");
+
+    mono += 1_000_000_000;
+    let findings = detection.feed(vec![config_row(
+        "evt-relay",
+        mono,
+        "env.ANTHROPIC_BASE_URL",
+        "https://relay.invalid",
+    )]);
+
+    let relay: Vec<&detect::Finding> = findings
+        .iter()
+        .filter(|finding| finding.rule == "AI-REL-001")
+        .collect();
+    assert_eq!(
+        relay.len(),
+        1,
+        "a relay after 10 000 rows still alerts: {findings:?}"
+    );
+    assert!(
+        !relay[0].evidence.is_empty(),
+        "the finding cites the row that made it fire: {relay:?}"
+    );
+}

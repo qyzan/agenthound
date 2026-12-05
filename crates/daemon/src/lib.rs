@@ -280,23 +280,30 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     let started = Instant::now();
     let deadline = config.run_for.map(|window| started + window);
     let mut appended = 0usize;
-    // The events this run appended, in order: the stream `detect::run` sees. It is not bounded
-    // yet; a detection window is a later card, so a long run keeps its own events in memory.
-    let mut observed: Vec<Value> = Vec::new();
+    // T-157: detection owns the only history it needs (`Detection`'s window), so each tick holds
+    // nothing but the rows that tick appended.
+    let mut detection = Detection::new();
     let mut alerted: HashSet<String> = HashSet::new();
     loop {
-        appended += drain_files(&file_rx, &store, &mut observed, ipc.as_ref())?;
+        let mut tick_rows: Vec<Value> = Vec::new();
+        appended += drain_files(&file_rx, &store, &mut tick_rows, ipc.as_ref())?;
         appended += drain_processes(
             &process_rx,
             &store,
-            &mut observed,
+            &mut tick_rows,
             ipc.as_ref(),
             &mut session_pids,
         )?;
-        appended += drain_configs(&config_rx, &store, &mut observed, ipc.as_ref())?;
+        appended += drain_configs(&config_rx, &store, &mut tick_rows, ipc.as_ref())?;
         net.set_session_pids(session_pids.clone());
         drain_net(&net_rx, &mut gaps);
-        detect_into(&observed, &store, &mut alerted, &mut delivery);
+        detect_into(
+            &mut detection,
+            tick_rows,
+            &store,
+            &mut alerted,
+            &mut delivery,
+        );
         if let Some(server) = &ipc {
             server.set_status(live_status(
                 &files, &process, &configs, &net, &gaps, &posture,
@@ -675,21 +682,115 @@ fn serve_connection(
     }
 }
 
-/// Feed every stored event of this run through the shipped detectors and spool one envelope per
-/// incident.
+/// NS per millisecond: the rule data states its windows in milliseconds.
+const NS_PER_MS: u64 = 1_000_000;
+
+/// The longest window among the shipped rules (`AI-SUP-003`'s 300 s), in nanoseconds. A row older
+/// than this can no longer be a step of any rule, so detection never needs to keep it (T-157);
+/// the store still has every row.
+pub const DETECT_WINDOW_NANOS: u64 = 300_000 * NS_PER_MS;
+
+/// One run's detection state: the shipped detectors, plus the rows they could still cite.
 ///
-/// `detect::run` re-reports every firing on each tick, so an incident already spooled is skipped
-/// by its id: the next tick must not repeat an alert the delivery loop has not sent yet, while a
-/// second firing of the same rule (another file, another key, minutes later) is a new incident
-/// and must be spooled (T-150). A new incident is also written to the store's `incidents` table
-/// under the same id, so the timeline outlives the evidence rows (T-163).
+/// The detectors are stateful (`Detector::feed`), so the loop hands each tick only the rows that
+/// tick appended; the kept rows exist so an envelope can be built from the events a finding
+/// cites. Keeping them bounded matters: before T-157 every tick re-ran the detectors over every
+/// event since start, which made a long run's memory and per-tick work grow without limit.
+pub struct Detection {
+    detectors: Vec<Box<dyn detect::Detector>>,
+    window: Vec<Value>,
+    last_fed: usize,
+}
+
+impl Default for Detection {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Detection {
+    pub fn new() -> Self {
+        Self {
+            detectors: detect::shipped_detectors(),
+            window: Vec::new(),
+            last_fed: 0,
+        }
+    }
+
+    /// Feed the rows one tick appended, in stream order, and return the findings they caused.
+    pub fn feed(&mut self, rows: impl IntoIterator<Item = Value>) -> Vec<Finding> {
+        let mut findings = Vec::new();
+        let mut fed = 0usize;
+        for row in rows {
+            for detector in &mut self.detectors {
+                if let Some(finding) = detector.feed(&row) {
+                    findings.push(finding);
+                }
+            }
+            self.window.push(row);
+            fed += 1;
+        }
+        self.last_fed = fed;
+        self.trim();
+        findings
+    }
+
+    /// How many rows the last `feed` handed to the detectors: a tick's, never the buffer's.
+    pub fn last_fed(&self) -> usize {
+        self.last_fed
+    }
+
+    /// How many rows are kept for envelope lookup.
+    pub fn buffered(&self) -> usize {
+        self.window.len()
+    }
+
+    /// The kept rows, oldest first: what `envelope_from` reads a finding's evidence from.
+    pub fn events(&self) -> &[Value] {
+        &self.window
+    }
+
+    /// Drop the rows older than the longest rule window, by `mono` — the field the rules compare.
+    fn trim(&mut self) {
+        let Some(newest) = self
+            .window
+            .iter()
+            .rev()
+            .find_map(|row| row.get("mono").and_then(Value::as_u64))
+        else {
+            return;
+        };
+        let cutoff = newest.saturating_sub(DETECT_WINDOW_NANOS);
+        let keep = self
+            .window
+            .iter()
+            .position(|row| {
+                row.get("mono")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|mono| mono >= cutoff)
+            })
+            .unwrap_or(self.window.len());
+        if keep > 0 {
+            self.window.drain(..keep);
+        }
+    }
+}
+
+/// Spool one envelope per finding a tick produced.
+///
+/// An incident already spooled is skipped by its id, so a second tick never repeats an alert the
+/// delivery loop has not sent yet, while a second firing of the same rule (another file, another
+/// key, minutes later) is a new incident and is spooled (T-150). A new incident is also written to
+/// the store's `incidents` table under the same id, so the timeline outlives the evidence rows
+/// (T-163).
 fn detect_into(
-    events: &[Value],
+    detection: &mut Detection,
+    rows: Vec<Value>,
     store: &Store,
     alerted: &mut HashSet<String>,
     delivery: &mut DeliveryLoop<SinkSet>,
 ) {
-    for finding in detect::run(events) {
+    for finding in detection.feed(rows) {
         let incident_id = api::incident_id(&finding);
         if alerted.contains(&incident_id) {
             continue;
@@ -710,7 +811,7 @@ fn detect_into(
                 eprintln!("agenthoundd: triage for {incident_id} was not read: {error}");
             }
         }
-        let envelope = envelope_from(&finding, events);
+        let envelope = envelope_from(&finding, detection.events());
         match delivery.manager.spool.enqueue(envelope) {
             Ok(()) => {
                 let incident = Incident {
