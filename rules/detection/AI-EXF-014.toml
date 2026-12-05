@@ -6,6 +6,20 @@ min_bytes_out = 4096
 require_first_seen = true
 within_ms = 120000
 
+# §3.3 `suppress_if: egress.sni in allowlist.agent_endpoints` — the shipped list of endpoints
+# agents talk to by design. An upload to one of these is the agent working, not exfiltration.
+allow_endpoints = [
+  "api.anthropic.com",
+  "api.openai.com",
+  "chatgpt.com",
+  "generativelanguage.googleapis.com",
+  "api.mistral.ai",
+  "api.groq.com",
+  "api.deepseek.com",
+  "api.x.ai",
+  "openrouter.ai",
+]
+
 [meta]
 id = "AI-EXF-014"
 title = "An agent read a secret, then uploaded to a destination it had not used before"

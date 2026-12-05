@@ -48,3 +48,99 @@ fn run_does_not_invent_a_firing() {
     );
     assert_eq!(findings[0].evidence, vec!["evt-1".to_string()]);
 }
+
+/// A `file.read` of a secret in the shape the secret watcher stores (T-203).
+fn secret_read(id: &str, mono: u64) -> serde_yaml::Value {
+    serde_yaml::from_str(&format!(
+        "kind: file.read\nid: {id}\nmono: {mono}\npath: ~/.aws/credentials\nclass: secret.cloud\nreader: session\n"
+    ))
+    .expect("a file.read event")
+}
+
+/// A `net.egress` row as the net sensor stores it (T-201), attributable to a session when
+/// `family` is set.
+fn egress(
+    id: &str,
+    mono: u64,
+    family: Option<&str>,
+    dst: &str,
+    first_seen: bool,
+) -> serde_yaml::Value {
+    let agent = match family {
+        Some(family) => format!("  agent:\n    family: {family}\n"),
+        None => String::new(),
+    };
+    serde_yaml::from_str(&format!(
+        "kind: net.egress\nid: {id}\nmono: {mono}\nproc:\n  pid: 4242\n{agent}dst: \"{dst}\"\nbytes_out: 20001\nbytes_in: 0\ndst_first_seen: {first_seen}\n"
+    ))
+    .expect("a net.egress event")
+}
+
+fn exfil_findings(events: &[serde_yaml::Value]) -> Vec<detect::Finding> {
+    run(events)
+        .into_iter()
+        .filter(|finding| finding.rule == "AI-EXF-014")
+        .collect()
+}
+
+/// Positive: a session's secret read followed by its first-seen upload, inside the window.
+#[test]
+fn run_exfil_fires_on_a_session_read_then_upload() {
+    let events = [
+        secret_read("evt-1", 1_000),
+        egress("evt-2", 2_000, Some("claude-code"), "203.0.113.9:443", true),
+    ];
+
+    let findings = exfil_findings(&events);
+
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(
+        findings[0].evidence,
+        vec!["evt-1".to_string(), "evt-2".to_string()],
+        "the finding cites both halves"
+    );
+}
+
+/// Negative: §3.3's `group_by: session` — an upload with no agent in its line is not the
+/// session's egress, even with the secret read earlier.
+#[test]
+fn run_exfil_ignores_an_upload_outside_the_session() {
+    let events = [
+        secret_read("evt-1", 1_000),
+        egress("evt-2", 2_000, None, "203.0.113.9:443", true),
+    ];
+
+    assert!(
+        exfil_findings(&events).is_empty(),
+        "a socket outside the session's line carries no family"
+    );
+}
+
+/// Negative: `suppress_if: egress.sni in allowlist.agent_endpoints` — the agent talking to its
+/// own API is not exfiltration, and the read stays armed for a later upload elsewhere.
+#[test]
+fn run_exfil_suppresses_a_declared_endpoint_and_keeps_the_read_armed() {
+    let suppressed = serde_yaml::from_str(
+        "kind: net.egress\nid: evt-2\nmono: 2000\nproc:\n  pid: 4242\n  agent:\n    family: claude-code\ndst: \"203.0.113.9:443\"\nsni: api.anthropic.com\nbytes_out: 20001\nbytes_in: 0\ndst_first_seen: true\n",
+    )
+    .expect("an egress row with an sni");
+    let real = egress(
+        "evt-3",
+        3_000,
+        Some("claude-code"),
+        "198.51.100.4:8443",
+        true,
+    );
+
+    let findings = exfil_findings(&[secret_read("evt-1", 1_000), suppressed, real]);
+
+    assert_eq!(
+        findings.len(),
+        1,
+        "only the undeclared upload fires: {findings:?}"
+    );
+    assert_eq!(
+        findings[0].evidence,
+        vec!["evt-1".to_string(), "evt-3".to_string()]
+    );
+}

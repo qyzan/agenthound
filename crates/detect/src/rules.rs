@@ -172,6 +172,10 @@ pub struct SecretThenEgress {
     min_bytes_out: u64,
     require_first_seen: bool,
     within_ms: u64,
+    /// §3.3's `allowlist.agent_endpoints`: the destinations an agent talks to by design, so an
+    /// upload to one of them is not the finding.
+    #[serde(default)]
+    allow_endpoints: Vec<String>,
     /// The secret read this stream is waiting on.
     #[serde(skip)]
     armed: Option<Armed>,
@@ -195,10 +199,23 @@ impl Detector for SecretThenEgress {
             }
             "net.egress" => {
                 let armed = self.armed.as_ref()?;
+                // §3.3 `group_by: session`: both halves belong to the session. A secret read is
+                // only stored while one is open (T-203's gate), and the egress has to be
+                // attributable to it — the pid's agent family (§2). A socket outside the line
+                // carries none, so it can never complete the pair.
+                if !attributed(event) {
+                    return None;
+                }
                 if !within(mono(event)?, armed.at, self.within_ms)
                     || !first_seen(event, self.require_first_seen)
                     || number(event, "bytes_out")? < self.min_bytes_out
                 {
+                    return None;
+                }
+                // `suppress_if: egress.sni in allowlist.agent_endpoints`: the agent's own API is
+                // where its traffic is supposed to go. The read stays armed: a later upload to
+                // an endpoint that is not on the list is still the finding.
+                if self.suppressed(event) {
                     return None;
                 }
                 let mut evidence = armed.ids.clone();
@@ -209,6 +226,37 @@ impl Detector for SecretThenEgress {
             _ => None,
         }
     }
+}
+
+impl SecretThenEgress {
+    /// Whether this upload's destination is one the agent is supposed to use.
+    fn suppressed(&self, event: &Value) -> bool {
+        let host = text(event, "sni").or_else(|| text(event, "dst").map(host_of));
+        host.is_some_and(|host| {
+            self.allow_endpoints
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(host))
+        })
+    }
+}
+
+/// The host part of `dst`, which the net sensor stores as `ip:port` (`[v6]:port`).
+fn host_of(dst: &str) -> &str {
+    match dst.rsplit_once(':') {
+        Some((host, _port)) => host.trim_start_matches('[').trim_end_matches(']'),
+        None => dst,
+    }
+}
+
+/// Whether the row belongs to a session: §2 attributes an event by the family of the agent its
+/// line resolves to, and a process with no agent ancestor carries none.
+fn attributed(event: &Value) -> bool {
+    event
+        .get("proc")
+        .and_then(|proc| proc.get("agent"))
+        .and_then(|agent| agent.get("family"))
+        .and_then(Value::as_str)
+        .is_some_and(|family| !family.is_empty())
 }
 
 // ---------------------------------------------------------------------------
