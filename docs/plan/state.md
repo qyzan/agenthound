@@ -3,27 +3,28 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-187 done — an agent's first seconds are held, stored when the dwell opens; a running agent opens a session at start; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 142/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-188 partial — the loop's wake tests pass; its idle window cannot be observed on a host with an agent running; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 142/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-188 | T-183b's loop has tests of its own: a sensor notify wakes `poll` within 50 ms, SIGTERM ends a blocked loop within 500 ms, and with no session, no spool and no digest due the loop sleeps (≤ 1 wakeup in 5 s on the loop thread) | S | todo |
+| T-200 | `proc.exec` carries `proc.agent.family` (detection-spec §1.1, §2 attribution): the exec of a registry binary names its family, and every descendant of that pid inherits it through the lineage; a process with no agent ancestor has none | S | todo |
 
 ## Next
 
-1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B (T-185–T-187 ✓, T-188) → C exfil (T-200–T-208) → D v0.1 rules (T-209–T-216) → E anti-FP (T-191, T-217–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
+1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B done (T-185–T-188) → C exfil (T-200–T-208) → C exfil (T-200–T-208) → D v0.1 rules (T-209–T-216) → E anti-FP (T-191, T-217–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
 2. The user's decisions are in backlog.md's M6.10 intro (`main` = T-182, IDLE gating kept with T-186/T-187, unprivileged-first reads, preset = depth/permission profile); do not reopen them.
 
 ## Blocked
+- **T-188's idle assertion** needs a host with no agent running: a `claude` is up here, §6.4 keeps its session open (T-187), and the loop ticks at 250 ms — 21 wakes in the 5 s window against a budget of 1. The two other `runtime_wake_` tests pass; the number is not relaxed.
 
 - **T-159 (partial):** the idle budget is red — CPU 1.348 %, 20.1 wakeups/s, ~470 MB/h against §6.9's 0.1 % / 0.2 /s / 1 MB/h. Cause: the process sensor walks `/proc` every 1 s and stores a `proc.exec` per new pid (271 of 293 rows in 31 s), plus 250 ms net sampling and the 250 ms loop. Needs a card for §6.4's IDLE gating (no session → no process/network sampling). Thresholds were not relaxed. T-091's auth prerequisite and T-091b's Codex install both cleared.
 - **T-183 (partial, 2026-12-05):** §6.4's session shipped as written except its `hook.tool_use` opener (the run loop has no hooks sensor): the `binaries` of the shipped `rules/agents/*.toml` matched against `comm` open a session, §6.7's 5 s dwell applies, 90 s of silence closes it, and outside one no non-agent exec is stored or handed to the sampler. `idle_budget`: **9.729 → 1.248 wakeups/s**, CPU **1.796 → 0.150 %** (budget 0.1), RSS 8.9 MB, disk **28.9 MB/h** (budget 1) — still red. Dominant: the run loop's 1 s wait (it polls `try_accept` and the stop flag, so it cannot block) ≈ 1.0/s, plus the process sensor's 5 s unprivileged fallback ≈ 0.2/s; both file/config watchers and the net sensor now sleep on `recv()`. Needs `poll(2)` on the ipc listener with a signal wake and the proc connector (or a slower fallback); the disk term is WAL checkpointing per append batch.
 - **T-183b (partial, 2026-12-05):** the loop no longer ticks: it blocks in `poll(2)` on the ipc listener plus a pipe that the three event sensors and the SIGTERM/SIGINT handler ring, and the only timers left are a warm session (250 ms), a spool with entries (1 s) and the next digest window. `idle_budget`: **1.397 → 0.449 wakeups/s** (budget 0.2), CPU **0.150 → 0.050 %** (now green), RSS 8.9 MB, disk **31.8 MB/h** (budget 1). Dominant: the process sensor's 5 s unprivileged procfs poll (0.2/s) plus whatever still appends rows at idle — 31.8 MB/h is ~0.45 rows/s, the same rate as the extra wakeups, so the loop is not the term anymore; a machine with no new pids or files would sit at 0.2/s. Neither is fixable without the privileged proc connector (§6.3). T-184 removed the notify self-wakeup; the release `idle_budget` after it (empty home) reads **0.848 wakeups/s, CPU 0.200 %, 48.8 MB/h** — still red.
 - **T-173 (partial):** §6 is green in both themes, but `scripts/measure-pss.sh --profile tauri` **ran and fails** on this host (DISPLAY=:0, KDE Wayland, WebKitGTK 2.52.6): window open **163.6 MB** vs 150 (162.0 on a second run), tray only frozen **120.2 MB** vs 90, closed 0.0 MB ok. It drives the spike harness, not the shipped bundle. T-092 measured 151.8 MB open on the same stack. Budget not relaxed; needs a card for the open-window footprint or a decision on the measurement.
 
-## Done (last 5)
+## Done (last 4)
 
 | ID | Task | Date |
 |---|---|---|
@@ -31,7 +32,6 @@
 | T-186 | daemon: no `proc.exit` for a process this run never recorded, and a fork's `Created` + its `Exec` fold into one `proc.exec` — idle disk 80.5 → 0.000 MB/h | 2026-12-05 |
 | T-185 | `idle_budget`: realistic home (`~/.claude/settings.json`, `~/.codex/config.toml`) + empty-home control, busiest threads named; budget still red | 2026-12-05 |
 | T-194 | daemon: `alerts.no_egress` / `up --no-egress` gates every remote sink and the heartbeat, live, and `status.get` says so | 2026-12-05 |
-| T-184 | sensors: `watch_dir` drops `Access(_)` so the config sensor's own read of `settings.json` no longer re-arms it (NEW-9) | 2026-12-05 |
 
 ## Facts a resuming agent needs
 

@@ -69,6 +69,34 @@ fn ask(socket: &Path, request: &Request) -> Response {
     serde_json::from_slice(&buf).expect("the answer is a Response")
 }
 
+/// Run `run(config)` on its own thread and hand back that thread's tid, so the test can read
+/// the loop thread's own scheduler counters instead of the whole process's (T-182's method,
+/// used by T-188).
+fn spawn_loop(config: RunConfig) -> (std::thread::JoinHandle<Result<(), String>>, i32) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let tid = unsafe { libc::syscall(libc::SYS_gettid) } as i32;
+        let _ = tx.send(tid);
+        run(&config).map(|_| ()).map_err(|error| error.to_string())
+    });
+    let tid = rx.recv().expect("the loop thread reports its tid");
+    (handle, tid)
+}
+
+/// Voluntary + nonvoluntary context switches of one thread of this process.
+fn switches(tid: i32) -> u64 {
+    let status = fs::read_to_string(format!("/proc/self/task/{tid}/status"))
+        .unwrap_or_else(|error| panic!("no status for thread {tid}: {error}"));
+    status
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("voluntary_ctxt_switches:")
+                .or_else(|| line.strip_prefix("nonvoluntary_ctxt_switches:"))
+        })
+        .map(|rest| rest.trim().parse::<u64>().unwrap_or(0))
+        .sum()
+}
+
 /// Poll until the daemon has bound its socket and published its token.
 fn wait_for_token(socket: &Path) -> String {
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -1223,6 +1251,135 @@ fn api_triage_survives_a_daemon_restart() {
         "the socket is removed on shutdown: {}",
         socket.display()
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Positive (T-188): a sensor's notify reaches the blocked loop within 50 ms — the wake pipe
+/// is what makes the loop react to an event instead of waiting for a timeout.
+#[test]
+fn runtime_wake_a_sensor_notify_reaches_the_loop_within_50ms() {
+    let dir = temp_dir("loop-notify");
+    let home = dir.join("home");
+    let file = home.join(".claude/settings.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "{\"model\":\"x\"}\n").unwrap();
+
+    let mut config = config(&dir, vec![home.join(".claude")]);
+    config.config_files = vec![file.clone()];
+    config.run_for = Some(Duration::from_millis(3_000));
+
+    let (runner, tid) = spawn_loop(config);
+    // Let the watchers arm on the directory before the write that must wake the loop.
+    std::thread::sleep(Duration::from_millis(600));
+    let before = switches(tid);
+
+    fs::write(&file, "{\"model\":\"y\"}\n").unwrap();
+    let deadline = Instant::now() + Duration::from_millis(50);
+    while Instant::now() < deadline && switches(tid) == before {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let woke = switches(tid) - before;
+    assert!(
+        woke >= 1,
+        "the loop did not wake within 50 ms of the sensor's notify: {woke} switches"
+    );
+
+    runner
+        .join()
+        .expect("the loop thread joins")
+        .expect("the run succeeds");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Negative (T-188): with no session, no spool entry and no digest due, the loop has nothing to
+/// do — it blocks in `poll(2)` and does not tick, so its thread takes at most one context switch
+/// in five seconds.
+#[test]
+fn runtime_wake_an_idle_loop_with_nothing_due_stays_asleep() {
+    let dir = temp_dir("loop-idle");
+    let home = dir.join("home");
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::create_dir_all(home.join(".codex")).unwrap();
+    fs::write(home.join(".claude/settings.json"), "{\"model\":\"x\"}\n").unwrap();
+    fs::write(
+        home.join(".codex/config.toml"),
+        "sandbox_mode = \"workspace-write\"\n",
+    )
+    .unwrap();
+
+    let mut config = config(&dir, Vec::new());
+    config.run_for = Some(Duration::from_millis(9_000));
+
+    let (runner, tid) = spawn_loop(config);
+    // Let the sensors settle; the loop is blocked by now.
+    std::thread::sleep(Duration::from_millis(1_000));
+    let before = switches(tid);
+    std::thread::sleep(Duration::from_secs(5));
+    let woke = switches(tid) - before;
+    assert!(
+        woke <= 1,
+        "an idle loop with nothing due woke {woke} times in 5 s (the budget is one). A host 
+         with an agent already running is not idle: §6.4 keeps that session open and the loop 
+         ticks at 250 ms (T-187), which is ~20 wakes in this window"
+    );
+
+    runner
+        .join()
+        .expect("the loop thread joins")
+        .expect("the run succeeds");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Positive (T-188): SIGTERM ends a blocked loop within 500 ms — the handler rings the same
+/// wake pipe the sensors use.
+#[test]
+fn runtime_wake_sigterm_ends_a_blocked_loop_within_500ms() {
+    let dir = temp_dir("loop-sigterm");
+    let socket = dir.join("daemon.sock");
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_agenthoundd"))
+        .env("HOME", &home)
+        .env("XDG_DATA_HOME", dir.join("data"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("AGENTHOUNDD_SOCKET", &socket)
+        .env_remove("AGENTHOUNDD_RUN_MS")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn agenthoundd");
+    let _ = wait_for_token(&socket);
+    // Let the loop reach its blocking `poll`.
+    std::thread::sleep(Duration::from_millis(500));
+
+    let began = Instant::now();
+    let rc = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    assert_eq!(rc, 0, "kill(SIGTERM) failed");
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let status = loop {
+        match child.try_wait().expect("try_wait") {
+            Some(status) => break status,
+            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the daemon did not stop on SIGTERM");
+            }
+        }
+    };
+    let took = began.elapsed();
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "SIGTERM is a clean stop: {status:?}"
+    );
+    assert!(
+        took < Duration::from_millis(500),
+        "a blocked loop took {took:?} to end on SIGTERM (budget 500 ms)"
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }
 
