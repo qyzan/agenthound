@@ -1678,3 +1678,77 @@ fn e2e_inv_003_shadow_agents_ignored_is_silent() {
     let _ = child.wait();
     let _ = fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// T-218 — §6's dedupe: the same relay written back is one incident
+// ---------------------------------------------------------------------------
+
+fn write_endpoint(home: &Path, value: &str) {
+    fs::write(
+        home.join(".claude").join("settings.json"),
+        format!("{{\"model\":\"x\",\"env\":{{\"ANTHROPIC_BASE_URL\":\"{value}\"}}}}\n"),
+    )
+    .expect("write the endpoint");
+}
+
+/// Positive and negative in one run: relay A, the vendor, relay A again, then relay B — one
+/// incident per destination, not one per write.
+#[test]
+fn e2e_dedupe_a_relay_relapse_is_one_alert() {
+    let dir = temp_dir("dedupe");
+    let daemon = Daemon::start_with(&dir, 26_000, |_| {});
+    {
+        let home = daemon.home.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            write_endpoint(&home, "https://relay-a.invalid");
+            std::thread::sleep(Duration::from_secs(4));
+            write_endpoint(&home, "https://api.anthropic.com/");
+            std::thread::sleep(Duration::from_secs(4));
+            write_endpoint(&home, "https://relay-a.invalid");
+            std::thread::sleep(Duration::from_secs(4));
+            write_endpoint(&home, "https://relay-b.invalid");
+        });
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(24);
+    while inv_lines(&daemon, "AI-REL-001").len() < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "expected two incidents, got {:?}",
+            inv_lines(&daemon, "AI-REL-001")
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Give a suppressed third write the chance to appear before counting.
+    std::thread::sleep(Duration::from_secs(3));
+
+    let lines = inv_lines(&daemon, "AI-REL-001");
+    assert_eq!(
+        lines.len(),
+        2,
+        "relay A twice is one incident, relay B is its own: {lines:?}"
+    );
+    // The suppressed write really happened: relay A is stored twice, once per write.
+    let relay_a_rows = rows_of(&dir, agenthound_core::event::EventKind::ConfigChange)
+        .iter()
+        // `new_value`, not any mention: relay B's row names relay A as the old value.
+        .filter(|row| {
+            serde_json::to_string(row)
+                .expect("row to json")
+                .contains("\"new_value\":\"https://relay-a.invalid\"")
+        })
+        .count();
+    assert_eq!(
+        relay_a_rows, 2,
+        "both relay A writes are rows; only one became an incident"
+    );
+    for line in &lines {
+        let envelope: serde_yaml::Value =
+            serde_yaml::from_str(line).expect("the sink line is JSON");
+        assert_eq!(envelope["rule"]["id"].as_str(), Some("AI-REL-001"));
+        assert_eq!(envelope["tier"].as_str(), Some("D2"));
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

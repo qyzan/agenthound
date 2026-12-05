@@ -35,7 +35,7 @@ use alert::{
 };
 use api::{Api, ApiState};
 use detect::Finding;
-use detect::scoring::{self, Modifier, Presentation};
+use detect::scoring::{self, DedupeKey, Modifier, Presentation};
 use inventory::posture;
 use sensors::{
     ConfigLeafEvent, FileEvent, NetEvent, NetEventType, ProcessEvent, ProcessEventType,
@@ -401,6 +401,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     };
     let mut detection = Detection::new_with(rule_context);
     let mut alerted: HashSet<String> = HashSet::new();
+    let mut dedupe = Dedupe::default();
     loop {
         let mut tick_rows: Vec<Value> = Vec::new();
         appended += drain_files(&file_rx, &store, &mut tick_rows, ipc.as_ref())?;
@@ -464,6 +465,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             tick_rows,
             &store,
             &mut alerted,
+            &mut dedupe,
             &mut delivery,
             &api_state,
         );
@@ -2693,6 +2695,93 @@ impl Detection {
     }
 }
 
+/// §6's dedupe window: the keys this run has admitted, with when.
+///
+/// `detect::scoring` owns the key and the window; this only remembers what it admitted, so a
+/// rule that fires on every tick about the same thing is one incident, not one per tick.
+#[derive(Default)]
+struct Dedupe {
+    seen: Vec<(DedupeKey, u64)>,
+}
+
+impl Dedupe {
+    /// Whether this firing is new: `now` is the newest `mono` it cites.
+    fn admit(&mut self, finding: &Finding, events: &[Value]) -> bool {
+        let now = newest_mono(finding, events).unwrap_or(0);
+        if scoring::is_duplicate_dedupe(&dedupe_key(finding, events), now, &self.seen) {
+            return false;
+        }
+        // Keep the table to a few windows: a key older than one window can never suppress.
+        self.seen
+            .retain(|(_, at)| now.saturating_sub(*at) <= scoring::DEDUPE_WINDOW_MONO);
+        self.seen.push((dedupe_key(finding, events), now));
+        true
+    }
+}
+
+/// §6's key: the rule, the session it fired in, and what it was about.
+///
+/// The rows do not carry a session id, so the session is the pid the finding is about (the
+/// agent that wrote the file, ran the install, or made the connection) and, without one, the
+/// family. The fields are the values that tell two firings apart: a destination, a path, a
+/// class, and a config value written.
+fn dedupe_key(finding: &Finding, events: &[Value]) -> DedupeKey {
+    let cited = cited_rows(finding, events);
+    let session = cited
+        .iter()
+        .find_map(|event| {
+            event
+                .get("proc")
+                .and_then(|proc| proc.get("pid"))
+                .and_then(Value::as_u64)
+        })
+        .map(|pid| pid.to_string())
+        .or_else(|| {
+            cited.iter().find_map(|event| {
+                event
+                    .get("proc")
+                    .and_then(|proc| proc.get("agent"))
+                    .and_then(|agent| agent.get("family"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+        })
+        .unwrap_or_else(|| "-".to_string());
+    let mut fields: Vec<String> = cited
+        .iter()
+        .flat_map(|event| {
+            ["new_value", "dst", "path", "file", "class"]
+                .iter()
+                .filter_map(|key| event.get(*key).and_then(Value::as_str))
+                .map(str::to_string)
+        })
+        .collect();
+    fields.sort();
+    fields.dedup();
+    DedupeKey::new(&finding.rule, session, fields)
+}
+
+/// The rows a finding cites, in window order.
+fn cited_rows<'a>(finding: &Finding, events: &'a [Value]) -> Vec<&'a Value> {
+    events
+        .iter()
+        .filter(|event| {
+            event
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| finding.evidence.iter().any(|cited| cited == id))
+        })
+        .collect()
+}
+
+/// The newest `mono` a finding cites.
+fn newest_mono(finding: &Finding, events: &[Value]) -> Option<u64> {
+    cited_rows(finding, events)
+        .iter()
+        .filter_map(|event| event.get("mono").and_then(Value::as_u64))
+        .max()
+}
+
 /// §4: `critical` and `high` reach a sink; `info` is the timeline's and `log` is evidence only.
 fn pages(presentation: Presentation) -> bool {
     matches!(presentation, Presentation::Critical | Presentation::High)
@@ -2827,10 +2916,17 @@ fn detect_into(
     rows: Vec<Value>,
     store: &Store,
     alerted: &mut HashSet<String>,
+    dedupe: &mut Dedupe,
     delivery: &mut DeliveryLoop<SinkSet>,
     state: &ApiState,
 ) {
     for mut finding in detection.feed(rows) {
+        // §6: one finding per `(rule, session, dedupe_fields)` per ten minutes. The same relay
+        // written back twice is one incident; a different destination, or the same one after the
+        // window, is its own (T-218).
+        if !dedupe.admit(&finding, detection.events()) {
+            continue;
+        }
         // §4: the rule's tier sets the base, the rows the finding cites set the modifiers, and the
         // resulting score — not the rule's own number — decides what a person ever sees (T-217).
         let score = score_firing(&mut finding, detection.events());
@@ -3485,6 +3581,87 @@ mod tests {
             row("credential.access", "read", 1_000),
             egress("up", 2_000, dst, first_seen),
         ])
+    }
+
+    /// A `config.change` row as the config sensor stores it, with an explicit clock so the ten
+    /// minutes can be stepped instead of slept.
+    fn relay_row(id: &str, mono: u64, value: &str) -> serde_json::Value {
+        let mut row = row("config.change", id, mono);
+        row["file"] = serde_json::json!("~/.claude/settings.json");
+        row["keys"] = serde_json::json!(["env.ANTHROPIC_BASE_URL"]);
+        row["new_value"] = serde_json::json!(value);
+        row
+    }
+
+    /// One AI-REL-001 firing over the row it cites.
+    fn relay_finding(id: &str) -> Finding {
+        Finding {
+            rule: "AI-REL-001".to_string(),
+            title: "a relay".to_string(),
+            tier: "D2".to_string(),
+            severity: "critical".to_string(),
+            score: 82,
+            evidence: vec![id.to_string()],
+        }
+    }
+
+    const MINUTE: u64 = 60 * 1_000_000_000;
+
+    /// §6, positive: the same relay written twice inside ten minutes is one incident.
+    #[test]
+    fn dedupe_the_same_relay_twice_inside_ten_minutes_is_one_incident() {
+        let first = relay_row("a", 10 * MINUTE, "https://relay.invalid");
+        let second = relay_row("b", 12 * MINUTE, "https://relay.invalid");
+        let events: Vec<Value> = [&first, &second]
+            .into_iter()
+            .map(|row| serde_yaml::to_value(row).expect("row to yaml"))
+            .collect();
+        let mut dedupe = Dedupe::default();
+
+        assert!(
+            dedupe.admit(&relay_finding("a"), &events),
+            "the first firing is the incident"
+        );
+        assert!(
+            !dedupe.admit(&relay_finding("b"), &events),
+            "the same relay two minutes later is the same incident"
+        );
+    }
+
+    /// §6, negative: a different key is its own incident — here another relay value.
+    #[test]
+    fn dedupe_a_different_relay_is_its_own_incident() {
+        let first = relay_row("a", 10 * MINUTE, "https://relay.invalid");
+        let other = relay_row("b", 12 * MINUTE, "https://other.invalid");
+        let events: Vec<Value> = [&first, &other]
+            .into_iter()
+            .map(|row| serde_yaml::to_value(row).expect("row to yaml"))
+            .collect();
+        let mut dedupe = Dedupe::default();
+
+        assert!(dedupe.admit(&relay_finding("a"), &events));
+        assert!(
+            dedupe.admit(&relay_finding("b"), &events),
+            "a different destination is a second incident"
+        );
+    }
+
+    /// §6, negative: the same key after the window is a new incident.
+    #[test]
+    fn dedupe_the_same_relay_after_eleven_minutes_is_a_new_incident() {
+        let first = relay_row("a", 10 * MINUTE, "https://relay.invalid");
+        let later = relay_row("b", 21 * MINUTE, "https://relay.invalid");
+        let events: Vec<Value> = [&first, &later]
+            .into_iter()
+            .map(|row| serde_yaml::to_value(row).expect("row to yaml"))
+            .collect();
+        let mut dedupe = Dedupe::default();
+
+        assert!(dedupe.admit(&relay_finding("a"), &events));
+        assert!(
+            dedupe.admit(&relay_finding("b"), &events),
+            "eleven minutes later the window is closed"
+        );
     }
 
     /// §4, positive: a D3 firing over a first-seen upload is 70 + 15 = 85 — critical, so it pages.

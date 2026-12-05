@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-217 done — the runtime scores every firing from §4's tier base and its rows, and `info`/`log` never reach a sink; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 161/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-218 done — §6's ten-minute dedupe runs in the loop, so one relay written back twice is one incident; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 162/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-218 | Dedupe (§6): one finding per `(rule, session, dedupe_fields)` per 10 minutes, using `detect::scoring` dedupe; T-150's one-incident-per-firing stays for distinct keys | S | todo |
+| T-219 | **Spec card (docs only).** Where §6's allowlist lives: a destination/path entry with a mandatory reason, who added it and when; stored in the store and edited through §5's `allowlist.add`/`allowlist.list`, audited as an event | S | todo |
 
 ## Next
 
-1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B done (T-185–T-188) → C exfil (T-200 ✓, T-201 ✓, T-202 ✓, T-203 ✓, T-204 ⚠️, T-205 ✓, T-206 ✓, T-207 ✓, T-208 ✓, T-209 ✓, T-210 ✓, T-211 ✓, T-212 ✓, T-213 ✓, T-214 ✓, T-215 ✓, T-216 ✓) → D v0.1 rules → E anti-FP (T-191 ✓, T-217 ✓, T-218–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
+1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B done (T-185–T-188) → C exfil (T-200 ✓, T-201 ✓, T-202 ✓, T-203 ✓, T-204 ⚠️, T-205 ✓, T-206 ✓, T-207 ✓, T-208 ✓, T-209 ✓, T-210 ✓, T-211 ✓, T-212 ✓, T-213 ✓, T-214 ✓, T-215 ✓, T-216 ✓) → D v0.1 rules → E anti-FP (T-191 ✓, T-217 ✓, T-218 ✓, T-219–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
 2. The user's decisions are in backlog.md's M6.10 intro (`main` = T-182, IDLE gating kept with T-186/T-187, unprivileged-first reads, preset = depth/permission profile); do not reopen them.
 
 ## Blocked
@@ -27,8 +27,8 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-218 | daemon: `detect_into` asks §6's dedupe — `(rule, session, fields)` over `detect::scoring`'s key and ten-minute window — before scoring or spooling, so a relay written back twice is one incident | 2026-12-05 |
 | T-217 | daemon: every firing is scored at runtime — §4's tier base plus the modifiers its rows earn, capped ±40 — and the band decides: critical/high page and are stored, info is the timeline's, log is evidence only | 2026-12-05 |
-| T-191 | detect: AI-REL-001 reduces an endpoint to scheme+host+port (case-folded, path and trailing `/` ignored), so the vendor spelled with a path is the vendor while a lookalike host, another scheme or port still fires | 2026-12-05 |
 | T-215 | detect+daemon: AI-INV-001 (D4/45, D2/82 after an install in the same window) and AI-INV-003 (D2/82, family absent from `inventory.allow`; `shadow_agents = "ignore"` silences it); both rules read the decision from a new `RuleContext` | 2026-12-05 |
 | T-214 | detect+daemon: AI-CAN-002 fires on a `hook.tool_use` whose URL host carries a marker (D2/85, one alert per session and marker); `hook.event` rows now reach the detectors, which they never did | 2026-12-05 |
 
