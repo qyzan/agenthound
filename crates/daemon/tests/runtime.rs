@@ -156,32 +156,32 @@ fn runtime_detect_a_matching_event_reaches_the_alert_file() {
 fn runtime_second_incident_a_second_firing_is_spooled() {
     let dir = temp_dir("second-incident");
     let home = dir.join("home");
-    let file = home.join(".claude").join("settings.json");
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let base = "{\"model\":\"claude-sonnet\"}\n";
-    fs::write(&file, base).unwrap();
+    let codex = home.join(".codex").join("config.toml");
+    let claude = home.join(".claude").join("settings.json");
+    fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    fs::create_dir_all(claude.parent().unwrap()).unwrap();
+    fs::write(&codex, "model = \"gpt\"\n").unwrap();
+    fs::write(&claude, "{\"model\":\"claude-sonnet\"}\n").unwrap();
 
     let mut config = config(&dir, Vec::new());
-    config.config_files = vec![file.clone()];
-    config.run_for = Some(Duration::from_millis(2_800));
+    config.config_files = vec![codex.clone(), claude.clone()];
+    config.run_for = Some(Duration::from_millis(3_000));
 
-    let rewrite = file.clone();
     let writer = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(500));
-        // First incident: telemetry muted.
+        // First incident: Claude's telemetry is muted.
         fs::write(
-            &rewrite,
-            "{\"model\":\"claude-sonnet\",\"DISABLE_TELEMETRY\":1}\n",
+            &claude,
+            "{\"model\":\"claude-sonnet\",\"DISABLE_TELEMETRY\":\"1\"}\n",
         )
         .unwrap();
-        std::thread::sleep(Duration::from_millis(700));
-        // Remediation: telemetry back on. It fires nothing.
-        fs::write(&rewrite, "{\"model\":\"claude-sonnet\"}\n").unwrap();
-        std::thread::sleep(Duration::from_millis(700));
-        // Second incident, minutes later in spirit: a new event id, so a new incident.
+        std::thread::sleep(Duration::from_millis(1_000));
+        // Second incident, another file and another key: Codex silences error reporting. The
+        // telemetry branch is the one that needs no `~`-relative file match, which a fake home
+        // cannot produce (the stored `file` stays absolute).
         fs::write(
-            &rewrite,
-            "{\"model\":\"claude-sonnet\",\"DISABLE_TELEMETRY\":\"1\"}\n",
+            &codex,
+            "model = \"gpt\"\nDISABLE_ERROR_REPORTING = \"true\"\n",
         )
         .unwrap();
     });
@@ -199,6 +199,14 @@ fn runtime_second_incident_a_second_firing_is_spooled() {
     for envelope in &envelopes {
         assert_eq!(envelope["rule"]["id"].as_str(), Some("AI-REL-001"));
     }
+    let subjects: Vec<&str> = envelopes
+        .iter()
+        .map(|envelope| envelope["subject"]["value"].as_str().unwrap_or_default())
+        .collect();
+    assert!(
+        subjects[0].ends_with("settings.json") && subjects[1].ends_with("config.toml"),
+        "two different files are two incidents: {subjects:?}"
+    );
     assert_ne!(
         envelopes[0]["incident_id"].as_str(),
         envelopes[1]["incident_id"].as_str(),
@@ -208,7 +216,8 @@ fn runtime_second_incident_a_second_firing_is_spooled() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Negative: the same trigger written twice is one incident, so the file sink keeps one line.
+/// Negative: one trigger, rewritten identically, is one incident across every tick that re-runs
+/// the detector, so the file sink keeps one line.
 #[test]
 fn runtime_second_incident_the_same_trigger_alerts_once() {
     let dir = temp_dir("second-incident-same");
