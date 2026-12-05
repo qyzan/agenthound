@@ -313,3 +313,34 @@ fn ipc_events_subscribe_coalescing() {
     // flush_if_ready may or may not fire; ensure flush works
     let _ = c2.flush();
 }
+
+/// T-165: a socket that answers belongs to a live daemon, so a second bind refuses it and leaves
+/// the path alone; a path nothing answers on is a crashed run's leftover, and is reclaimed.
+#[test]
+fn ipc_bind_refuses_a_live_socket_and_reclaims_a_stale_one() {
+    let dir = std::env::temp_dir().join(format!(
+        "agenthound-ipc-single-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("live.sock");
+
+    let server = IpcServer::bind(&path).unwrap();
+    let second = IpcServer::bind_with_token(&path, SessionToken::new()).err();
+    assert!(
+        matches!(second, Some(IpcError::AlreadyRunning)),
+        "a live socket is refused, not taken: {second:?}"
+    );
+    assert!(path.exists(), "the live daemon keeps its socket");
+
+    // Dropping without `remove_socket` is what a crash leaves behind.
+    drop(server);
+    let recovered = IpcServer::bind(&path).expect("a stale socket path is reclaimed");
+    recovered.remove_socket();
+    assert!(!path.exists(), "the reclaiming daemon removes its socket");
+    let _ = std::fs::remove_dir_all(&dir);
+}

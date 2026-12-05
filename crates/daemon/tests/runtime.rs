@@ -1171,3 +1171,113 @@ fn api_triage_survives_a_daemon_restart() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Positive: SIGTERM ends a real `agenthoundd` the way the deadline does — exit 0, and neither
+/// the socket nor its token file is left behind for the next run to trip over (T-165).
+#[test]
+fn runtime_single_instance_sigterm_removes_socket_and_token() {
+    let dir = temp_dir("single-instance-sigterm");
+    let socket = dir.join("daemon.sock");
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_agenthoundd"))
+        .env("HOME", &home)
+        .env("XDG_DATA_HOME", dir.join("data"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("AGENTHOUNDD_SOCKET", &socket)
+        .env_remove("AGENTHOUNDD_RUN_MS")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn agenthoundd");
+
+    let token = wait_for_token(&socket);
+    assert!(!token.is_empty(), "the run published a token");
+    let token_file = agenthound_core::ipc::token_path(&socket);
+    assert!(token_file.exists(), "the token file is next to the socket");
+
+    let rc = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    assert_eq!(
+        rc,
+        0,
+        "kill(SIGTERM) failed: {}",
+        std::io::Error::last_os_error()
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        match child.try_wait().expect("try_wait") {
+            Some(status) => break status,
+            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the daemon did not stop on SIGTERM");
+            }
+        }
+    };
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "SIGTERM is a clean stop, not a failure: {status:?}"
+    );
+    assert!(
+        !socket.exists(),
+        "the socket is removed on shutdown: {}",
+        socket.display()
+    );
+    assert!(
+        !token_file.exists(),
+        "the token is removed with the socket: {}",
+        token_file.display()
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Negative: a second run on a live socket is refused, and the first daemon keeps serving.
+#[test]
+fn runtime_single_instance_second_run_is_refused() {
+    let dir = temp_dir("single-instance-live");
+    let socket = dir.join("daemon.sock");
+
+    let mut first = config(&dir, Vec::new());
+    first.socket_path = Some(socket.clone());
+    first.socket_required = true;
+    first.run_for = Some(Duration::from_millis(3_000));
+    let runner = std::thread::spawn(move || run(&first));
+    let token = wait_for_token(&socket);
+
+    let other = dir.join("other");
+    fs::create_dir_all(&other).unwrap();
+    let mut second = config(&other, Vec::new());
+    second.socket_path = Some(socket.clone());
+    second.socket_required = true;
+    second.run_for = Some(Duration::from_millis(600));
+    let error = run(&second).expect_err("a second run must not take a live socket");
+    let message = error.to_string();
+    assert!(
+        message.contains("already running"),
+        "the refusal says why: {message}"
+    );
+
+    let answer = ask(
+        &socket,
+        &Request {
+            method: "status.get".to_string(),
+            token: Some(token),
+            args: None,
+        },
+    );
+    assert!(
+        answer.ok,
+        "the first daemon still answers after the refused second run: {answer:?}"
+    );
+
+    runner
+        .join()
+        .expect("the daemon thread joins")
+        .expect("the first run completes");
+    let _ = fs::remove_dir_all(&dir);
+}

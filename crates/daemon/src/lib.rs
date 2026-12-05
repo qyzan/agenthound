@@ -182,6 +182,10 @@ pub struct RunReport {
 /// Start the sensors, append what they emit, and drive the delivery loop until `run_for`
 /// elapses (or forever when it is `None`).
 pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
+    // A stop request is process-wide, so the flag is cleared for this run and the handlers are
+    // installed once (T-165).
+    clear_stop_request();
+    install_stop_handlers();
     let store = Store::open(&config.store_path).map_err(|error| RuntimeError::Store {
         path: config.store_path.clone(),
         error,
@@ -300,7 +304,9 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         // check off (digest batching does not depend on it).
         delivery.tick(elapsed, None);
 
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        // SIGTERM/SIGINT leave the loop the same way the deadline does, so the shutdown below
+        // removes the socket and its token (T-165).
+        if stop_requested() || deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             break;
         }
         std::thread::sleep(TICK);
@@ -316,6 +322,40 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         server.remove_socket();
     }
     Ok(RunReport { appended })
+}
+
+/// Set by the SIGTERM/SIGINT handlers, read once per tick.
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static STOP_HANDLERS: std::sync::Once = std::sync::Once::new();
+
+/// Only an atomic store: the handler runs between any two instructions of the loop, so it may
+/// not allocate, lock or print (signal-safety).
+extern "C" fn on_stop_signal(_signal: libc::c_int) {
+    STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Install the handlers once per process: `kill` and `systemctl stop` must end the loop the way
+/// the deadline does, so the socket and token are removed (T-165). `SA_RESTART` keeps an
+/// interrupted `accept`/`read` from surfacing as an error; the loop notices the flag on its next
+/// tick anyway.
+fn install_stop_handlers() {
+    STOP_HANDLERS.call_once(|| unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_stop_signal as *const () as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut());
+        libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut());
+    });
+}
+
+/// Whether SIGTERM/SIGINT asked this process to stop.
+pub fn stop_requested() -> bool {
+    STOP.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn clear_stop_request() {
+    STOP.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// One event per observation: the file sensor reports a path once and on each stamp change.

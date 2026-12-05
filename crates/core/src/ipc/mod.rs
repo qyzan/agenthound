@@ -21,6 +21,8 @@ pub enum IpcError {
     Token,
     Protocol,
     NotOwner,
+    /// Another process answered on the socket: one daemon per socket (T-165).
+    AlreadyRunning,
 }
 
 impl std::fmt::Display for IpcError {
@@ -31,6 +33,10 @@ impl std::fmt::Display for IpcError {
             Self::Token => write!(f, "invalid session token"),
             Self::Protocol => write!(f, "protocol error"),
             Self::NotOwner => write!(f, "peer uid does not match daemon owner"),
+            Self::AlreadyRunning => write!(
+                f,
+                "another daemon is already running on this socket; stop it before starting another"
+            ),
         }
     }
 }
@@ -207,7 +213,15 @@ impl IpcServer {
     pub fn bind_with_token(path: impl AsRef<Path>, token: SessionToken) -> Result<Self, IpcError> {
         let path = path.as_ref().to_path_buf();
         if path.exists() {
-            let _ = fs::remove_file(&path);
+            // A path that answers belongs to a live daemon: refuse it instead of unlinking it, so
+            // two runs never take turns on one socket and append to one store (T-165). A refused
+            // connect is a path a dead run left behind, and removing it is the recovery.
+            match UnixStream::connect(&path) {
+                Ok(_) => return Err(IpcError::AlreadyRunning),
+                Err(_) => {
+                    let _ = fs::remove_file(&path);
+                }
+            }
         }
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
