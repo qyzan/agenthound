@@ -12,7 +12,7 @@
 
 mod api;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -66,6 +66,10 @@ const SESSION_SILENCE: Duration = Duration::from_secs(90);
 
 /// How many pids the net sampler walks: a session's set, never the whole process table (§6.4).
 const NET_SESSION_MAX: usize = 64;
+
+/// How many recorded execs keep their exit eligible (T-186). Bounded: one idle run records none,
+/// and a session records the processes it holds, never the process table.
+const STORED_EXECS_MAX: usize = 512;
 
 /// Agent config directories, relative to `$HOME`, that `sensor-file` watches.
 const WATCH_DIRS: [&str; 5] = [".claude", ".codex", ".cursor", ".gemini", ".aider"];
@@ -311,6 +315,9 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     net.start();
     let mut session_pids: Vec<u32> = Vec::new();
     let mut session = Session::default();
+    // T-186: `(pid, start time)` of every process this run stored an exec for, so an exit is a
+    // row only for one of them and a fork's `Created` and its `Exec` fold into one row.
+    let mut stored_execs: VecDeque<(u32, u64)> = VecDeque::new();
     // The sampler is told only when its set actually changes: every call pings the sensor awake.
     let mut sampled: Vec<u32> = Vec::new();
     let agent_binaries = agent_binaries();
@@ -351,6 +358,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             &mut session_pids,
             &mut session,
             &agent_binaries,
+            &mut stored_execs,
         )?;
         appended += drain_configs(&config_rx, &store, &mut tick_rows, ipc.as_ref())?;
         // §6.4: the sampler walks a session's pids, and nothing while the session is closed.
@@ -505,15 +513,25 @@ mod idle_gating_tests {
         names.iter().map(|name| (*name).to_string()).collect()
     }
 
-    fn exec(pid: u32, comm: &str) -> ProcessEvent {
+    fn process(
+        pid: u32,
+        comm: &str,
+        start_time: u64,
+        event_type: ProcessEventType,
+    ) -> ProcessEvent {
         ProcessEvent {
             pid,
             ppid: 1,
             comm: comm.to_string(),
             state: sensors::ProcessState::Running,
-            event_type: ProcessEventType::Exec,
+            event_type,
             timestamp: Instant::now(),
+            start_time,
         }
+    }
+
+    fn exec(pid: u32, comm: &str) -> ProcessEvent {
+        process(pid, comm, 0, ProcessEventType::Exec)
     }
 
     /// §6.7: a one-shot agent command must not open a session, and §6.4: a closed one stays warm
@@ -565,6 +583,7 @@ mod idle_gating_tests {
         let mut session = Session::default();
         let agents = agent_set(&["claude"]);
         let mut pids: Vec<u32> = Vec::new();
+        let mut execs: VecDeque<(u32, u64)> = VecDeque::new();
         let mut rows: Vec<Value> = Vec::new();
 
         tx.send(exec(41, "claude")).unwrap();
@@ -577,6 +596,7 @@ mod idle_gating_tests {
             &mut pids,
             &mut session,
             &agents,
+            &mut execs,
         )
         .unwrap();
 
@@ -592,6 +612,118 @@ mod idle_gating_tests {
             Some(41),
             "only the agent's exec is in the store"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T-186: a fork and the exec that follows it are one process, so they are one row — the
+    /// image it ended up as, not the one it was cloned from.
+    #[test]
+    fn idle_gating_folds_a_forks_created_and_its_exec_into_one_row() {
+        let dir = std::env::temp_dir().join(format!("ah-idle-fold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(dir.join("events.db")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut session = Session::default();
+        let agents = agent_set(&["claude"]);
+        let mut pids: Vec<u32> = Vec::new();
+        let mut execs: VecDeque<(u32, u64)> = VecDeque::new();
+        let mut rows: Vec<Value> = Vec::new();
+
+        // A warm session (the agent outlived the dwell), then a tool it runs is forked
+        // (`Created`) and execs (`Exec`) — the same pid and start time, two events.
+        session.note_agent(60, Instant::now() - Duration::from_secs(10));
+        tx.send(process(61, "bash", 900, ProcessEventType::Created))
+            .unwrap();
+        tx.send(process(61, "python", 900, ProcessEventType::Exec))
+            .unwrap();
+        let appended = drain_processes(
+            &rx,
+            &store,
+            &mut rows,
+            None,
+            &mut pids,
+            &mut session,
+            &agents,
+            &mut execs,
+        )
+        .unwrap();
+
+        assert_eq!(
+            appended, 1,
+            "a Created and the Exec that replaces it are one row"
+        );
+        let stored = store.read_all().unwrap();
+        let forked = stored
+            .iter()
+            .filter(|event| event.proc.as_ref().is_some_and(|proc| proc.pid == 61))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            forked.len(),
+            1,
+            "a Created and the Exec that replaces it are one exec, not two rows"
+        );
+        assert_eq!(
+            forked[0].proc.as_ref().unwrap().cmdline,
+            vec!["python".to_string()],
+            "the row carries the image the process exec'd, not the one it was cloned from"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T-186 (negative): an exit is a row only for a process this run recorded an exec for; the
+    /// contrast half shows the same exit stored once its exec is.
+    #[test]
+    fn idle_gating_stores_no_exit_for_a_process_it_never_recorded() {
+        let dir = std::env::temp_dir().join(format!("ah-idle-exit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(dir.join("events.db")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut session = Session::default();
+        let agents = agent_set(&["claude"]);
+        let mut pids: Vec<u32> = Vec::new();
+        let mut execs: VecDeque<(u32, u64)> = VecDeque::new();
+        let mut rows: Vec<Value> = Vec::new();
+
+        tx.send(process(70, "bash", 700, ProcessEventType::Exited))
+            .unwrap();
+        let appended = drain_processes(
+            &rx,
+            &store,
+            &mut rows,
+            None,
+            &mut pids,
+            &mut session,
+            &agents,
+            &mut execs,
+        )
+        .unwrap();
+        assert_eq!(appended, 0, "a stranger's exit is nothing to record");
+        assert!(
+            store.read_all().unwrap().is_empty(),
+            "no row for a process nothing recorded"
+        );
+
+        tx.send(exec(71, "claude")).unwrap();
+        tx.send(process(71, "claude", 0, ProcessEventType::Exited))
+            .unwrap();
+        let appended = drain_processes(
+            &rx,
+            &store,
+            &mut rows,
+            None,
+            &mut pids,
+            &mut session,
+            &agents,
+            &mut execs,
+        )
+        .unwrap();
+        assert_eq!(
+            appended, 2,
+            "the recorded process's own exit is a row, as before"
+        );
+        assert_eq!(store.read_all().unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -713,14 +845,25 @@ fn drain_processes(
     session_pids: &mut Vec<u32>,
     session: &mut Session,
     agent_binaries: &HashSet<String>,
+    stored_execs: &mut VecDeque<(u32, u64)>,
 ) -> Result<usize, RuntimeError> {
-    let mut appended = 0;
+    let mut queued: Vec<ProcessEvent> = Vec::new();
     while let Ok(event) = rx.try_recv() {
         let now = Instant::now();
         match event.event_type {
             ProcessEventType::Exited | ProcessEventType::Signaled => {
                 session_pids.retain(|pid| *pid != event.pid);
                 session.note_exit(event.pid);
+                // T-186: an exit is a row only for a process this run recorded an exec for. A
+                // stranger's exit at IDLE used to be stored on every 5 s tick, which is the
+                // 20–46 MB/h disk term the audit found.
+                let Some(index) = stored_execs
+                    .iter()
+                    .position(|(pid, start)| *pid == event.pid && *start == event.start_time)
+                else {
+                    continue;
+                };
+                stored_execs.remove(index);
             }
             _ => {
                 // §6.4: an agent binary opens the session. Outside one, a non-agent exec is not
@@ -741,8 +884,31 @@ fn drain_processes(
                     }
                     session_pids.push(event.pid);
                 }
+                // T-186: one exec is one row. The sensor reports a fork as `Created` and then
+                // the `Exec` that replaces the child's image, both for the same (pid, start
+                // time); the later event supersedes the held one, and a repeat in a later tick
+                // is dropped.
+                let key = (event.pid, event.start_time);
+                if let Some(held) = queued.iter_mut().find(|held| {
+                    is_exec(&held.event_type) && held.pid == key.0 && held.start_time == key.1
+                }) {
+                    *held = event;
+                    continue;
+                }
+                if stored_execs.contains(&key) {
+                    continue;
+                }
+                if stored_execs.len() >= STORED_EXECS_MAX {
+                    stored_execs.pop_front();
+                }
+                stored_execs.push_back(key);
             }
         }
+        queued.push(event);
+    }
+
+    let mut appended = 0;
+    for event in queued {
         let id = store
             .append(&process_event(&event))
             .map_err(|error| RuntimeError::Append { error })?;
@@ -750,6 +916,14 @@ fn drain_processes(
         appended += 1;
     }
     Ok(appended)
+}
+
+/// The sensor's exec-side kinds: the first two report an image, the rest an exit.
+fn is_exec(event_type: &ProcessEventType) -> bool {
+    matches!(
+        event_type,
+        ProcessEventType::Created | ProcessEventType::Exec | ProcessEventType::Loaded
+    )
 }
 
 /// Collect `net.sample_gap` from the sensor: a tick that overran its window means the sampler

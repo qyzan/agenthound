@@ -12,6 +12,7 @@ fn process_event_creation() {
         state: ProcessState::Running,
         event_type: ProcessEventType::Loaded,
         timestamp: Instant::now(),
+        start_time: 0,
     };
     assert!(event.pid > 0);
     assert!(!event.comm.is_empty());

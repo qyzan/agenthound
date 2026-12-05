@@ -26,6 +26,9 @@ pub struct ProcessEvent {
     pub state: ProcessState,
     pub event_type: ProcessEventType,
     pub timestamp: Instant,
+    /// Start time in clock ticks since boot, the pid-reuse discriminator (T-186): a fork's
+    /// `Created` and the `Exec` that follows it share it, and a reused pid does not.
+    pub start_time: u64,
 }
 
 /// Process state enum.
@@ -345,6 +348,7 @@ fn event_of(info: &ProcInfo, event_type: ProcessEventType) -> ProcessEvent {
         state: info.state.clone(),
         event_type,
         timestamp: Instant::now(),
+        start_time: info.start_time,
     }
 }
 
@@ -356,6 +360,7 @@ fn exited_event(pid: &u32, known: &Lineage) -> ProcessEvent {
         state: ProcessState::Dead,
         event_type: ProcessEventType::Exited,
         timestamp: Instant::now(),
+        start_time: known.start_time,
     }
 }
 
@@ -425,6 +430,7 @@ mod tests {
             state: ProcessState::Running,
             event_type: ProcessEventType::Loaded,
             timestamp: Instant::now(),
+            start_time: 0,
         };
         assert!(event.pid > 0);
         assert!(!event.comm.is_empty());
