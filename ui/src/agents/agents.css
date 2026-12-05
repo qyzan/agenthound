@@ -1,0 +1,71 @@
+/* Agents in the Calm look (`docs/design/calm/B-Overview-Dark.html`): one card per install, grouped
+ * by family. `--ah-*` only. */
+
+.ah-agents {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+}
+
+.ah-agent-family {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.ah-agent-family-title {
+    margin: 0;
+    font-family: var(--ah-font-heading);
+    font-size: 1.15rem;
+    font-weight: 700;
+    color: var(--ah-text);
+}
+
+.ah-agent-cards {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+    gap: 0.75rem;
+}
+
+.ah-agent-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.85rem;
+    border: 1px solid var(--ah-border);
+    border-radius: var(--ah-radius-lg);
+    background: var(--ah-raised);
+    align-items: flex-start;
+}
+
+.ah-agent-card-name {
+    font-weight: 600;
+    color: var(--ah-text);
+}
+
+.ah-agent-path {
+    font-family: var(--ah-font-mono);
+    font-size: 0.78rem;
+    color: var(--ah-text-secondary);
+    word-break: break-all;
+}
+
+.ah-agent-facts {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 0.15rem 0.75rem;
+    margin: 0.25rem 0;
+    font-size: 0.8rem;
+    color: var(--ah-text-secondary);
+}
+
+.ah-agent-facts dt {
+    font-weight: 600;
+}
+
+.ah-agent-facts dd {
+    margin: 0;
+}

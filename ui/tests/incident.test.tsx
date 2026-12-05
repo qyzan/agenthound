@@ -6,6 +6,8 @@ import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { Agents } from "../src/agents/Agents";
+import type { AgentsBackend } from "../src/agents/backend";
 import { Incident } from "../src/incident/Incident";
 import { Timeline } from "../src/incident/Timeline";
 import type { IncidentBackend } from "../src/incident/backend";
@@ -313,6 +315,47 @@ describe("incident", () => {
         expect(alert.textContent).toContain("not running inside the agenthound shell");
         expect(screen.queryByRole("region", { name: "Summary" })).toBeNull();
         expect(container.querySelectorAll("dd")).toHaveLength(0);
+    });
+
+    it("incident_gap_renders_as_a_marked_blind_period", async () => {
+        render(<Timeline backend={fakeBackend()} />);
+
+        const gap = await screen.findByRole("note");
+        // Marked, labelled and hatched by class, so a blind window is not read as a quiet one.
+        expect(gap.className).toContain("ah-gap");
+        expect(gap.textContent).toContain("Blind period");
+        expect(gap.textContent).toContain("no events for 4m");
+        expect(gap.textContent).toContain("blind, not quiet");
+    });
+
+    it("incident_empty_timeline_keeps_the_nothing_is_happening_line", async () => {
+        render(<Timeline backend={fakeBackend({ timelineQuery: async () => [] })} />);
+
+        await waitFor(() =>
+            expect(text()).toContain("Nothing is happening, or nothing is watching."),
+        );
+        // No rows dressed up as a quiet period, and no invented gap either.
+        expect(text()).not.toContain("no events for");
+    });
+
+    it("incident_agents_cards_show_version_channel_and_the_shadow_tag", async () => {
+        const backend: AgentsBackend = {
+            list: async () => [
+                { family: "codex", path: "/home/dev/.codex", version: "0.58.0", channel: "npm", shadow: false },
+                { family: "goose", path: "/usr/local/bin/goose", version: null, shadow: true },
+            ],
+        };
+        const { container } = render(<Agents backend={backend} />);
+
+        await screen.findByRole("heading", { name: "codex" });
+        const cards = container.querySelectorAll("[data-agent-path]");
+        expect(cards).toHaveLength(2);
+        expect(text()).toContain("0.58.0");
+        expect(text()).toContain("npm");
+        // A field the daemon did not send is named, not filled in with the artboard's sample.
+        expect(text()).toContain("not reported");
+        expect(text()).toContain("Not on your allowlist");
+        expect(text()).toContain("Allowlist status not reported");
     });
 
     it("incident_timeline_without_a_daemon_shows_the_error", async () => {

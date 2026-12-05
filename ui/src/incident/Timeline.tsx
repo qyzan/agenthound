@@ -1,12 +1,14 @@
+// `docs/desktop.md` §2.3 in the Calm look: episodes newest first as a calm list — time, agent, what
+// was read (class, label, digest), where it went (domain, bytes out), tier and score. Expanding
+// shows the read → socket → destination join as evidence ids; never file contents, never commands.
+// Suspend/resume gaps are inline and hatched, so a quiet hour can be told apart from a blind one.
+
 import React, { useEffect, useState } from "react";
 
+import { Button } from "../components/primitives";
 import { ipcIncident, type IncidentBackend } from "./backend";
 import type { Episode, TimelineEntry } from "./types";
-
-// `docs/desktop.md` §2.3: episodes newest first as collapsed rows — time, agent, what was read
-// (class, label, digest prefix), where it went (domain, bytes out), tier and score. Expanding
-// shows the read → socket → destination join as evidence ids; never file contents, never commands.
-// Suspend/resume gaps are inline, so a quiet hour can be told apart from a blind one.
+import "./timeline.css";
 
 export interface TimelineProps {
     backend?: IncidentBackend;
@@ -27,43 +29,49 @@ export function Timeline({ backend = ipcIncident, onOpenIncident }: TimelineProp
 
     if (error) {
         return (
-            <div style={page}>
-                <h1 style={title}>Timeline</h1>
-                <p role="alert" style={{ color: "#dc3545" }}>
+            <div className="ah-activity">
+                <h1 className="ah-screen-title">Timeline</h1>
+                <p role="alert" className="ah-banner">
                     Timeline unavailable: {error}
                 </p>
-                <p style={{ color: "#666" }}>No rows are shown rather than a made-up quiet period.</p>
+                <p className="ah-muted">No rows are shown rather than a made-up quiet period.</p>
             </div>
         );
     }
 
     if (!entries) {
         return (
-            <div style={page}>
-                <h1 style={title}>Timeline</h1>
-                <p>Loading episodes…</p>
+            <div className="ah-activity">
+                <h1 className="ah-screen-title">Timeline</h1>
+                <p className="ah-muted">Loading episodes…</p>
             </div>
         );
     }
 
     if (entries.length === 0) {
         return (
-            <div style={page}>
-                <h1 style={title}>Timeline</h1>
-                <p style={{ color: "#666" }}>No episodes yet. Nothing is happening, or nothing is watching.</p>
+            <div className="ah-activity">
+                <h1 className="ah-screen-title">Timeline</h1>
+                <p className="ah-muted">
+                    No episodes yet. Nothing is happening, or nothing is watching.
+                </p>
             </div>
         );
     }
 
     return (
-        <div style={page}>
-            <h1 style={title}>Timeline</h1>
-            <ol style={{ listStyle: "none", padding: 0, margin: 0 }}>
+        <div className="ah-activity">
+            <h1 className="ah-screen-title">Timeline</h1>
+            <ol className="ah-activity-list">
                 {entries.map((entry, index) =>
                     entry.kind === "gap" ? (
-                        <li key={`gap-${index}`} role="note" style={gap}>
-                            <strong>gap</strong> at {entry.gap.at} — no events for {entry.gap.duration} (
-                            {entry.gap.reason}); this window is blind, not quiet.
+                        <li key={`gap-${index}`} role="note" className="ah-gap">
+                            <span className="ah-gap-tag">Blind period</span>
+                            <span>
+                                <strong>gap</strong> at {entry.gap.at} — no events for{" "}
+                                {entry.gap.duration} ({entry.gap.reason}); this window is blind, not
+                                quiet.
+                            </span>
                         </li>
                     ) : (
                         <EpisodeRow
@@ -71,7 +79,9 @@ export function Timeline({ backend = ipcIncident, onOpenIncident }: TimelineProp
                             entry={entry.episode}
                             expanded={expanded === entry.episode.id}
                             onToggle={() =>
-                                setExpanded(current => (current === entry.episode.id ? null : entry.episode.id))
+                                setExpanded(current =>
+                                    current === entry.episode.id ? null : entry.episode.id,
+                                )
                             }
                             onOpenIncident={onOpenIncident}
                         />
@@ -94,63 +104,45 @@ function EpisodeRow({
     onOpenIncident?: (id: string) => void;
 }) {
     return (
-        <li style={row}>
+        <li className="ah-episode">
             <button
+                className="ah-episode-row"
                 onClick={onToggle}
                 data-episode={entry.id}
                 aria-expanded={expanded}
                 aria-label={`${entry.at}, ${entry.agent} read ${entry.read.class} ${entry.read.label}, ${entry.destination.bytes_out} bytes to ${entry.destination.domain}, ${entry.tier} severity, score ${entry.score}`}
-                style={rowButton}
             >
-                <span style={{ width: "4rem" }}>{entry.at}</span>
-                <span style={{ flex: 1 }}>{entry.agent}</span>
-                <span style={{ flex: 2 }}>
+                <span className="ah-episode-time">{entry.at}</span>
+                <span className="ah-episode-agent">{entry.agent}</span>
+                <span className="ah-episode-read">
                     {entry.read.class} · {entry.read.label} · <code>{entry.read.digest}</code>
                 </span>
-                <span style={{ flex: 2 }}>
+                <span className="ah-episode-dest">
                     → {entry.destination.domain} · {entry.destination.bytes_out} B
                 </span>
-                <span style={{ width: "6rem", textAlign: "right" }}>
+                <span className="ah-episode-tier">
                     {entry.tier} · {entry.score}
                 </span>
             </button>
             {expanded && (
-                <div style={join}>
+                <div className="ah-join">
                     <div>
-                        read <code>{entry.join.read}</code> → socket <code>{entry.join.socket}</code> →
-                        destination <code>{entry.join.destination}</code>
+                        read <code>{entry.join.read}</code> → socket <code>{entry.join.socket}</code>{" "}
+                        → destination <code>{entry.join.destination}</code>
                     </div>
-                    <div style={{ color: "#666", fontSize: "0.8rem" }}>
+                    <div className="ah-muted">
                         Ids only: the join has no file contents and no command line.
                     </div>
                     {entry.incident_id && onOpenIncident && (
-                        <button onClick={() => onOpenIncident(entry.incident_id!)}>Open incident</button>
+                        <Button
+                            variant="quiet"
+                            onClick={() => onOpenIncident(entry.incident_id!)}
+                        >
+                            Open incident
+                        </Button>
                     )}
                 </div>
             )}
         </li>
     );
 }
-
-const page: React.CSSProperties = { padding: "2rem", fontFamily: "system-ui", maxWidth: "960px", margin: "0 auto" };
-const title: React.CSSProperties = { fontSize: "1.5rem", marginBottom: "1.5rem" };
-const row: React.CSSProperties = { borderBottom: "1px solid #e9ecef" };
-const rowButton: React.CSSProperties = {
-    display: "flex",
-    gap: "0.5rem",
-    width: "100%",
-    textAlign: "left",
-    padding: "0.5rem 0.25rem",
-    background: "none",
-    border: "none",
-    cursor: "pointer",
-    fontSize: "0.85rem",
-};
-const join: React.CSSProperties = { padding: "0.25rem 0.5rem 0.75rem", fontSize: "0.85rem" };
-const gap: React.CSSProperties = {
-    margin: "0.5rem 0",
-    padding: "0.5rem",
-    background: "#fff3cd",
-    borderRadius: "0.25rem",
-    fontSize: "0.85rem",
-};
