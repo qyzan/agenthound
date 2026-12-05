@@ -103,3 +103,92 @@ fn inotify_config_change_reports_the_leaf() {
     sensor.stop();
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The watcher thread's tid, waited for: the thread records it once its watch is installed.
+fn watcher_tid(sensor: &SensorFile) -> i32 {
+    for _ in 0..200 {
+        let tid = sensor.thread_id();
+        if tid != 0 {
+            return tid;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the watcher thread never recorded its tid");
+}
+
+/// The thread's own context switches, from the kernel's counters.
+fn context_switches(tid: i32) -> u64 {
+    let status = fs::read_to_string(format!("/proc/self/task/{tid}/status"))
+        .expect("the watcher thread's /status");
+    ["voluntary_ctxt_switches", "nonvoluntary_ctxt_switches"]
+        .iter()
+        .map(|key| {
+            status
+                .lines()
+                .find(|line| line.starts_with(key))
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|count| count.parse().ok())
+                .unwrap_or(0)
+        })
+        .sum()
+}
+
+/// Negative: the watcher sleeps on the channel instead of waking ten times a second. A 100 ms
+/// `recv_timeout` only to notice `running == false` measured 10.00 switches/s per thread on an
+/// idle daemon (T-182).
+#[test]
+fn inotify_untouched_directory_does_not_wake_the_thread() {
+    let dir = temp_dir("sleeps");
+    let (tx, _rx) = mpsc::channel();
+    let mut sensor = SensorFile::new(dir.clone(), tx);
+    sensor.start();
+
+    let tid = watcher_tid(&sensor);
+    let before = context_switches(tid);
+    std::thread::sleep(Duration::from_secs(5));
+    let after = context_switches(tid);
+    assert!(
+        after.saturating_sub(before) <= 2,
+        "the watcher woke {} times in 5 s on an untouched directory",
+        after.saturating_sub(before)
+    );
+
+    // Stopping must not wait for the next file: `stop` wakes the parked thread.
+    let stopping = std::time::Instant::now();
+    sensor.stop();
+    assert!(
+        stopping.elapsed() < Duration::from_secs(1),
+        "stop took {:?}",
+        stopping.elapsed()
+    );
+    assert!(!sensor.is_running());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Positive: blocking on the channel still reports a write promptly.
+#[test]
+fn inotify_write_is_reported_within_300_ms_and_stop_returns() {
+    let dir = temp_dir("prompt");
+    let (tx, rx) = mpsc::channel();
+    let mut sensor = SensorFile::new(dir.clone(), tx);
+    sensor.start();
+    let _ = watcher_tid(&sensor);
+
+    let file = dir.join("settings.json");
+    fs::write(&file, "{\"a\":1}\n").unwrap();
+    let event = rx
+        .recv_timeout(Duration::from_millis(300))
+        .expect("a write must be reported within 300 ms");
+    assert_eq!(event.path, file);
+
+    let stopping = std::time::Instant::now();
+    sensor.stop();
+    assert!(
+        stopping.elapsed() < Duration::from_secs(1),
+        "stop took {:?}",
+        stopping.elapsed()
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

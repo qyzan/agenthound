@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -131,6 +131,12 @@ pub struct SensorFile {
     interval_ms: u64,
     tx: mpsc::Sender<FileEvent>,
     running: Arc<AtomicBool>,
+    /// The directory channel's sender, kept so `stop` can wake a thread blocked on `recv()`
+    /// (T-182). Without it the loop would have to time out every 100 ms just to see `running`.
+    wake: Option<mpsc::Sender<PathBuf>>,
+    /// The watcher thread's tid, recorded inside the thread: the quiet test reads its context
+    /// switches from `/proc/self/task/<tid>/status` (T-182).
+    tid: Arc<AtomicI32>,
 }
 
 impl SensorFile {
@@ -147,6 +153,8 @@ impl SensorFile {
             interval_ms: 200,
             tx,
             running: Arc::new(AtomicBool::new(false)),
+            wake: None,
+            tid: Arc::new(AtomicI32::new(0)),
         }
     }
 
@@ -161,15 +169,27 @@ impl SensorFile {
         let tx = self.tx.clone();
         let path = self.path.clone();
         let interval_ms = self.interval_ms;
+        let tid = Arc::clone(&self.tid);
+        // Created out here so `stop` holds a sender of its own and can wake the blocked thread.
+        let (events_tx, events_rx) = mpsc::channel::<PathBuf>();
+        self.wake = Some(events_tx.clone());
 
         thread::spawn(move || {
             let mut watched: HashMap<PathBuf, Watched> = HashMap::new();
             // The watch is on the directory, not on each file (T-158): an editor or an attacker
             // that replaces a file with a rename-over would leave a per-inode watch dead.
-            let (events_tx, events_rx) = mpsc::channel::<PathBuf>();
             let Some(watcher) = watch_dir(&path, events_tx) else {
                 return;
             };
+            // `/proc/thread-self` names this thread's own id, so the quiet test can read its
+            // context switches without a libc call or an unsafe block (T-182).
+            if let Some(own) = std::fs::read_link("/proc/thread-self")
+                .ok()
+                .and_then(|link| link.file_name().map(|name| name.to_owned()))
+                .and_then(|name| name.to_str().and_then(|name| name.parse().ok()))
+            {
+                tid.store(own, Ordering::SeqCst);
+            }
 
             // First sight reports each file once — the baseline a fresh start has always
             // reported — and remembers its stamp so the next event is a real change.
@@ -185,10 +205,18 @@ impl SensorFile {
                 }
             }
 
-            while running.load(Ordering::SeqCst) {
-                let Ok(event_path) = events_rx.recv_timeout(Duration::from_millis(100)) else {
-                    continue;
+            loop {
+                if !running.load(Ordering::SeqCst) {
+                    break;
+                }
+                // Block until a file is touched: a watcher that wakes ten times a second is a
+                // poll (T-182). `stop` sends one probe, and a closed channel ends the loop.
+                let Ok(event_path) = events_rx.recv() else {
+                    break;
                 };
+                if !running.load(Ordering::SeqCst) {
+                    break;
+                }
                 if event_path.parent() != Some(path.as_path()) {
                     continue;
                 }
@@ -220,11 +248,21 @@ impl SensorFile {
 
     pub fn stop(&mut self) {
         self.running.store(false, Ordering::SeqCst);
+        // Wake the thread parked in `recv()`: the flag alone would leave it asleep until the
+        // next file was touched. The loop checks the flag before it uses the path.
+        if let Some(wake) = self.wake.take() {
+            let _ = wake.send(PathBuf::new());
+        }
     }
 
-    /// Whether the polling loop is still running, for `status.get` (T-130).
+    /// Whether the watcher loop is still running, for `status.get` (T-130).
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
+    }
+
+    /// The watcher thread's tid, once it is watching; `0` until then (T-182).
+    pub fn thread_id(&self) -> i32 {
+        self.tid.load(Ordering::SeqCst)
     }
 }
 

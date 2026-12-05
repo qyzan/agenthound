@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A config change event from the sensor-config module.
 #[derive(Clone, Debug)]
@@ -229,6 +229,8 @@ pub struct SensorConfig {
     files: Vec<PathBuf>,
     tx: mpsc::Sender<ConfigLeafEvent>,
     running: Arc<AtomicBool>,
+    /// The directory channel's sender, so `stop` can wake a thread blocked on `recv()` (T-182).
+    wake: Option<mpsc::Sender<PathBuf>>,
 }
 
 impl SensorConfig {
@@ -237,6 +239,7 @@ impl SensorConfig {
             files,
             tx,
             running: Arc::new(AtomicBool::new(false)),
+            wake: None,
         }
     }
 
@@ -245,11 +248,13 @@ impl SensorConfig {
         let files = self.files.clone();
         let tx = self.tx.clone();
         let running = Arc::clone(&self.running);
+        // Created out here so `stop` holds a sender and can wake the blocked thread.
+        let (events_tx, events_rx) = mpsc::channel::<PathBuf>();
+        self.wake = Some(events_tx.clone());
 
         thread::spawn(move || {
             // Watch the directories, not the files (§6.3): a rename-over replaces the inode, and
             // a per-file watch would die with it.
-            let (events_tx, events_rx) = mpsc::channel::<PathBuf>();
             let mut watchers = Vec::new();
             let mut dirs: Vec<PathBuf> = Vec::new();
             for dir in files
@@ -284,42 +289,80 @@ impl SensorConfig {
                 })
                 .collect();
 
-            while running.load(Ordering::SeqCst) {
-                let Ok(path) = events_rx.recv_timeout(Duration::from_millis(100)) else {
-                    continue;
-                };
-                if !files.contains(&path) {
-                    continue;
+            // A change that lands inside a debounce window is reported when the window closes:
+            // this is the deadline that lets the loop wait with a timeout, and only while a
+            // change is pending (T-182).
+            let mut pending: BTreeMap<PathBuf, Instant> = BTreeMap::new();
+
+            loop {
+                if !running.load(Ordering::SeqCst) {
+                    break;
                 }
-                // The window folds a burst into the change set already reported; the next read
-                // then diffs from the last text, so nothing is lost.
-                let Some(limit) = debounce.get_mut(&path) else {
-                    continue;
+                // With nothing pending this blocks — a watcher that wakes ten times a second is
+                // a poll. `stop` sends one probe, and a closed channel ends the loop.
+                let wait = pending
+                    .values()
+                    .min()
+                    .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+                let received = match wait {
+                    None => match events_rx.recv() {
+                        Ok(path) => Some(path),
+                        Err(_) => break,
+                    },
+                    Some(wait) => match events_rx.recv_timeout(wait) {
+                        Ok(path) => Some(path),
+                        Err(mpsc::RecvTimeoutError::Timeout) => None,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    },
                 };
-                if !limit.should_report() {
-                    continue;
+                if !running.load(Ordering::SeqCst) {
+                    break;
                 }
-                // A file that vanished reports nothing: a removal is not a leaf change we can
-                // name, and a recreated file is compared against its last text.
-                let Ok(text) = std::fs::read_to_string(&path) else {
-                    continue;
-                };
-                let previous = last.get(&path).cloned().unwrap_or_default();
-                if previous == text {
-                    continue;
+                let mut due: Vec<PathBuf> = Vec::new();
+                if let Some(path) = received
+                    && files.contains(&path)
+                {
+                    due.push(path);
                 }
-                for leaf in compute_diff(&previous, &text).leaves() {
-                    let event = ConfigLeafEvent {
-                        path: path.clone(),
-                        key: leaf.key,
-                        old: leaf.old,
-                        new: leaf.new,
-                    };
-                    if tx.send(event).is_err() {
-                        return;
+                let now = Instant::now();
+                for (path, deadline) in &pending {
+                    if *deadline <= now && !due.contains(path) {
+                        due.push(path.clone());
                     }
                 }
-                last.insert(path, text);
+                for path in due {
+                    // The window folds a burst into the change set already reported; the next read
+                    // then diffs from the last text, so nothing is lost.
+                    let Some(limit) = debounce.get_mut(&path) else {
+                        continue;
+                    };
+                    if !limit.should_report() {
+                        pending.insert(path, Instant::now() + Duration::from_millis(DEBOUNCE_MS));
+                        continue;
+                    }
+                    pending.remove(&path);
+                    // A file that vanished reports nothing: a removal is not a leaf change we can
+                    // name, and a recreated file is compared against its last text.
+                    let Ok(text) = std::fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    let previous = last.get(&path).cloned().unwrap_or_default();
+                    if previous == text {
+                        continue;
+                    }
+                    for leaf in compute_diff(&previous, &text).leaves() {
+                        let event = ConfigLeafEvent {
+                            path: path.clone(),
+                            key: leaf.key,
+                            old: leaf.old,
+                            new: leaf.new,
+                        };
+                        if tx.send(event).is_err() {
+                            return;
+                        }
+                    }
+                    last.insert(path, text);
+                }
             }
             drop(watchers);
         });
@@ -327,6 +370,11 @@ impl SensorConfig {
 
     pub fn stop(&mut self) {
         self.running.store(false, Ordering::SeqCst);
+        // Wake the thread parked in `recv()`: the flag alone would leave it asleep until some
+        // directory changed. The loop checks the flag before it uses the path.
+        if let Some(wake) = self.wake.take() {
+            let _ = wake.send(PathBuf::new());
+        }
     }
 
     /// Whether the watcher thread is still running, for `status.get`.

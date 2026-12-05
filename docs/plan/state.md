@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.8 re-audit findings open · **Updated:** 2026-12-05 (T-181 landed: *What happened* reads as a story; board 133/137)
+**Milestone:** M6.8 re-audit findings open · **Updated:** 2026-12-05 (T-182 landed: the sensors block instead of polling; board 134/137)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-182 | sensors: file and config sensors block on `recv()` instead of waking 10×/s on an untouched directory | S | todo |
+| T-183 | daemon: §6.4 IDLE gating — an idle daemon under 0.2 wakeups/s (L; split it first, it waits on the user) | L | todo |
 
 ## Next
 
-1. M6.8 from the re-audit (`docs/plan/audit-2026-12-05-ulang.md`): T-182 → T-183. T-183 (§6.4 IDLE gating) is `L` and waits for the user to agree that non-agent processes stop being recorded; split it first. T-183 (§6.4 IDLE gating) is `L` and waits for the user to agree that non-agent processes stop being recorded; split it first.
+1. T-183 (§6.4 IDLE gating) is `L` and waits for the user to agree that non-agent processes stop being recorded; split it first. `idle_budget` is still red: ~9.7 wakeups/s, from two non-sensor threads at ~4/s each now that the sensors block (T-182). T-183 (§6.4 IDLE gating) is `L` and waits for the user to agree that non-agent processes stop being recorded; split it first.
 2. Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names; the §7 window budget (T-173). §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
 
 ## Blocked
@@ -25,10 +25,10 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-182 | sensors: both watchers block on `recv()` and `stop` wakes them — 19.8 → 8.8 context switches/s for the daemon | 2026-12-05 |
 | T-181 | ui: a step is its local time + sentence, ids live in *Technical details*, a running snooze shows its until-time | 2026-12-05 |
 | T-180 | daemon: `do_next` is the first remediation step; `where` and `metadata.path` are `~/…` folded (events.db unchanged) | 2026-12-05 |
 | T-179 | daemon+ui: episodes carry `title`/`subject`/`ts`; a config row names them, time is local, screen is *Activity* | 2026-12-05 |
-| T-178 | daemon+ui: severity is the incident's own word; `open` drives badge, tray and hero | 2026-12-05 |
 
 ## Facts a resuming agent needs
 
