@@ -11,6 +11,12 @@ use crate::proc_connector::{ProcConnector, ProcEventKind, ProcNotification};
 /// Process sampling period while a session is warm (`ARCHITECTURE.md` §6.4: 1 s).
 pub const SAMPLE_INTERVAL: Duration = Duration::from_millis(1000);
 
+/// IDLE poll period when the proc connector is unavailable. §6.4 wants event-driven sampling
+/// while no session is open, and the connector gives exactly that; unprivileged (EPERM) the
+/// fallback still has to notice an agent starting, so it polls slowly enough to fit §6.9's
+/// 0.2 wakeups/s budget (5 s = 0.2/s, see T-183).
+pub const IDLE_INTERVAL: Duration = Duration::from_secs(5);
+
 /// A process event from the sensor-process module.
 #[derive(Clone, Debug)]
 pub struct ProcessEvent {
@@ -107,6 +113,8 @@ pub struct SensorProcess {
     running: Arc<AtomicBool>,
     /// Lineage cache, shared with the polling thread.
     tracker: Arc<Mutex<Tracker>>,
+    /// Whether a session is open: the loop polls at §6.4's 1 s then, and slowly while IDLE.
+    warm: Arc<AtomicBool>,
 }
 
 impl SensorProcess {
@@ -116,12 +124,23 @@ impl SensorProcess {
             tx,
             running: Arc::new(AtomicBool::new(false)),
             tracker: Arc::new(Mutex::new(Tracker::default())),
+            warm: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// Whether the polling loop is running.
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
+    }
+
+    /// Tell the loop whether a session is open (§6.4: 1 s while WARM, a slow IDLE poll otherwise).
+    pub fn set_warm(&self, warm: bool) {
+        self.warm.store(warm, Ordering::SeqCst);
+    }
+
+    /// Whether the loop is in its warm (1 s) mode.
+    pub fn is_warm(&self) -> bool {
+        self.warm.load(Ordering::SeqCst)
     }
 
     /// Start the polling loop. A second call does not start a second loop.
@@ -132,6 +151,7 @@ impl SensorProcess {
         let running = self.running.clone();
         let tracker = self.tracker.clone();
         let tx = self.tx.clone();
+        let warm = self.warm.clone();
 
         thread::spawn(move || {
             // Best effort: an unprivileged daemon gets EPERM and polls procfs instead.
@@ -144,7 +164,11 @@ impl SensorProcess {
                     }
                 }
                 let _ = observe(&tracker, &tx, &read_proc_table());
-                thread::sleep(SAMPLE_INTERVAL);
+                thread::sleep(if warm.load(Ordering::SeqCst) {
+                    SAMPLE_INTERVAL
+                } else {
+                    IDLE_INTERVAL
+                });
             }
         });
     }

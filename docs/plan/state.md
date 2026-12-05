@@ -3,23 +3,23 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.8 re-audit findings open · **Updated:** 2026-12-05 (T-182 landed; T-183 blocked before its split — §6.4 and the code disagree, see Blocked; board 134/137)
+**Milestone:** M6.8 re-audit findings open · **Updated:** 2026-12-05 (T-183 partial: IDLE gating landed, 9.729 → 1.248 wakeups/s; see Blocked; board 134/137)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-183 | daemon: §6.4 IDLE gating — an idle daemon under 0.2 wakeups/s (L; split it first, it waits on the user) | L | todo |
+| T-183 | daemon: §6.4 IDLE gating — landed; still 1.248/s because the run loop polls its socket every 1 s and the process sensor polls 5 s unprivileged (see Blocked) | L | partial |
 
 ## Next
 
-1. T-183 (§6.4 IDLE gating) can be split into sensor + loop cards only after the session-rule answer in **Blocked**; the user has already agreed that non-agent processes stop being recorded while IDLE. `idle_budget` is still red: ~9.7 wakeups/s, two non-sensor threads at ~4/s each now that the sensors block (T-182).
+1. Finish T-183: the run loop must stop polling the ipc socket every 1 s (`poll(2)` on the listener + a signal wake instead of the flag poll), and the process sensor needs the proc connector (privileged) instead of its 5 s fallback poll; disk is still 28.9 MB/h against 1.
 2. Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names; the §7 window budget (T-173). §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
 
 ## Blocked
 
 - **T-159 (partial):** the idle budget is red — CPU 1.348 %, 20.1 wakeups/s, ~470 MB/h against §6.9's 0.1 % / 0.2 /s / 1 MB/h. Cause: the process sensor walks `/proc` every 1 s and stores a `proc.exec` per new pid (271 of 293 rows in 31 s), plus 250 ms net sampling and the 250 ms loop. Needs a card for §6.4's IDLE gating (no session → no process/network sampling). Thresholds were not relaxed. T-091's auth prerequisite and T-091b's Codex install both cleared.
-- **T-183 (blocked before the split):** §6.4 and the code disagree about what opens and closes a session, so no cards were written. §6.4: opens on "exec of a known agent binary (registry) or a `hook.tool_use`", closes on "process exit plus 90 s of silence" (§6.7 adds a 5 s WARM dwell). Code: `drain_processes` (`crates/daemon/src/lib.rs`) pushes **every** `Created`/`Exec`/`Loaded` pid into `session_pids` with no registry check, removes it on exit with no silence window, and the hooks sensor's `hook.tool_use` is not wired into the run loop at all; `SensorProcess` also polls procfs every 1 s and sleeps 1 s, where §6.3 says the connector costs "none while quiet". `SensorNet` samples exactly that set, so "no agent session" today means "no process has exec'd". The user's agreement fixes what IDLE *stores*; it does not decide open/close. One answer needed: implement §6.4 as written (registry opener + `hook.tool_use`, 5 s dwell, 90 s silence close) or keep the narrower rule (registry opener, close on exit) and amend §6.4.
+- **T-183 (partial, 2026-12-05):** §6.4's session shipped as written except its `hook.tool_use` opener (the run loop has no hooks sensor): the `binaries` of the shipped `rules/agents/*.toml` matched against `comm` open a session, §6.7's 5 s dwell applies, 90 s of silence closes it, and outside one no non-agent exec is stored or handed to the sampler. `idle_budget`: **9.729 → 1.248 wakeups/s**, CPU **1.796 → 0.150 %** (budget 0.1), RSS 8.9 MB, disk **28.9 MB/h** (budget 1) — still red. Dominant: the run loop's 1 s wait (it polls `try_accept` and the stop flag, so it cannot block) ≈ 1.0/s, plus the process sensor's 5 s unprivileged fallback ≈ 0.2/s; both file/config watchers and the net sensor now sleep on `recv()`. Needs `poll(2)` on the ipc listener with a signal wake and the proc connector (or a slower fallback); the disk term is WAL checkpointing per append batch.
 - **T-173 (partial):** §6 is green in both themes, but `scripts/measure-pss.sh --profile tauri` **ran and fails** on this host (DISPLAY=:0, KDE Wayland, WebKitGTK 2.52.6): window open **163.6 MB** vs 150 (162.0 on a second run), tray only frozen **120.2 MB** vs 90, closed 0.0 MB ok. It drives the spike harness, not the shipped bundle. T-092 measured 151.8 MB open on the same stack. Budget not relaxed; needs a card for the open-window footprint or a decision on the measurement.
 
 ## Done (last 5)

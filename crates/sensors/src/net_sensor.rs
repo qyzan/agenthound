@@ -88,17 +88,24 @@ pub struct SensorNet {
     seen: Arc<Mutex<HashSet<u64>>>,
     /// Sampling period; a tick that takes longer than this is a gap.
     interval: Duration,
+    /// Wakes the loop when the session set changes or `stop` is called, so a sensor with nothing to
+    /// sample parks instead of ticking (T-183).
+    wake_tx: Arc<Mutex<mpsc::Sender<()>>>,
+    wake_rx: Arc<Mutex<mpsc::Receiver<()>>>,
 }
 
 impl SensorNet {
     /// Create a new sensor-net. It is idle until `start`.
     pub fn new(tx: mpsc::Sender<NetEvent>) -> Self {
+        let (wake_tx, wake_rx) = mpsc::channel();
         Self {
             tx,
             running: Arc::new(AtomicBool::new(false)),
             session_pids: Arc::new(Mutex::new(Vec::new())),
             seen: Arc::new(Mutex::new(HashSet::new())),
             interval: SAMPLE_INTERVAL,
+            wake_tx: Arc::new(Mutex::new(wake_tx)),
+            wake_rx: Arc::new(Mutex::new(wake_rx)),
         }
     }
 
@@ -111,6 +118,14 @@ impl SensorNet {
     pub fn set_session_pids(&self, pids: Vec<u32>) {
         if let Ok(mut current) = self.session_pids.lock() {
             *current = pids;
+        }
+        self.wake();
+    }
+
+    /// Nudge the sampling loop: a session opened, closed, or `stop` was called.
+    fn wake(&self) {
+        if let Ok(wake) = self.wake_tx.lock() {
+            let _ = wake.send(());
         }
     }
 
@@ -136,11 +151,27 @@ impl SensorNet {
     /// Stop the sampling loop.
     pub fn stop(&self) {
         self.running.store(false, Ordering::SeqCst);
+        self.wake();
     }
 
-    /// The loop body: sample, report an overrunning tick, sleep out the rest of the period.
+    /// The loop body: sample while a session is open, report an overrunning tick, sleep out the
+    /// rest of the period. With no session there is nothing to attribute (§6.4), so the sensor
+    /// parks on its wake channel rather than ticking 4×/s for an empty pid set (T-183).
     fn run(&self) {
-        while self.is_running() {
+        loop {
+            if !self.is_running() {
+                break;
+            }
+            if self.session_pids().is_empty() {
+                let woken = match self.wake_rx.lock() {
+                    Ok(wake) => wake.recv().is_ok(),
+                    Err(_) => false,
+                };
+                if !woken {
+                    break;
+                }
+                continue;
+            }
             let tick = Instant::now();
             self.sample_once();
             self.emit_gap_if_overrun(tick.elapsed());

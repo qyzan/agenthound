@@ -12,7 +12,7 @@
 
 mod api;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver};
@@ -47,8 +47,19 @@ pub const SPOOL_MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// 1 s, 5 s, 30 s, 2 min, 10 min, then park (§8).
 pub const RETRY_LADDER_MONO: [u64; 5] = [1_000, 5_000, 30_000, 120_000, 600_000];
 
-/// One drain per 250 ms keeps an idle daemon inside the wakeup budget (ARCHITECTURE §6.9).
+/// One drain per 250 ms while a session is open (ARCHITECTURE §6.4's WARM row).
 const TICK: Duration = Duration::from_millis(250);
+
+/// The loop's wait when nothing is open: the socket accept and the stop flag are polled, so this
+/// is the floor rather than 250 ms (T-183 cut the fixed tick; the remaining 1/s is named in the
+/// log because `idle_budget` still sees it).
+const IDLE_TICK: Duration = Duration::from_secs(1);
+
+/// §6.7: a one-shot `claude --version` must not start a session.
+const WARM_DWELL: Duration = Duration::from_secs(5);
+
+/// §6.4: a session closes on process exit plus 90 s of silence.
+const SESSION_SILENCE: Duration = Duration::from_secs(90);
 
 /// How many pids the net sampler walks: a session's set, never the whole process table (§6.4).
 const NET_SESSION_MAX: usize = 64;
@@ -262,6 +273,10 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     let net = SensorNet::new(net_tx);
     net.start();
     let mut session_pids: Vec<u32> = Vec::new();
+    let mut session = Session::default();
+    // The sampler is told only when its set actually changes: every call pings the sensor awake.
+    let mut sampled: Vec<u32> = Vec::new();
+    let agent_binaries = agent_binaries();
     // An overrunning sample is a coverage gap, not a quiet success (ARCHITECTURE §6.4).
     let mut gaps: Vec<String> = Vec::new();
 
@@ -297,9 +312,22 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             &mut tick_rows,
             ipc.as_ref(),
             &mut session_pids,
+            &mut session,
+            &agent_binaries,
         )?;
         appended += drain_configs(&config_rx, &store, &mut tick_rows, ipc.as_ref())?;
-        net.set_session_pids(session_pids.clone());
+        // §6.4: the sampler walks a session's pids, and nothing while the session is closed.
+        let warm = session.is_warm(Instant::now());
+        process.set_warm(warm);
+        let sampling = if warm {
+            session_pids.clone()
+        } else {
+            Vec::new()
+        };
+        if sampling != sampled {
+            net.set_session_pids(sampling.clone());
+            sampled = sampling;
+        }
         drain_net(&net_rx, &mut gaps);
         detect_into(
             &mut detection,
@@ -331,7 +359,8 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         if stop_requested() || deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             break;
         }
-        std::thread::sleep(TICK);
+        // No fixed tick when nothing is open: 250 ms only while a session is warm (T-183).
+        std::thread::sleep(if warm { TICK } else { IDLE_TICK });
     }
 
     for sensor in &mut files {
@@ -344,6 +373,151 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         server.remove_socket();
     }
     Ok(RunReport { appended })
+}
+
+/// Which `comm` values start an agent session, from the shipped `rules/agents/*.toml` signatures.
+fn agent_binaries() -> HashSet<String> {
+    inventory::signature::default_signatures()
+        .into_iter()
+        .flat_map(|signature| signature.binaries)
+        .collect()
+}
+
+/// ARCHITECTURE §6.4's session, as this run loop keeps it.
+///
+/// An agent binary's exec opens a session after §6.7's 5 s dwell, and 90 s of silence closes it.
+/// While closed the run loop records no non-agent process and the net sampler walks nothing, which
+/// is the whole of §6.4's battery win (T-183).
+#[derive(Default)]
+struct Session {
+    /// Agent pids this run has seen, with when it first saw them (the dwell's clock).
+    agents: BTreeMap<u32, Instant>,
+    /// While set and in the future, a session that has closed is still warm for §6.4's 90 s.
+    warm_until: Option<Instant>,
+}
+
+impl Session {
+    fn note_agent(&mut self, pid: u32, now: Instant) {
+        self.agents.entry(pid).or_insert(now);
+    }
+
+    fn note_exit(&mut self, pid: u32) {
+        self.agents.remove(&pid);
+    }
+
+    /// `true` once an agent has outlived §6.7's dwell, and for 90 s after the last agent went
+    /// quiet. Only a live, dwelled agent slides the window, so a one-shot `claude --version` opens
+    /// nothing and a closed session still expires.
+    fn is_warm(&mut self, now: Instant) -> bool {
+        let dwelt = self
+            .agents
+            .values()
+            .any(|since| now.duration_since(*since) >= WARM_DWELL);
+        if dwelt {
+            self.warm_until = Some(now + SESSION_SILENCE);
+        }
+        dwelt || self.warm_until.is_some_and(|until| now < until)
+    }
+}
+
+#[cfg(test)]
+mod idle_gating_tests {
+    use super::*;
+    use agenthound_core::Store;
+
+    fn agent_set(names: &[&str]) -> HashSet<String> {
+        names.iter().map(|name| (*name).to_string()).collect()
+    }
+
+    fn exec(pid: u32, comm: &str) -> ProcessEvent {
+        ProcessEvent {
+            pid,
+            ppid: 1,
+            comm: comm.to_string(),
+            state: sensors::ProcessState::Running,
+            event_type: ProcessEventType::Exec,
+            timestamp: Instant::now(),
+        }
+    }
+
+    /// §6.7: a one-shot agent command must not open a session, and §6.4: a closed one stays warm
+    /// for 90 s of silence.
+    #[test]
+    fn idle_gating_dwell_opens_a_session_and_silence_closes_it() {
+        let base = Instant::now();
+        let mut session = Session::default();
+
+        session.note_agent(7, base);
+        assert!(
+            !session.is_warm(base + Duration::from_secs(1)),
+            "inside the dwell"
+        );
+        assert!(
+            session.is_warm(base + Duration::from_secs(6)),
+            "an agent that outlives the 5 s dwell opens the session"
+        );
+
+        session.note_exit(7);
+        assert!(
+            session.is_warm(base + Duration::from_secs(90)),
+            "90 s of silence after the agent keeps it warm"
+        );
+        assert!(
+            !session.is_warm(base + Duration::from_secs(200)),
+            "past 90 s of silence the session is closed"
+        );
+    }
+
+    #[test]
+    fn idle_gating_a_one_shot_agent_command_opens_nothing() {
+        let base = Instant::now();
+        let mut session = Session::default();
+        session.note_agent(8, base);
+        session.note_exit(8);
+        assert!(!session.is_warm(base + Duration::from_secs(1)));
+        assert!(!session.is_warm(base + Duration::from_secs(30)));
+    }
+
+    /// The user's IDLE agreement: outside a session only an agent binary's exec is recorded.
+    #[test]
+    fn idle_gating_stores_an_agent_exec_and_drops_a_stranger() {
+        let dir = std::env::temp_dir().join(format!("ah-idle-gating-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(dir.join("events.db")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut session = Session::default();
+        let agents = agent_set(&["claude"]);
+        let mut pids: Vec<u32> = Vec::new();
+        let mut rows: Vec<Value> = Vec::new();
+
+        tx.send(exec(41, "claude")).unwrap();
+        tx.send(exec(42, "ls")).unwrap();
+        let appended = drain_processes(
+            &rx,
+            &store,
+            &mut rows,
+            None,
+            &mut pids,
+            &mut session,
+            &agents,
+        )
+        .unwrap();
+
+        assert_eq!(
+            appended, 1,
+            "the stranger's exec is not recorded while IDLE"
+        );
+        assert_eq!(pids, vec![41], "and it is not handed to the net sampler");
+        let stored = store.read_all().unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(
+            stored[0].proc.as_ref().map(|proc| proc.pid),
+            Some(41),
+            "only the agent's exec is in the store"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// Set by the SIGTERM/SIGINT handlers, read once per tick.
@@ -398,20 +572,35 @@ fn drain_files(
     Ok(appended)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn drain_processes(
     rx: &Receiver<ProcessEvent>,
     store: &Store,
     observed: &mut Vec<Value>,
     ipc: Option<&IpcServer>,
     session_pids: &mut Vec<u32>,
+    session: &mut Session,
+    agent_binaries: &HashSet<String>,
 ) -> Result<usize, RuntimeError> {
     let mut appended = 0;
     while let Ok(event) = rx.try_recv() {
+        let now = Instant::now();
         match event.event_type {
             ProcessEventType::Exited | ProcessEventType::Signaled => {
                 session_pids.retain(|pid| *pid != event.pid);
+                session.note_exit(event.pid);
             }
             _ => {
+                // §6.4: an agent binary opens the session. Outside one, a non-agent exec is not
+                // recorded at all — the user's IDLE agreement (T-183); it neither reaches the store
+                // nor the sampler.
+                let agent = agent_binaries.contains(&event.comm);
+                if agent {
+                    session.note_agent(event.pid, now);
+                }
+                if !agent && !session.is_warm(now) {
+                    continue;
+                }
                 if !session_pids.contains(&event.pid) {
                     // Bounded: the set the sampler walks every 250 ms must stay the size of a
                     // session, not the size of the process table.
