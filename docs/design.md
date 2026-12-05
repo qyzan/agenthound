@@ -57,5 +57,11 @@ One vocabulary across screens; each is a component the cards build, not a page-s
 | Diff block | Incident | mono, removed line on `diffRemoved`, added on `diffAdded` |
 | Action panel | Incident | the fix as the primary button, *It was me* beside it, quiet *Remind me in an hour* |
 | Severity tag | Incident, Timeline | icon + word + accent colour, never colour alone |
+| Capability row | Doctor | the capability and its state as a named pill, *Sees* / *Cannot see*, the fix copyable |
+| Gap marker | Activity | a hatched `role="note"` headed *Blind period*: the reason and duration in words |
+| Setting row | Settings | one key per row, the effective value and `source:` always on screen (§3.1 rule 1) |
+| Wizard step | First run | one card per step, numbered progress, real buttons (*Back*, *Skip*, *Next*) |
 
-Not yet built: these arrive with T-167 (theme) onwards; the table is the target, not a status.
+Built: Home (T-169), Incident (T-170), Activity and Agents (T-171), Doctor, Settings and the wizard
+(T-172). The shell (T-168), palette (T-166) and theming (T-167) are in place; Health and the audit
+tail follow in T-173/T-174.

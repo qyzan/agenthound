@@ -99,6 +99,23 @@ describe("settings", () => {
         );
     });
 
+    it("settings_every_key_keeps_its_effective_value_and_source", async () => {
+        const { container } = render(<Settings backend={fakeBackend()} />);
+        await waitFor(() => expect(container.querySelector('[data-key="app.autostart"]')).not.toBeNull());
+
+        for (const control of CONTROLS) {
+            const row = container.querySelector(`[data-key="${control.key}"]`);
+            const value = row?.querySelector(".ah-setting-value");
+            expect(value, `${control.key} shows no effective value`).not.toBeNull();
+            // §3.1 rule 1: the value and where it came from, on the same line, for every key.
+            expect(value?.textContent).toContain(`${control.key} =`);
+            expect(value?.textContent).toMatch(/source: (file|env|policy|default)/);
+        }
+        // A reported override wins over the built-in default, and is labelled as one.
+        expect(container.querySelector('[data-key="scope.home"]')?.textContent).toContain("source: env");
+        expect(container.querySelector('[data-key="app.theme"]')?.textContent).toContain("source: default");
+    });
+
     it("settings_saves_a_toggle_and_shows_the_new_effective_value", async () => {
         const backend = fakeBackend();
         render(<Settings backend={backend} />);

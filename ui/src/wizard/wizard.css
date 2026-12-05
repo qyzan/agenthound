@@ -1,0 +1,165 @@
+/* The first-run wizard on the Calm surface: one card per step, numbered progress, real buttons.
+ * `--ah-*` only. */
+
+.ah-wizard {
+    max-width: 40rem;
+}
+
+.ah-wizard-progress {
+    display: flex;
+    gap: 0.5rem;
+}
+
+.ah-wizard-dot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    border-radius: var(--ah-radius-pill);
+    border: 1px solid var(--ah-border);
+    background: var(--ah-raised);
+    color: var(--ah-text-secondary);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.ah-wizard-dot.is-current {
+    border-color: var(--ah-text);
+    background: var(--ah-primary-bg);
+    color: var(--ah-primary-text);
+}
+
+.ah-wizard-dot.is-done {
+    border-color: var(--ah-ok-border);
+    background: var(--ah-ok-bg);
+    color: var(--ah-ok-text);
+}
+
+.ah-wizard-body {
+    min-height: 18rem;
+}
+
+.ah-wizard-step {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 1.15rem;
+    border: 1px solid var(--ah-border);
+    border-radius: var(--ah-radius-xl);
+    background: var(--ah-surface);
+    color: var(--ah-text);
+    font-size: 0.9rem;
+}
+
+.ah-wizard-step p,
+.ah-wizard-step ul {
+    margin: 0;
+}
+
+.ah-wizard-step ul {
+    padding-left: 1.1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+}
+
+.ah-wizard-box {
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--ah-border);
+    border-radius: var(--ah-radius-lg);
+    background: var(--ah-raised);
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.ah-wizard-box p {
+    margin: 0;
+}
+
+.ah-wizard-subtitle {
+    margin: 0;
+    font-family: var(--ah-font-heading);
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--ah-text);
+}
+
+.ah-wizard-consent,
+.ah-wizard-choice {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    cursor: pointer;
+}
+
+.ah-wizard-channels {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+}
+
+.ah-wizard-channel-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    align-items: flex-start;
+}
+
+.ah-wizard-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    width: 100%;
+    font-size: 0.85rem;
+}
+
+.ah-wizard-field input {
+    padding: 0.35rem 0.5rem;
+    border: 1px solid var(--ah-border);
+    border-radius: var(--ah-radius-sm);
+    background: var(--ah-raised);
+    color: var(--ah-text);
+    font: inherit;
+}
+
+.ah-wizard-track {
+    width: 100%;
+    height: 0.5rem;
+    margin-bottom: 0.5rem;
+    border-radius: var(--ah-radius-pill);
+    background: var(--ah-border);
+    overflow: hidden;
+}
+
+.ah-wizard-fill {
+    height: 100%;
+    border-radius: var(--ah-radius-pill);
+    background: var(--ah-ok-icon);
+}
+
+.ah-wizard-cancel {
+    margin-left: 1rem;
+}
+
+.ah-wizard-ok {
+    color: var(--ah-ok-text);
+    font-weight: 700;
+}
+
+.ah-wizard-warn {
+    color: var(--ah-warn-text);
+}
+
+.ah-wizard-actions {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 1rem;
+}
+
+.ah-wizard-forward {
+    display: flex;
+    gap: 0.5rem;
+}

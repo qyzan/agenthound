@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from "react";
 
+import "../components/screen.css";
 import { ipcSettings, type SettingsBackend, type SettingsSnapshot } from "./backend";
 import { familyLabel, type AgentFamily } from "./families";
 import { previewPayload, type PrivacyLevel } from "./privacy";
+import "./settings.css";
 import {
     CHANNEL_PLATFORMS,
     CONTROLS,
@@ -72,12 +74,12 @@ export function Settings({ backend = ipcSettings }: SettingsProps) {
 
     if (loadError) {
         return (
-            <div style={page}>
-                <h1 style={title}>Settings</h1>
-                <p role="alert" style={{ color: "#dc3545" }}>
+            <div className="ah-screen ah-settings">
+                <h1 className="ah-screen-title">Settings</h1>
+                <p role="alert" className="ah-banner">
                     Settings unavailable: {loadError}
                 </p>
-                <p style={{ color: "#666" }}>
+                <p className="ah-muted">
                     Nothing is shown rather than defaults this window would be guessing at.
                 </p>
             </div>
@@ -86,19 +88,19 @@ export function Settings({ backend = ipcSettings }: SettingsProps) {
 
     if (!snapshot) {
         return (
-            <div style={page}>
-                <h1 style={title}>Settings</h1>
-                <p>Loading effective settings…</p>
+            <div className="ah-screen ah-settings">
+                <h1 className="ah-screen-title">Settings</h1>
+                <p className="ah-muted">Loading effective settings…</p>
             </div>
         );
     }
 
     return (
-        <div style={page}>
-            <h1 style={title}>Settings</h1>
+        <div className="ah-screen ah-settings">
+            <h1 className="ah-screen-title">Settings</h1>
             {GROUPS.map(group => (
-                <section key={group.id} style={{ marginBottom: "2rem" }} aria-label={group.title}>
-                    <h2 style={groupTitle}>{group.title}</h2>
+                <section key={group.id} className="ah-settings-group" aria-label={group.title}>
+                    <h2 className="ah-section-title">{group.title}</h2>
                     {CONTROLS.filter(control => control.group === group.id).map(control => (
                         <ControlRow
                             key={control.key}
@@ -120,27 +122,6 @@ export function Settings({ backend = ipcSettings }: SettingsProps) {
     );
 }
 
-const page: React.CSSProperties = {
-    padding: "2rem",
-    fontFamily: "system-ui",
-    maxWidth: "760px",
-    margin: "0 auto",
-};
-const title: React.CSSProperties = { fontSize: "1.5rem", marginBottom: "1.5rem" };
-const groupTitle: React.CSSProperties = {
-    fontSize: "1.1rem",
-    marginBottom: "0.75rem",
-    borderBottom: "1px solid #dee2e6",
-    paddingBottom: "0.25rem",
-};
-const row: React.CSSProperties = {
-    display: "flex",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-    gap: "1rem",
-    padding: "0.5rem 0",
-};
-
 interface RowProps {
     control: Control;
     value: unknown;
@@ -155,22 +136,23 @@ interface RowProps {
 function ControlRow({ control, value, source, error, backend, save, values, privacyLevel }: RowProps) {
     const disabled = control.unavailable !== undefined;
     return (
-        <div style={row} data-key={control.key}>
-            <div style={{ flex: 1 }}>
-                <div style={{ fontWeight: 600 }}>{control.label}</div>
-                <div style={{ fontSize: "0.85rem", color: "#555" }}>{control.consequence}</div>
-                <div style={{ fontSize: "0.8rem", color: "#666", marginTop: "0.25rem" }}>
+        <div className="ah-setting" data-key={control.key}>
+            <div className="ah-setting-copy">
+                <div className="ah-setting-label">{control.label}</div>
+                <div className="ah-setting-consequence">{control.consequence}</div>
+                {/* §3.1 rule 1: the effective value and its source stay on screen for every key. */}
+                <div className="ah-setting-value">
                     <code>{control.key}</code> = <code>{renderValue(control, value)}</code>{" "}
-                    <span style={badge(source)}>source: {source}</span>
-                    {disabled && <span style={badge("unavailable")}>{control.unavailable}</span>}
+                    <span className={pillClass("source")}>source: {source}</span>
+                    {disabled && <span className={pillClass("unavailable")}>{control.unavailable}</span>}
                 </div>
                 {error && (
-                    <div role="alert" style={{ color: "#dc3545", fontSize: "0.85rem" }}>
+                    <div role="alert" className="ah-setting-error">
                         {control.key}: {error}
                     </div>
                 )}
             </div>
-            <div style={{ minWidth: "16rem" }}>
+            <div className="ah-setting-widget">
                 <Widget
                     control={control}
                     value={value}
@@ -204,14 +186,8 @@ function renderValue(control: Control, value: unknown): string {
     return String(value);
 }
 
-function badge(text: string): React.CSSProperties {
-    return {
-        marginLeft: "0.5rem",
-        padding: "0.05rem 0.35rem",
-        borderRadius: "0.25rem",
-        backgroundColor: "#eef1f4",
-        fontSize: "0.75rem",
-    };
+function pillClass(kind: "source" | "unavailable" | "privacy"): string {
+    return `ah-pill ah-pill-neutral ah-setting-${kind}`;
 }
 
 interface WidgetProps {
@@ -563,7 +539,10 @@ function Channels({
                 {sinks.map((sink, index) => (
                     <li key={`${sink.type}-${index}`}>
                         <strong>{sink.type}</strong> <code>{maskSecret(sink)}</code>{" "}
-                        <span style={badge(`privacy: ${sink.privacy ?? privacyLevel}`)}>
+                        <span className={pillClass("privacy")}>
+                            privacy: {sink.privacy ?? privacyLevel}
+                        </span>
+                        <span className="ah-setting-privacy">
                             {sink.min_severity ?? "high and up"}
                         </span>
                         <button aria-label={`test channel ${index}`} onClick={() => test(index)} disabled={disabled}>
@@ -672,16 +651,7 @@ function PrivacyPreview({ level }: { level: PrivacyLevel }) {
             <div style={{ fontSize: "0.8rem", color: "#555" }}>
                 Sample incident at <code>{level}</code>:
             </div>
-            <pre
-                aria-label={`privacy preview ${level}`}
-                style={{
-                    fontSize: "0.75rem",
-                    background: "#f8f9fa",
-                    padding: "0.5rem",
-                    overflowX: "auto",
-                    margin: 0,
-                }}
-            >
+            <pre aria-label={`privacy preview ${level}`} className="ah-privacy-preview">
                 {JSON.stringify(previewPayload(level), null, 2)}
             </pre>
         </div>

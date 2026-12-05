@@ -1,0 +1,118 @@
+/* Doctor in the Calm look: one row per capability, the state as a named pill, the fix copyable. */
+
+.ah-doctor-summary {
+    margin: 0;
+    font-size: 0.9rem;
+    color: var(--ah-text-secondary);
+}
+
+.ah-capabilities {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.ah-capability {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--ah-border);
+    border-radius: var(--ah-radius-lg);
+    background: var(--ah-surface);
+    font-size: 0.875rem;
+    color: var(--ah-text);
+}
+
+.ah-capability-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.5rem;
+}
+
+.ah-capability-exit {
+    margin-left: auto;
+    color: var(--ah-text-secondary);
+    font-size: 0.8rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.ah-capability-meta {
+    color: var(--ah-text-secondary);
+    font-size: 0.8rem;
+}
+
+.ah-capability-sees {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 0.15rem 0.75rem;
+    margin: 0.25rem 0;
+    font-size: 0.83rem;
+}
+
+.ah-capability-sees dt {
+    color: var(--ah-text-secondary);
+    font-weight: 600;
+}
+
+.ah-capability-sees dd {
+    margin: 0;
+}
+
+.ah-degraded-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    font-size: 0.875rem;
+}
+
+.ah-degraded-item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--ah-warn-border);
+    border-radius: var(--ah-radius-lg);
+    background: var(--ah-warn-bg);
+    color: var(--ah-text);
+}
+
+.ah-fix {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.ah-fix-command {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.ah-fix-command code {
+    font-family: var(--ah-font-mono);
+    font-size: 0.78rem;
+    padding: 0.05rem 0.35rem;
+    border: 1px solid var(--ah-border);
+    border-radius: var(--ah-radius-sm);
+    background: var(--ah-raised);
+    word-break: break-all;
+}
+
+.ah-fix-status {
+    color: var(--ah-ok-text);
+    font-size: 0.8rem;
+}
+
+.ah-fix-failed {
+    color: var(--ah-critical-text);
+    font-size: 0.8rem;
+}

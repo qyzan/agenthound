@@ -1,0 +1,101 @@
+/* Settings in the Calm look: one card per group, one row per key, the effective value and its
+ * source always on screen (§3.1 rule 1). `--ah-*` only. */
+
+.ah-settings-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 1rem 1.15rem;
+    border: 1px solid var(--ah-border);
+    border-radius: var(--ah-radius-xl);
+    background: var(--ah-surface);
+}
+
+.ah-setting {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(14rem, 18rem);
+    gap: 1rem;
+    align-items: start;
+    padding: 0.75rem 0;
+    border-top: 1px solid var(--ah-border);
+}
+
+.ah-setting:first-of-type {
+    border-top: none;
+}
+
+@media (max-width: 60rem) {
+    .ah-setting {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+.ah-setting-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+}
+
+.ah-setting-label {
+    font-weight: 600;
+    color: var(--ah-text);
+}
+
+.ah-setting-consequence {
+    font-size: 0.85rem;
+    color: var(--ah-text-secondary);
+}
+
+.ah-setting-value {
+    font-size: 0.8rem;
+    color: var(--ah-text-secondary);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.35rem;
+}
+
+.ah-setting-value code {
+    font-family: var(--ah-font-mono);
+    color: var(--ah-text);
+}
+
+.ah-setting-source,
+.ah-setting-unavailable,
+.ah-setting-privacy {
+    margin-left: 0;
+}
+
+.ah-setting-widget {
+    min-width: 0;
+    color: var(--ah-text);
+}
+
+.ah-setting-widget input,
+.ah-setting-widget select {
+    max-width: 100%;
+    padding: 0.3rem 0.45rem;
+    border: 1px solid var(--ah-border);
+    border-radius: var(--ah-radius-sm);
+    background: var(--ah-raised);
+    color: var(--ah-text);
+    font: inherit;
+    font-size: 0.85rem;
+}
+
+.ah-setting-error {
+    color: var(--ah-critical-text);
+    font-size: 0.85rem;
+}
+
+.ah-privacy-preview {
+    margin: 0;
+    padding: 0.5rem;
+    overflow-x: auto;
+    font-family: var(--ah-font-mono);
+    font-size: 0.75rem;
+    color: var(--ah-text);
+    background: var(--ah-raised);
+    border: 1px solid var(--ah-border);
+    border-radius: var(--ah-radius-md);
+}

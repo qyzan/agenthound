@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.7 audit findings done · M8 redesign open · **Updated:** 2026-12-05 (T-171 done, now T-172; board 125/128)
+**Milestone:** M6.7 audit findings done · M8 redesign open · **Updated:** 2026-12-05 (T-172 done, now T-173; board 126/128)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-172 | ui: Health, Settings and the first-run wizard in Calm | M | todo |
+| T-173 | ui: §6/§7 hold in both themes — Health screen, focus and contrast at the window's edge | M | todo |
 
 ## Next
 
-1. M8 redesign (Calm, dark first; T-166–T-174): T-172 rebuilds the last three screens on the shell's primitives, then T-173 holds §6/§7 in both themes and T-174 closes the audit tail. Findings: `docs/plan/audit-2026-12-05.md`.
+1. M8 redesign (Calm, dark first; T-166–T-174): T-173 adds Health and holds §6/§7 in both themes, T-174 closes the audit tail. Findings: `docs/plan/audit-2026-12-05.md`.
 2. Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names, full §6.4 session gating. §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
 
 ## Blocked
@@ -24,10 +24,10 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-172 | ui: Doctor, Settings and the wizard in Calm — capability rows, grouped setting cards, one card per step | 2026-12-05 |
 | T-171 | ui: Activity and Agents in Calm — calm episode list, hatched gap markers, agent cards | 2026-12-05 |
 | T-170 | ui: Incident in Calm — severity tag, recorded steps, `−`/`+` diff, one action panel | 2026-12-05 |
 | T-169 | ui: Home in Calm — verdict hero, posture ring + fixes, agent cards, coverage line | 2026-12-05 |
-| T-168 | ui: the Calm shell — header, tabs, watching pill, theme toggle, shared primitives | 2026-12-05 |
 | T-156 | ui: one `events.subscribe` while visible, and §8's stale banner on a failure | 2026-12-05 |
 
 ## Facts a resuming agent needs
@@ -61,7 +61,7 @@
 - Release (T-060): dist targets the host (`--artifacts local`); app bundles, other OSes and cosign are in `release-app.yml`.
 - A11y + memory (T-056): `?` sheet, Escape + focus return, named controls, no px sizes; 125.1/80.5/0 MB open/tray/closed vs 150/90/0, hidden freezes the webview (`WEBKIT_DISABLE_DMABUF_RENDERER=1`).
 - Doctor (T-055): static matrix + daemon report; unreported = `unavailable`; one copy-paste fix per gap.
-- Timeline/Incident (T-053/T-154/T-170/T-171): rows expand to evidence ids, gaps inline as a hatched `role="note"` *Blind period*; `App` opens an incident from *Open incident* or `agenthound://incident/<id>`; Incident is the Calm layout — `what_happened` as title, recorded steps from evidence, a `−`/`+` diff from the evidence metadata's `key`/`old`/`new`, the daemon's `remediation` steps only (empty list = no button), *It was me — mark as reviewed* = ack, *Remind me in an hour* = snooze 60, *Export a safe report*. Home (T-169): verdict hero with the newest incident's `what_happened` and *See what happened*, posture ring (raw `status.posture` still printed), up to three `doctor.report` fixes, agent cards with running state called *not reported* because `agents.list` has none, coverage from `status.gaps`. Settings (T-052): one entry per §3 key, effective value + `source` always shown, invalid values rejected before `settings.set`, delete-all typed, secrets masked; the allowlist (T-140) offers the 17 families as pickers and still takes a typed custom id.
+- Timeline/Incident (T-053/T-154/T-170/T-171): rows expand to evidence ids, gaps inline as a hatched `role="note"` *Blind period*; `App` opens an incident from *Open incident* or `agenthound://incident/<id>`; Incident is the Calm layout — `what_happened` as title, recorded steps from evidence, a `−`/`+` diff from the evidence metadata's `key`/`old`/`new`, the daemon's `remediation` steps only (empty list = no button), *It was me — mark as reviewed* = ack, *Remind me in an hour* = snooze 60, *Export a safe report*. Home (T-169): verdict hero with the newest incident's `what_happened` and *See what happened*, posture ring (raw `status.posture` still printed), up to three `doctor.report` fixes, agent cards with running state called *not reported* because `agents.list` has none, coverage from `status.gaps`. Settings (T-052/T-172): one entry per §3 key in one card per group, effective value + `source:` on the same line for every key (T-172 test walks all of them), invalid values rejected before `settings.set`, delete-all typed, secrets masked; the allowlist (T-140) offers the 17 families as pickers and still takes a typed custom id. Doctor (T-172): a row per capability with a named state pill, *Sees*/*Cannot see*, `doctor exit N` and a copyable fix; degraded states listed below.
 - Shell (T-050/T-143/T-156): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; a live window keeps one `events.subscribe` in flight (250 ms after each answer) and a failure freezes the data behind §8's stale banner with its timestamp; token `<socket>.token` `0600`; one shell per session; build with `npm --prefix ui run build` first, then `cargo build -p ui --features desktop` (GTK/WebKit headers, `tray-icon` feature, icon in `ui/icons/`).
 - Design (T-166–T-168): every colour/size/radius is in `ui/src/theme/tokens.ts` (`dark`/`light`, `type`, `spacing`, `radius`, `focusRing`); `theme.css` declares them as `--ah-*` on `data-theme` (dark also bare `:root`), `App` sets it from `app.theme` (`system` follows live) and its toggle writes `app.theme`, `Settings::defaults` is dark; Manrope/Inter/JetBrains Mono are local variable woff2 + OFL in `ui/src/assets/fonts/`; `theme_contrast` holds every pair at 4.5:1 (3:1 large) and `theme_css` keeps the stylesheet equal to the tokens; the shell is header + tabs (Home/Activity/Agents/Health/Settings) on `components/primitives.tsx` (`Button`, `Card`, `Pill`, `SeverityTag`), no hex in components; `docs/design.md` is the direction and inventory.
 - Posture (T-142): `posture::collect` reads Claude's `settings.json` (`defaultMode`, `.env` deny) + `~/.claude.json`

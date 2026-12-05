@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
 
+import { Button, Pill, SeverityTag } from "../components/primitives";
+import "../components/screen.css";
 import { ipcDoctor, type DoctorBackend } from "./backend";
 import {
     buildMatrix,
@@ -9,6 +11,7 @@ import {
     type DoctorReport,
     type Upgrade,
 } from "./capabilities";
+import "./doctor.css";
 
 // The Doctor (`docs/desktop.md` §2.5, §8): the capability matrix for this machine — what each
 // sensor sees, what it cannot, why — with one copy-paste fix per gap, and the degraded states in
@@ -31,23 +34,21 @@ export function Doctor({ backend = ipcDoctor }: DoctorProps) {
 
     if (error) {
         return (
-            <div style={page}>
-                <h1 style={title}>Doctor</h1>
-                <p role="alert" style={{ color: "#dc3545" }}>
+            <div className="ah-screen ah-doctor">
+                <h1 className="ah-screen-title">Doctor</h1>
+                <p role="alert" className="ah-banner">
                     Doctor unavailable: {error}
                 </p>
-                <p style={{ color: "#666" }}>
-                    Coverage is unknown right now. Nothing is shown as healthy on a guess.
-                </p>
+                <p className="ah-muted">Coverage is unknown right now. Nothing is shown as healthy on a guess.</p>
             </div>
         );
     }
 
     if (!report) {
         return (
-            <div style={page}>
-                <h1 style={title}>Doctor</h1>
-                <p>Reading this machine's capabilities…</p>
+            <div className="ah-screen ah-doctor">
+                <h1 className="ah-screen-title">Doctor</h1>
+                <p className="ah-muted">Reading this machine's capabilities…</p>
             </div>
         );
     }
@@ -57,67 +58,60 @@ export function Doctor({ backend = ipcDoctor }: DoctorProps) {
     const degradedCount = report.degraded.length;
 
     return (
-        <div style={page}>
-            <h1 style={title}>Doctor</h1>
-            <p style={{ fontSize: "0.85rem", color: "#444" }} aria-label="doctor summary">
+        <div className="ah-screen ah-doctor">
+            <h1 className="ah-screen-title">Doctor</h1>
+            <p className="ah-doctor-summary" aria-label="doctor summary">
                 {matrix.rows.filter(row => FIDELITY_EXIT[row.fidelity] === 0).length} of{" "}
                 {matrix.rows.length} capabilities at full fidelity · {degradedCount} degraded state(s) ·
                 doctor exit {worstExit}
             </p>
 
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
-                <thead>
-                    <tr>
-                        <th style={th}>Capability</th>
-                        <th style={th}>State</th>
-                        <th style={th}>Sees</th>
-                        <th style={th}>Cannot see</th>
-                        <th style={th}>Fix</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {matrix.rows.map(row => (
-                        <tr key={row.capability.id} data-capability={row.capability.id} style={tr}>
-                            <td style={td}>
-                                <strong>{row.capability.capability}</strong>
-                                <div style={{ color: "#666" }}>
-                                    {row.capability.sensor} · {row.capability.mechanism}
-                                </div>
-                            </td>
-                            <td style={td}>
-                                <div data-state={row.fidelity}>{describeRow(row)}</div>
-                                <div style={{ color: "#666" }}>doctor exit {FIDELITY_EXIT[row.fidelity]}</div>
-                                {row.reason && (
-                                    <div style={{ color: "#666", fontSize: "0.8rem" }}>{row.reason}</div>
-                                )}
-                            </td>
-                            <td style={td}>{row.capability.sees}</td>
-                            <td style={td}>{row.capability.misses}</td>
-                            <td style={td}>
-                                {row.fidelity === "full" || !row.capability.upgrade ? (
-                                    <span style={{ color: "#666" }}>—</span>
-                                ) : (
-                                    <Fix upgrade={row.capability.upgrade} label={`fix ${row.capability.id}`} />
-                                )}
-                            </td>
-                        </tr>
-                    ))}
-                </tbody>
-            </table>
+            <ul className="ah-capabilities">
+                {matrix.rows.map(row => (
+                    <li
+                        key={row.capability.id}
+                        data-capability={row.capability.id}
+                        className="ah-capability"
+                    >
+                        <div className="ah-capability-head">
+                            <strong>{row.capability.capability}</strong>
+                            <Pill tone={row.fidelity === "full" ? "ok" : row.fidelity === "none" ? "critical" : "warn"}>
+                                <span data-state={row.fidelity}>{describeRow(row)}</span>
+                            </Pill>
+                            <span className="ah-capability-exit">doctor exit {FIDELITY_EXIT[row.fidelity]}</span>
+                        </div>
+                        <div className="ah-capability-meta">
+                            {row.capability.sensor} · {row.capability.mechanism}
+                        </div>
+                        <dl className="ah-capability-sees">
+                            <dt>Sees</dt>
+                            <dd>{row.capability.sees}</dd>
+                            <dt>Cannot see</dt>
+                            <dd>{row.capability.misses}</dd>
+                        </dl>
+                        {row.reason && <div className="ah-muted">{row.reason}</div>}
+                        {row.fidelity === "full" || !row.capability.upgrade ? (
+                            <div className="ah-muted">—</div>
+                        ) : (
+                            <Fix upgrade={row.capability.upgrade} label={`fix ${row.capability.id}`} />
+                        )}
+                    </li>
+                ))}
+            </ul>
 
             {matrix.unknown.length > 0 && (
-                <p role="note" style={{ marginTop: "0.75rem", color: "#856404", fontSize: "0.85rem" }}>
+                <p role="note" className="ah-banner">
                     The daemon reported {matrix.unknown.length} capability that this build does not know (
                     {matrix.unknown.map(state => state.id).join(", ")}); it is not shown as healthy.
                 </p>
             )}
 
-            <section aria-label="Degraded states" style={{ marginTop: "1.75rem" }}>
-                <h2 style={title2}>Degraded states</h2>
+            <section aria-label="Degraded states" className="ah-degraded">
+                <h2 className="ah-section-title">Degraded states</h2>
                 {degradedCount === 0 ? (
-                    <p style={{ color: "#666", fontSize: "0.85rem" }}>None reported.</p>
+                    <p className="ah-muted">None reported.</p>
                 ) : (
-                    <ul style={{ paddingLeft: "1.1rem", fontSize: "0.85rem" }}>
+                    <ul className="ah-degraded-list">
                         {report.degraded.map(state => (
                             <DegradedItem key={state.id} state={state} />
                         ))}
@@ -130,9 +124,11 @@ export function Doctor({ backend = ipcDoctor }: DoctorProps) {
 
 function DegradedItem({ state }: { state: DegradedState }) {
     return (
-        <li style={{ marginBottom: "0.5rem" }} data-degraded={state.id}>
-            <strong>{state.title}</strong> — {state.detail}
-            <div>{state.consequence}</div>
+        <li data-degraded={state.id} className="ah-degraded-item">
+            <div>
+                <SeverityTag tone="warn" label="Degraded" /> <strong>{state.title}</strong> — {state.detail}
+            </div>
+            <div className="ah-muted">{state.consequence}</div>
             {state.fix && <Fix upgrade={state.fix} label={`fix ${state.id}`} />}
         </li>
     );
@@ -153,26 +149,24 @@ function Fix({ upgrade, label }: { upgrade: Upgrade; label: string }) {
     };
 
     return (
-        <div>
-            <code data-fix style={{ fontSize: "0.8rem" }}>
-                {upgrade.value}
-            </code>{" "}
-            <button aria-label={`copy ${label}`} onClick={copy}>
-                Copy
-            </button>
-            {copied && <span role="status"> copied</span>}
-            {failed && <span style={{ color: "#dc3545" }}> copy failed</span>}
-            <div style={{ color: "#666", fontSize: "0.8rem" }}>
+        <div className="ah-fix">
+            <div className="ah-fix-command">
+                <code data-fix>{upgrade.value}</code>
+                <Button variant="quiet" aria-label={`copy ${label}`} onClick={copy}>
+                    Copy
+                </Button>
+                {copied && (
+                    <span role="status" className="ah-fix-status">
+                        {" "}
+                        copied
+                    </span>
+                )}
+                {failed && <span className="ah-fix-failed"> copy failed</span>}
+            </div>
+            <div className="ah-muted">
                 {upgrade.kind === "command" ? "command" : "setting"} · {upgrade.why}
                 {upgrade.needs_root && " · needs root, and stays off until you run it"}
             </div>
         </div>
     );
 }
-
-const page: React.CSSProperties = { padding: "2rem", fontFamily: "system-ui", maxWidth: "1080px", margin: "0 auto" };
-const title: React.CSSProperties = { fontSize: "1.5rem", marginBottom: "0.75rem" };
-const title2: React.CSSProperties = { fontSize: "1.05rem", marginBottom: "0.5rem" };
-const th: React.CSSProperties = { textAlign: "left", borderBottom: "1px solid #dee2e6", padding: "0.35rem" };
-const td: React.CSSProperties = { borderBottom: "1px solid #f1f3f5", padding: "0.35rem", verticalAlign: "top" };
-const tr: React.CSSProperties = { verticalAlign: "top" };
