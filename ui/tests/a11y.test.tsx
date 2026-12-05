@@ -10,11 +10,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { HelpShortcut, ShortcutSheet } from "../src/a11y/ShortcutSheet";
 import { isHelpKey, KEYBOARD_PATH, SHORTCUTS } from "../src/a11y/shortcuts";
+import { SeverityTag } from "../src/components/primitives";
 import { Doctor } from "../src/doctor/Doctor";
 import type { DoctorReport } from "../src/doctor/capabilities";
 import { Timeline } from "../src/incident/Timeline";
 import type { IncidentBackend } from "../src/incident/backend";
 import type { Episode } from "../src/incident/types";
+import { applyTheme } from "../src/theme/apply";
+import type { ThemeName } from "../src/theme/tokens";
 import { Tray } from "../src/tray/Tray";
 
 afterEach(cleanup);
@@ -45,6 +48,15 @@ function fakeIncident(entries: { kind: "episode"; episode: Episode }[]): Inciden
         exportBundle: vi.fn(),
     } as unknown as IncidentBackend;
 }
+
+// T-173: §6 has to hold in both themes, so the themed assertions run once per theme. `AH_THEME`
+// narrows the run to one of them (`npm --prefix ui test -- a11y` twice, once per value).
+const THEMES: ThemeName[] =
+    process.env.AH_THEME === "light"
+        ? ["light"]
+        : process.env.AH_THEME === "dark"
+          ? ["dark"]
+          : ["dark", "light"];
 
 const CONTROL_ROLES = ["button", "link", "textbox", "combobox", "checkbox", "radio", "tab"] as const;
 
@@ -174,6 +186,80 @@ describe("a11y", () => {
         expect(row?.getAttribute("aria-expanded")).toBe("false");
         fireEvent.click(row as HTMLElement);
         expect(row?.getAttribute("aria-expanded")).toBe("true");
+    });
+
+    it("a11y_each_theme_keeps_controls_named_and_the_focus_ring_visible", async () => {
+        const css = readFileSync("src/theme/theme.css", "utf8");
+        // Both palettes have to define the ring's colour, or one theme paints it in nothing.
+        for (const block of css.matchAll(/:root\[data-theme="(dark|light)"\]\s*\{([^}]*)\}/g)) {
+            expect(block[2], `${block[1]} has no --ah-focus`).toContain("--ah-focus:");
+        }
+        // §6: the ring is drawn from tokens and offset, not a browser default that overhangs.
+        expect(css).toMatch(/:focus-visible\s*\{[^}]*outline:\s*var\(--ah-focus-width\)\s+solid\s+var\(--ah-focus\)/);
+
+        for (const theme of THEMES) {
+            applyTheme(theme);
+            expect(document.documentElement.dataset.theme).toBe(theme);
+
+            const doctor = render(<Doctor backend={{ report: vi.fn(async () => REPORT) }} />);
+            await waitFor(() =>
+                expect(doctor.container.querySelectorAll("[data-capability]").length).toBeGreaterThan(0),
+            );
+            assertNamed(doctor.container, `doctor/${theme}`);
+            // The state is a word inside the pill; the pill's colour repeats it.
+            for (const state of Array.from(doctor.container.querySelectorAll("[data-state]"))) {
+                expect(state.textContent?.trim(), `doctor/${theme}: empty state`).toBeTruthy();
+            }
+            doctor.unmount();
+
+            const timeline = render(
+                <Timeline backend={fakeIncident([{ kind: "episode", episode: EPISODE }])} />,
+            );
+            await waitFor(() => expect(timeline.container.querySelector("li")).not.toBeNull());
+            assertNamed(timeline.container, `timeline/${theme}`);
+            timeline.unmount();
+        }
+        delete document.documentElement.dataset.theme;
+    });
+
+    it("a11y_severity_is_a_word_and_a_shape_in_both_themes", () => {
+        const shapes = new Set<string>();
+        for (const theme of THEMES) {
+            applyTheme(theme);
+            for (const [tone, label] of [
+                ["critical", "Critical"],
+                ["high", "High"],
+                ["warn", "Warn"],
+                ["ok", "Resolved"],
+            ] as const) {
+                const { container, unmount } = render(<SeverityTag tone={tone} label={label} />);
+                // The word, then the icon: the colour is never the only signal.
+                expect(container.textContent).toContain(label);
+                const path = container.querySelector("svg path");
+                expect(path, `${tone}/${theme} has no icon`).not.toBeNull();
+                shapes.add(path?.getAttribute("d") ?? "");
+                unmount();
+            }
+        }
+        // Four tones, four shapes: two severities never share an outline.
+        expect(shapes.size).toBe(4);
+        delete document.documentElement.dataset.theme;
+    });
+
+    it("a11y_no_fixed_px_sizes_in_the_stylesheets", () => {
+        // The .tsx guard above covers inline styles; the Calm sheets have to be relative too, or
+        // 200 % zoom clips and a 320 px window loses its controls.
+        const offenders: string[] = [];
+        for (const file of sourceFiles("src").flatMap(path =>
+            /\.[tj]sx?$/.test(path) ? [] : [path],
+        )) {
+            if (!/\.css$/.test(file)) continue;
+            const text = readFileSync(file, "utf8");
+            for (const match of text.matchAll(/(font-size|width|height):\s*[0-9.]+px/g)) {
+                offenders.push(`${file}: ${match[0]}`);
+            }
+        }
+        expect(offenders).toEqual([]);
     });
 
     it("a11y_text_is_relative_so_200_percent_zoom_scales_it", () => {

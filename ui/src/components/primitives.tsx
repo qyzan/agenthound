@@ -60,7 +60,9 @@ export function Pill({ tone = "neutral", children, className }: PillProps) {
 /** The severity icon: a shape per tier, so the colour is never the only signal (§6). */
 const SEVERITY_ICON: Record<Tone, string> = {
     critical: "M12 2l10 10-10 10L2 12z",
-    warn: "M12 3l9 16H3z M12 10v4 M12 17.5v.5",
+    // Warn and high are different severities, so they are different outlines too: a bare triangle
+    // against one carrying the exclamation. Colour repeats the word; it never carries it (§6).
+    warn: "M12 3l9 16H3z",
     high: "M12 3l9 16H3z M12 10v4 M12 17.5v.5",
     ok: "M4 12l5 5L20 6",
     neutral: "M12 4a8 8 0 1 0 0 16a8 8 0 0 0 0-16z",

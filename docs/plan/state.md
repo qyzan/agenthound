@@ -3,31 +3,31 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.7 audit findings done · M8 redesign open · **Updated:** 2026-12-05 (T-172 done, now T-173; board 126/128)
+**Milestone:** M6.7 audit findings done · M8 redesign open · **Updated:** 2026-12-05 (T-173 partial, now T-174; board 126/128)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-173 | ui: §6/§7 hold in both themes — Health screen, focus and contrast at the window's edge | M | todo |
+| — | Nothing unblocked: every card is done except T-159 and T-173 (both partial on a red budget). | — | — |
 
 ## Next
 
-1. M8 redesign (Calm, dark first; T-166–T-174): T-173 adds Health and holds §6/§7 in both themes, T-174 closes the audit tail. Findings: `docs/plan/audit-2026-12-05.md`.
-2. Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names, full §6.4 session gating. §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
+1. Every card is done except T-159 and T-173, both partial on a red budget (idle CPU/wakeups, window PSS). M8's Calm screens are complete and §6 holds in both themes (`docs/plan/audit-2026-12-05.md`). Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names, full §6.4 session gating. §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
 
 ## Blocked
 
 - **T-159 (partial):** the idle budget is red — CPU 1.348 %, 20.1 wakeups/s, ~470 MB/h against §6.9's 0.1 % / 0.2 /s / 1 MB/h. Cause: the process sensor walks `/proc` every 1 s and stores a `proc.exec` per new pid (271 of 293 rows in 31 s), plus 250 ms net sampling and the 250 ms loop. Needs a card for §6.4's IDLE gating (no session → no process/network sampling). Thresholds were not relaxed. T-091's auth prerequisite and T-091b's Codex install both cleared.
+- **T-173 (partial):** §6 is green in both themes, but `scripts/measure-pss.sh --profile tauri` **ran and fails** on this host (DISPLAY=:0, KDE Wayland, WebKitGTK 2.52.6): window open **163.6 MB** vs 150 (162.0 on a second run), tray only frozen **120.2 MB** vs 90, closed 0.0 MB ok. It drives the spike harness, not the shipped bundle. T-092 measured 151.8 MB open on the same stack. Budget not relaxed; needs a card for the open-window footprint or a decision on the measurement.
 
 ## Done (last 5)
 
 | ID | Task | Date |
 |---|---|---|
+| T-173 | ui: §6 in both themes — per-theme a11y runs, four distinct severity shapes, no px sizes in the sheets | 2026-12-05 |
 | T-172 | ui: Doctor, Settings and the wizard in Calm — capability rows, grouped setting cards, one card per step | 2026-12-05 |
 | T-171 | ui: Activity and Agents in Calm — calm episode list, hatched gap markers, agent cards | 2026-12-05 |
 | T-170 | ui: Incident in Calm — severity tag, recorded steps, `−`/`+` diff, one action panel | 2026-12-05 |
-| T-169 | ui: Home in Calm — verdict hero, posture ring + fixes, agent cards, coverage line | 2026-12-05 |
 | T-156 | ui: one `events.subscribe` while visible, and §8's stale banner on a failure | 2026-12-05 |
 
 ## Facts a resuming agent needs
@@ -59,7 +59,7 @@
 - Wizard (T-051): step 2 calls `scan.start`; only a finished scan earns "Monitoring now active", and a real run stops in step 2 today.
 - Supply chain (T-061): `deny.toml` allows ten licenses, denies wildcards/foreign registries, no advisory ignores; `cargo audit` clean; `scripts/sbom.sh` writes CycloneDX per package.
 - Release (T-060): dist targets the host (`--artifacts local`); app bundles, other OSes and cosign are in `release-app.yml`.
-- A11y + memory (T-056): `?` sheet, Escape + focus return, named controls, no px sizes; 125.1/80.5/0 MB open/tray/closed vs 150/90/0, hidden freezes the webview (`WEBKIT_DISABLE_DMABUF_RENDERER=1`).
+- A11y + memory (T-056/T-173): `?` sheet, Escape + focus return, named controls, no px in `.tsx` or `.css`, four distinct severity shapes, a11y run per theme (`AH_THEME=dark|light`); hidden freezes the webview (`WEBKIT_DISABLE_DMABUF_RENDERER=1`). PSS re-measured 2026-12-05: 163.6/120.2/0 MB open/tray/closed vs 150/90/0 — over (T-092 had 151.8 open).
 - Doctor (T-055): static matrix + daemon report; unreported = `unavailable`; one copy-paste fix per gap.
 - Timeline/Incident (T-053/T-154/T-170/T-171): rows expand to evidence ids, gaps inline as a hatched `role="note"` *Blind period*; `App` opens an incident from *Open incident* or `agenthound://incident/<id>`; Incident is the Calm layout — `what_happened` as title, recorded steps from evidence, a `−`/`+` diff from the evidence metadata's `key`/`old`/`new`, the daemon's `remediation` steps only (empty list = no button), *It was me — mark as reviewed* = ack, *Remind me in an hour* = snooze 60, *Export a safe report*. Home (T-169): verdict hero with the newest incident's `what_happened` and *See what happened*, posture ring (raw `status.posture` still printed), up to three `doctor.report` fixes, agent cards with running state called *not reported* because `agents.list` has none, coverage from `status.gaps`. Settings (T-052/T-172): one entry per §3 key in one card per group, effective value + `source:` on the same line for every key (T-172 test walks all of them), invalid values rejected before `settings.set`, delete-all typed, secrets masked; the allowlist (T-140) offers the 17 families as pickers and still takes a typed custom id. Doctor (T-172): a row per capability with a named state pill, *Sees*/*Cannot see*, `doctor exit N` and a copyable fix; degraded states listed below.
 - Shell (T-050/T-143/T-156): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; a live window keeps one `events.subscribe` in flight (250 ms after each answer) and a failure freezes the data behind §8's stale banner with its timestamp; token `<socket>.token` `0600`; one shell per session; build with `npm --prefix ui run build` first, then `cargo build -p ui --features desktop` (GTK/WebKit headers, `tray-icon` feature, icon in `ui/icons/`).
