@@ -52,6 +52,7 @@ function fakeBackend(overrides: Partial<SettingsBackend> = {}): SettingsBackend 
         reset: vi.fn(async () => {}),
         testSink: vi.fn(async () => ({ ok: true })),
         openConfig: vi.fn(async () => {}),
+        snoozes: vi.fn(async () => []),
         ...overrides,
     };
 }
@@ -288,5 +289,42 @@ describe("settings", () => {
         // change a single thing the scan reads.
         expect(value).toEqual(["cursor"]);
         expect(JSON.stringify(value)).not.toContain("~");
+    });
+
+    // §6: a mute is visible while it runs, with the moment it ends; without one the window says
+    // so rather than leaving the silence unexplained (T-222).
+    it("settings_shows_a_running_snooze_with_its_end_time", async () => {
+        const until = Math.floor(Date.now() / 1000) + 86_400;
+        const backend = fakeBackend({
+            snoozes: vi.fn(async () => [
+                {
+                    id: "sn-00000",
+                    scope: "rule",
+                    value: "AI-REL-001",
+                    reason: "the team gateway, back on Monday",
+                    until,
+                },
+            ]),
+        });
+        render(<Settings backend={backend} />);
+
+        const panel = await screen.findByRole("region", { name: "Snoozes" });
+        await waitFor(() => expect(panel.textContent).toContain("AI-REL-001"));
+        expect(panel.textContent).toContain("rule");
+        expect(panel.textContent).toContain("silent until");
+        expect(panel.textContent).toContain("the team gateway, back on Monday");
+        expect(panel.textContent).toContain(
+            new Date(until * 1000).toLocaleString(undefined, {
+                month: "short",
+                day: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+            }),
+        );
+    });
+
+    it("settings_says_nothing_is_snoozed_when_no_mute_runs", async () => {
+        render(<Settings backend={fakeBackend()} />);
+        await waitFor(() => expect(text()).toContain("Nothing is snoozed."));
     });
 });

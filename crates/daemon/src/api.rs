@@ -17,7 +17,9 @@ use std::time::Instant;
 
 use agenthound_core::ipc::Methods;
 use agenthound_core::settings::{Document, Settings, Sink, config_path};
-use agenthound_core::{AllowEntry, Event, EventKind, Fidelity, Sensor, Status, Store, Triage};
+use agenthound_core::{
+    AllowEntry, Event, EventKind, Fidelity, Sensor, SnoozeEntry, Status, Store, Triage,
+};
 use alert::{
     AgentInfo, AlertEnvelope, AlertSink, Confidence, DeliveryStatus, FileSink, MachineInfo,
     PrivacyLevel, RuleRef, Severity, SlackSink, SubjectInfo, TelegramSink, WebhookSink,
@@ -166,6 +168,9 @@ pub struct ApiState {
     /// §6.1's allowlist in force (T-220): loaded at start and appended by `allowlist.add`, so the
     /// run loop asks a vector instead of reading SQLite on every finding (§6.9).
     allow: Mutex<Vec<AllowEntry>>,
+    /// §6's snoozes (T-222), loaded the same way: a mute that has lapsed is dropped by `until`,
+    /// not by anything remembering to end it.
+    snooze: Mutex<Vec<SnoozeEntry>>,
 }
 
 impl ApiState {
@@ -206,6 +211,35 @@ impl ApiState {
     /// `allowlist.add` succeeded: the decision applies from the next finding, not the next start.
     pub fn add_allow(&self, entry: AllowEntry) {
         self.allow().push(entry);
+    }
+
+    /// Read §6's snoozes once, when the run loop starts. The lapsed ones come along and are
+    /// filtered by [`ApiState::snoozes`], so the clock decides, not the load.
+    pub fn load_snoozes(&self, store: &Store) {
+        match store.snoozes() {
+            Ok(entries) => *self.snooze() = entries,
+            Err(error) => eprintln!("agenthoundd: the snoozes were not read: {error}"),
+        }
+    }
+
+    fn snooze(&self) -> MutexGuard<'_, Vec<SnoozeEntry>> {
+        self.snooze
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// §6: the snoozes that still mute something at `now`.
+    pub fn snoozes(&self, now: i64) -> Vec<SnoozeEntry> {
+        self.snooze()
+            .iter()
+            .filter(|entry| entry.until > now)
+            .cloned()
+            .collect()
+    }
+
+    /// `snooze.add` succeeded: the mute applies from the next finding, not the next start.
+    pub fn add_snooze(&self, entry: SnoozeEntry) {
+        self.snooze().push(entry);
     }
 
     pub fn no_egress_flag(&self) -> Arc<AtomicBool> {
@@ -368,6 +402,8 @@ impl Methods for Api<'_> {
             "incident.snooze" => self.incident_snooze(args),
             "allowlist.add" => self.allowlist_add(args),
             "allowlist.list" => self.allowlist_list(),
+            "snooze.add" => self.snooze_add(args),
+            "snooze.list" => self.snooze_list(),
             "settings.get" => self.settings_get(),
             "settings.set" => self.settings_set(args),
             "settings.reset" => self.settings_reset(),
@@ -616,6 +652,69 @@ impl Api<'_> {
         Ok(json!({ "entries": entries }))
     }
 
+    /// `snooze.add` — §6: a rule or a project silenced until its window ends. Seven days is the
+    /// cap and a longer request is refused, not shortened: the user asked for silence that §6
+    /// says nothing produces. The reason is required because §6 shows every mute with one.
+    fn snooze_add(&self, args: &Value) -> Result<Value, String> {
+        let scope = args
+            .get("scope")
+            .and_then(Value::as_str)
+            .unwrap_or("rule")
+            .trim()
+            .to_string();
+        if !matches!(scope.as_str(), "rule" | "project") {
+            return Err("scope must be rule or project".to_string());
+        }
+        let value = args
+            .get("value")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if value.is_empty() {
+            return Err(match scope.as_str() {
+                "project" => "a project path is required".to_string(),
+                _ => "a rule id is required".to_string(),
+            });
+        }
+        let days = args.get("days").and_then(Value::as_i64).unwrap_or(1);
+        if !(1..=7).contains(&days) {
+            return Err("a snooze lasts between 1 and 7 days".to_string());
+        }
+        let reason = args
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if reason.is_empty() {
+            return Err("a reason is required: a mute is shown with why it was muted".to_string());
+        }
+        if reason.chars().count() > 200 {
+            return Err("the reason is longer than 200 characters".to_string());
+        }
+        let until = unix_now() + days * 86_400;
+        let who = format!("uid:{}", caller_uid());
+        let entry = self
+            .store
+            .add_snooze(&scope, &value, &reason, &who, &crate::now_ts(), until)
+            .map_err(|error| error.to_string())?;
+        self.state.add_snooze(entry.clone());
+        Ok(json!({ "entry": snooze_json(&entry) }))
+    }
+
+    /// `snooze.list` — the mutes in force, with their end time and reason. A lapsed one is not a
+    /// mute any more, so it is not listed (§6).
+    fn snooze_list(&self) -> Result<Value, String> {
+        let entries: Vec<Value> = self
+            .state
+            .snoozes(unix_now())
+            .iter()
+            .map(snooze_json)
+            .collect();
+        Ok(json!({ "entries": entries }))
+    }
+
     fn incident_get(&self, args: &Value) -> Result<Value, String> {
         let events = self.events()?;
         let findings = self.findings()?;
@@ -774,7 +873,7 @@ fn reported(value: &str) -> Value {
 /// does for a config row's `file` (`display_path`), with the home this API was loaded with, so a
 /// fake home in a test is folded like a real one and no answer prints the account path (T-180).
 /// Only the presentation folds; events.db keeps the absolute path it stored.
-fn fold_path(home: Option<&Path>, path: &str) -> String {
+pub(crate) fn fold_path(home: Option<&Path>, path: &str) -> String {
     match home {
         Some(home) => match Path::new(path).strip_prefix(home) {
             Ok(rest) => format!("~/{}", rest.display()),
@@ -1486,6 +1585,18 @@ fn entry_json(entry: &AllowEntry) -> Value {
         "reason": entry.reason,
         "who": entry.who,
         "created_ts": entry.created_ts,
+    })
+}
+
+fn snooze_json(entry: &SnoozeEntry) -> Value {
+    json!({
+        "id": entry.entry_id,
+        "scope": entry.scope,
+        "value": entry.value,
+        "reason": entry.reason,
+        "who": entry.who,
+        "created_ts": entry.created_ts,
+        "until": entry.until,
     })
 }
 

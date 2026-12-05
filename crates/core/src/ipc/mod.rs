@@ -105,6 +105,23 @@ pub struct Status {
     /// (T-221). The daemon decides it, so the window never depends on the window being open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub learn: Option<String>,
+    /// §6: the snoozes still running, so a muted rule or project is visible while it lasts
+    /// (T-222). Absent when nothing is muted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snoozes: Vec<Snooze>,
+}
+
+/// One §6 snooze in force (T-222): what is muted, why, and the unix second it lapses.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snooze {
+    /// `rule` or `project`.
+    pub scope: String,
+    /// The rule id, or the project root.
+    pub value: String,
+    /// Why it was muted: §6 shows a mute with its reason.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    pub until: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

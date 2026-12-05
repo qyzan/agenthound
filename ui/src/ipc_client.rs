@@ -187,6 +187,12 @@ mod tests {
                 no_egress: false,
                 first_seen_since: None,
                 learn: Some("Learning (day 2 of 7)".into()),
+                snoozes: vec![agenthound_core::ipc::Snooze {
+                    scope: "rule".into(),
+                    value: "AI-REL-001".into(),
+                    reason: "the team gateway".into(),
+                    until: 1_800_000_000,
+                }],
             },
         );
         let state = DaemonClient::new(&path).status();

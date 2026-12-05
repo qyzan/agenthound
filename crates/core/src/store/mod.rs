@@ -157,6 +157,23 @@ pub struct AllowEntry {
     pub removed_ts: Option<String>,
 }
 
+/// §6's snooze (T-222): a rule or a project silenced until a unix second. Unlike an allowlist
+/// entry it is not a decision about a destination, so it carries no removal: it lapses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnoozeEntry {
+    pub entry_id: String,
+    /// `rule` or `project`.
+    pub scope: String,
+    /// The rule id, or the project root.
+    pub value: String,
+    /// Why it was muted: §6 shows every mute with its reason.
+    pub reason: String,
+    pub who: String,
+    pub created_ts: String,
+    /// The unix second it lapses. Nothing has to end it — the clock does.
+    pub until: i64,
+}
+
 pub struct Store {
     path: PathBuf,
     conn: Mutex<Connection>,
@@ -506,6 +523,108 @@ impl Store {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    // ---- §6 snooze (T-222) ----
+
+    /// §6's snoozes, oldest first, including the ones that have lapsed: the row is what the user
+    /// asked for, and the clock is what ended it.
+    pub fn snoozes(&self) -> Result<Vec<SnoozeEntry>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        // Created on the first add, so a store that never snoozes pays no root page (§6.9).
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'snooze'",
+            [],
+            |row| row.get(0),
+        )?;
+        if exists == 0 {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn.prepare(
+            "SELECT entry_id, scope, value, reason, who, created_ts, until_ts \
+             FROM snooze ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(SnoozeEntry {
+                entry_id: row.get(0)?,
+                scope: row.get(1)?,
+                value: row.get(2)?,
+                reason: row.get(3)?,
+                who: row.get(4)?,
+                created_ts: row.get(5)?,
+                until: row.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// The snoozes still in force at `now`: §6's mutes end by themselves, so nothing has to
+    /// remember to end them.
+    pub fn live_snoozes(&self, now: i64) -> Result<Vec<SnoozeEntry>, StoreError> {
+        Ok(self
+            .snoozes()?
+            .into_iter()
+            .filter(|entry| entry.until > now)
+            .collect())
+    }
+
+    /// Record a snooze (§6): `scope` is `rule` or `project`, `value` the rule id or the project
+    /// root, `until` the unix second it lapses. The API refuses a window over seven days; the
+    /// store keeps the row it is handed so the record is not rewritten after the fact.
+    pub fn add_snooze(
+        &self,
+        scope: &str,
+        value: &str,
+        reason: &str,
+        who: &str,
+        ts: &str,
+        until: i64,
+    ) -> Result<SnoozeEntry, StoreError> {
+        let reason = reason.trim();
+        if reason.is_empty() || value.trim().is_empty() {
+            // §6: a mute is shown with the reason it was muted. Without one it is not.
+            return Err(StoreError::MissingField);
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS snooze (\
+                entry_id TEXT PRIMARY KEY,\
+                scope TEXT NOT NULL,\
+                value TEXT NOT NULL,\
+                reason TEXT NOT NULL,\
+                who TEXT NOT NULL,\
+                created_ts TEXT NOT NULL,\
+                until_ts INTEGER NOT NULL\
+             );",
+        )?;
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM snooze", [], |r| r.get(0))?;
+        let entry = SnoozeEntry {
+            entry_id: format!("sn-{count:05}"),
+            scope: scope.trim().to_string(),
+            value: value.trim().to_string(),
+            reason: reason.to_string(),
+            who: who.to_string(),
+            created_ts: ts.to_string(),
+            until,
+        };
+        conn.execute(
+            "INSERT INTO snooze (entry_id, scope, value, reason, who, created_ts, until_ts) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                entry.entry_id,
+                entry.scope,
+                entry.value,
+                entry.reason,
+                entry.who,
+                entry.created_ts,
+                entry.until
+            ],
+        )?;
+        Ok(entry)
     }
 
     // ---- §6.1 allowlist (T-220) ----

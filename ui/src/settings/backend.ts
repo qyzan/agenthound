@@ -19,6 +19,17 @@ export interface SinkTestResult {
     error?: string;
 }
 
+export interface SnoozeView {
+    id: string;
+    /** `rule` or `project`. */
+    scope: string;
+    /** The rule id, or the project root. */
+    value: string;
+    reason: string;
+    /** The unix second the mute lapses; nothing mutes for good (§6). */
+    until: number;
+}
+
 export interface SettingsBackend {
     load(): Promise<SettingsSnapshot>;
     /** `settings.set` — the daemon validates with the same schema it loads. */
@@ -29,6 +40,8 @@ export interface SettingsBackend {
     testSink(index: number): Promise<SinkTestResult>;
     /** *Open in editor* for `app.config_path`. */
     openConfig(): Promise<void>;
+    /** `snooze.list` — §6's rule and project mutes that are still running (T-222). */
+    snoozes(): Promise<SnoozeView[]>;
 }
 
 export const ipcSettings: SettingsBackend = {
@@ -46,5 +59,9 @@ export const ipcSettings: SettingsBackend = {
     },
     async openConfig() {
         await daemonRequest("config.open");
+    },
+    async snoozes() {
+        const answer = await daemonRequest<{ entries: SnoozeView[] }>("snooze.list");
+        return answer.entries;
     },
 };

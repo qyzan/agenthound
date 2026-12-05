@@ -254,6 +254,7 @@ for the GUI.
 | `scan.start` / `scan.cancel` | COLD pass, with progress events |
 | `export.bundle` | write a redacted bundle to a chosen path |
 | `allowlist.add` / `allowlist.list` | allow a destination or path with a mandatory reason; list entries with their reason, caller and time |
+| `snooze.add` / `snooze.list` | mute a rule or a project for 1–7 days with a reason; list the mutes still running with the moment they end |
 | `events.subscribe` | push stream; replaces polling entirely |
 | `hook.event` | the installed Claude/Codex hook hands the daemon its `PreToolUse` payload; answers `stored: false` rather than failing, so a hook never blocks a tool call |
 

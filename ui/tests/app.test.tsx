@@ -449,6 +449,7 @@ describe("app batches", () => {
             reset: vi.fn(async () => {}),
             testSink: vi.fn(async () => ({ ok: true })),
             openConfig: vi.fn(async () => {}),
+            snoozes: vi.fn(async () => []),
         } satisfies SettingsBackend;
     }
 

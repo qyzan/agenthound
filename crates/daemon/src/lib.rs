@@ -21,7 +21,7 @@ use std::sync::atomic::AtomicI32;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use agenthound_core::ipc::{IpcConnection, Request, Response, handle_request_with};
+use agenthound_core::ipc::{IpcConnection, Request, Response, Snooze, handle_request_with};
 
 use agenthound_core::settings::{Document, Settings, Sink, config_path};
 use agenthound_core::{
@@ -376,6 +376,8 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     // tick below never reads SQLite (§6.9, T-177).
     api_state.load_open(&store);
     api_state.load_allowlist(&store);
+    // §6: the mutes the user set, read once — the tick asks the vector, not SQLite (T-222).
+    api_state.load_snoozes(&store);
     let api_home = config
         .home
         .clone()
@@ -478,6 +480,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
                 alerted: &mut alerted,
                 dedupe: &mut dedupe,
                 learn: &mut learn,
+                home: api_home.as_deref(),
             },
             &mut delivery,
             &api_state,
@@ -500,6 +503,18 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             status.no_egress = api_state.no_egress();
             // §5: "Learning (day n of 7)" while the window runs (T-221).
             status.learn = learn.line(u64::try_from(api::unix_now()).unwrap_or(0));
+            // §6: a muted rule or project is visible while it lasts, with the second it ends
+            // (T-222) — the window never has to guess from the last incident.
+            status.snoozes = api_state
+                .snoozes(api::unix_now())
+                .into_iter()
+                .map(|entry| Snooze {
+                    scope: entry.scope,
+                    value: entry.value,
+                    reason: entry.reason,
+                    until: entry.until,
+                })
+                .collect();
             // T-202: §2's first-seen rule cannot fire before seven days of observation, so the
             // status carries when the destination table started watching.
             status.first_seen_since = store
@@ -2510,6 +2525,7 @@ fn status_from(
         no_egress: false,
         first_seen_since: None,
         learn: None,
+        snoozes: Vec::new(),
     }
 }
 
@@ -2938,6 +2954,8 @@ struct Gate<'a> {
     alerted: &'a mut HashSet<String>,
     dedupe: &'a mut Dedupe,
     learn: &'a mut Learning,
+    /// The home a project scope folds `~/…` against (§6, T-222).
+    home: Option<&'a Path>,
 }
 
 /// What §6.1's allowlist does to one finding.
@@ -3023,6 +3041,39 @@ fn allowed_subject(
         }
     }
     None
+}
+
+/// §6: the snooze that covers a finding — its rule by id, or a project whose root a cited path is
+/// under (T-222). A lapsed one mutes nothing: the end time is what ends it, not a removal.
+fn snoozed(
+    entries: &[agenthound_core::SnoozeEntry],
+    finding: &Finding,
+    events: &[Value],
+    now: i64,
+    home: Option<&Path>,
+) -> Option<agenthound_core::SnoozeEntry> {
+    entries
+        .iter()
+        .find(|entry| {
+            if entry.until <= now {
+                return false;
+            }
+            match entry.scope.as_str() {
+                "rule" => entry.value == finding.rule,
+                "project" => {
+                    let root = api::fold_path(home, &entry.value);
+                    cited_rows(finding, events).iter().any(|row| {
+                        ["path", "file", "cwd"]
+                            .iter()
+                            .filter_map(|key| row.get(*key).and_then(Value::as_str))
+                            .map(|path| api::fold_path(home, path))
+                            .any(|path| path == root || path.starts_with(&format!("{root}/")))
+                    })
+                }
+                _ => false,
+            }
+        })
+        .cloned()
 }
 
 /// The newest `mono` a finding cites.
@@ -3179,6 +3230,7 @@ fn detect_into(
     let observed = rows.clone();
     let mut cited: HashSet<String> = HashSet::new();
     let entries = state.allow_entries();
+    let snoozes = state.snoozes(i64::try_from(now).unwrap_or(i64::MAX));
     for mut finding in detection.feed(rows) {
         for id in &finding.evidence {
             cited.insert(id.clone());
@@ -3188,6 +3240,20 @@ fn detect_into(
         if suppression == Suppression::Endpoints {
             // A gateway the user allowed with a reason is not a hijack, so AI-REL-001's endpoint
             // branch never fires for it. The entry is the rule's input, not a suppression of D2.
+            continue;
+        }
+        // §6: a snoozed rule or project is silent until its window ends, and the snooze is
+        // listed while it runs (T-222). Nothing is stored as an incident, so the firing after
+        // the window is a fresh one — the rows stay as evidence either way.
+        if snoozed(
+            &snoozes,
+            &finding,
+            detection.events(),
+            i64::try_from(now).unwrap_or(i64::MAX),
+            gate.home,
+        )
+        .is_some()
+        {
             continue;
         }
         // §6: one finding per `(rule, session, dedupe_fields)` per ten minutes. The same relay
@@ -4180,6 +4246,258 @@ mod tests {
             Some("Learning (day 7 of 7)")
         );
         assert_eq!(learn.line(LEARN_START + 8 * DAY), None);
+    }
+
+    /// A delivery loop with no sinks: what a tick spooled is countable and nothing is sent.
+    fn quiet_delivery() -> DeliveryLoop<SinkSet> {
+        let spool = BoundedSpool::new(SpoolConfig {
+            max_total_bytes: SPOOL_MAX_BYTES,
+            retry_ladder: RETRY_LADDER_MONO.to_vec(),
+            dead_man_interval_mono: None,
+            dead_man_url: None,
+            dead_man_secret: None,
+        });
+        DeliveryLoop::new(
+            Settings::default().alerts.delivery_manager(spool),
+            SinkSet::new(Vec::new()),
+        )
+    }
+
+    /// One tick over `rows`, the way the run loop feeds the detector; the gate is the caller's,
+    /// so what already alerted or was deduped carries between ticks.
+    fn tick(
+        detection: &mut Detection,
+        rows: Vec<Value>,
+        store: &Store,
+        gate: &mut Gate<'_>,
+        delivery: &mut DeliveryLoop<SinkSet>,
+        state: &crate::api::ApiState,
+    ) {
+        detect_into(detection, rows, store, gate, delivery, state);
+    }
+
+    /// §6, positive: a snoozed rule is silent while its window runs, and the snooze is listed.
+    #[test]
+    fn snooze_rule_a_snoozed_rule_is_silent_and_listed() {
+        let (dir, store) = api_dir("snooze-rule");
+        let state = crate::api::ApiState::default();
+        let api = crate::api::Api::load(
+            &store,
+            agenthound_core::Status::default(),
+            None,
+            dir.clone(),
+            &state,
+        );
+        let mut delivery = quiet_delivery();
+        let mut detection = Detection::new();
+        let mut alerted = HashSet::new();
+        let mut dedupe = Dedupe::default();
+        let mut learn = Learning::since(u64::try_from(api::unix_now()).unwrap_or(0));
+
+        // Before the decision the gateway is an ordinary D2 relay, one incident and one alert.
+        tick(
+            &mut detection,
+            vec![as_yaml(&gateway_row("a", "https://llm.corp.example/v1/"))],
+            &store,
+            &mut Gate {
+                alerted: &mut alerted,
+                dedupe: &mut dedupe,
+                learn: &mut learn,
+                home: None,
+            },
+            &mut delivery,
+            &state,
+        );
+        assert_eq!(store.incidents().unwrap().len(), 1, "the relay fires first");
+
+        // The user mutes the rule for a day, with a reason.
+        let answer = api
+            .call(
+                "snooze.add",
+                &serde_json::json!({
+                    "scope": "rule",
+                    "value": "AI-REL-001",
+                    "days": 1,
+                    "reason": "the team gateway, back on Monday",
+                }),
+            )
+            .expect("a rule snooze for a day is accepted");
+        assert_eq!(answer["entry"]["scope"], "rule");
+        let until = answer["entry"]["until"].as_i64().unwrap();
+        assert!(
+            until >= api::unix_now() + 86_400 - 5 && until <= api::unix_now() + 86_400 + 5,
+            "the window is one day out: {until}"
+        );
+
+        // A different gateway — a different dedupe key — is silent, and nothing is stored.
+        tick(
+            &mut detection,
+            vec![as_yaml(&gateway_row("b", "https://llm.corp.example/other"))],
+            &store,
+            &mut Gate {
+                alerted: &mut alerted,
+                dedupe: &mut dedupe,
+                learn: &mut learn,
+                home: None,
+            },
+            &mut delivery,
+            &state,
+        );
+        assert_eq!(
+            store.incidents().unwrap().len(),
+            1,
+            "the snoozed rule stored no second incident"
+        );
+
+        // While it runs, the mute is visible with its end time.
+        let listed = api
+            .call("snooze.list", &serde_json::json!({}))
+            .expect("snooze.list");
+        let entries = listed["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "one mute in force: {listed}");
+        assert_eq!(entries[0]["value"], "AI-REL-001");
+        assert_eq!(entries[0]["reason"], "the team gateway, back on Monday");
+        assert_eq!(entries[0]["until"].as_i64(), Some(until));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// §6, negative: eight days is longer than a snooze, so the add is refused and nothing is
+    /// written — not shortened to seven.
+    #[test]
+    fn snooze_rule_more_than_seven_days_is_refused() {
+        let (dir, store) = api_dir("snooze-eight");
+        let state = crate::api::ApiState::default();
+        let api = crate::api::Api::load(
+            &store,
+            agenthound_core::Status::default(),
+            None,
+            dir.clone(),
+            &state,
+        );
+
+        let refused = api.call(
+            "snooze.add",
+            &serde_json::json!({
+                "scope": "rule",
+                "value": "AI-REL-001",
+                "days": 8,
+                "reason": "until the migration is over",
+            }),
+        );
+        assert!(
+            refused.unwrap_err().contains("7 days"),
+            "the cap is named in the refusal"
+        );
+        assert!(store.snoozes().unwrap().is_empty(), "nothing was stored");
+        assert!(
+            state.snoozes(api::unix_now()).is_empty(),
+            "and nothing mutes anything"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// §6, negative: the window ends by itself — the same rule fires again once it has lapsed.
+    #[test]
+    fn snooze_rule_lapses_and_the_rule_fires_again() {
+        let (dir, store) = api_dir("snooze-lapse");
+        let state = crate::api::ApiState::default();
+        // A snooze whose day is over, as the clock would have left it.
+        let past = api::unix_now() - 1;
+        store
+            .add_snooze(
+                "rule",
+                "AI-REL-001",
+                "the team gateway",
+                "uid:0",
+                &crate::now_ts(),
+                past,
+            )
+            .unwrap();
+        state.load_snoozes(&store);
+        assert!(
+            state.snoozes(api::unix_now()).is_empty(),
+            "a lapsed snooze mutes nothing"
+        );
+
+        let mut delivery = quiet_delivery();
+        let mut detection = Detection::new();
+        let mut alerted = HashSet::new();
+        let mut dedupe = Dedupe::default();
+        let mut learn = Learning::since(u64::try_from(api::unix_now()).unwrap_or(0));
+        tick(
+            &mut detection,
+            vec![as_yaml(&gateway_row("a", "https://llm.corp.example/v1/"))],
+            &store,
+            &mut Gate {
+                alerted: &mut alerted,
+                dedupe: &mut dedupe,
+                learn: &mut learn,
+                home: None,
+            },
+            &mut delivery,
+            &state,
+        );
+        assert_eq!(
+            store.incidents().unwrap().len(),
+            1,
+            "the rule fires once its window is over"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// §6, positive: a project root mutes the findings whose cited paths are under it, and one
+    /// outside the project is untouched.
+    #[test]
+    fn snooze_rule_a_snoozed_project_covers_only_its_own_paths() {
+        let entry = agenthound_core::SnoozeEntry {
+            entry_id: "sn-00000".to_string(),
+            scope: "project".to_string(),
+            value: "~/dev/app".to_string(),
+            reason: "the training repository".to_string(),
+            who: "uid:1000".to_string(),
+            created_ts: "2026-12-05T00:00:00Z".to_string(),
+            until: api::unix_now() + 3_600,
+        };
+        let home = std::path::Path::new("/home/tester");
+        let inside = row("file.read", "r1", 1);
+        let mut inside = inside;
+        inside["file"] = serde_json::json!("~/dev/app/.env");
+        let outside = row("file.read", "r2", 2);
+
+        let covered = scored(
+            "AI-EXF-014",
+            "D3",
+            &["r1"],
+            serde_json::json!([inside.clone()]),
+        );
+        let elsewhere = scored(
+            "AI-EXF-014",
+            "D3",
+            &["r2"],
+            serde_json::json!([outside.clone()]),
+        );
+        assert!(
+            snoozed(
+                std::slice::from_ref(&entry),
+                &covered,
+                &[as_yaml(&inside)],
+                api::unix_now(),
+                Some(home),
+            )
+            .is_some(),
+            "the read is inside the muted project"
+        );
+        assert!(
+            snoozed(
+                std::slice::from_ref(&entry),
+                &elsewhere,
+                &[as_yaml(&outside)],
+                api::unix_now(),
+                Some(home),
+            )
+            .is_none(),
+            "another project's read is not covered"
+        );
     }
 
     /// A store and the daemon API over it, in a temp directory of its own.

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 
 import "../components/screen.css";
-import { ipcSettings, type SettingsBackend, type SettingsSnapshot } from "./backend";
+import { ipcSettings, type SettingsBackend, type SettingsSnapshot, type SnoozeView } from "./backend";
 import { familyLabel, type AgentFamily } from "./families";
 import { previewPayload, type PrivacyLevel } from "./privacy";
 import "./settings.css";
@@ -132,6 +132,7 @@ export function Settings({ backend = ipcSettings, revision = 0 }: SettingsProps)
                     ))}
                 </section>
             ))}
+            <Snoozes backend={backend} revision={revision} />
         </div>
     );
 }
@@ -692,6 +693,61 @@ function Canaries({ tokens }: { tokens: CanaryView[] }) {
             ))}
         </ul>
     );
+}
+
+/**
+ * §6: a snooze is shown while it runs, with the second it ends — nothing is muted for good, so
+ * the window always says when the silence stops (T-222).
+ */
+function Snoozes({ backend, revision }: { backend: SettingsBackend; revision: number }) {
+    const [entries, setEntries] = useState<SnoozeView[] | null>(null);
+    const [error, setError] = useState<string | null>(null);
+
+    useEffect(() => {
+        backend
+            .snoozes()
+            .then(next => {
+                setEntries(next);
+                setError(null);
+            })
+            .catch(problem => setError(String(problem)));
+    }, [backend, revision]);
+
+    return (
+        <section className="ah-settings-group" aria-label="Snoozes">
+            <h2 className="ah-section-title">Snoozes</h2>
+            <p className="ah-muted">
+                A muted rule or project is silent until its end time; nothing is muted for good.
+            </p>
+            {error && (
+                <p role="alert" className="ah-banner">
+                    Snoozes unavailable: {error}
+                </p>
+            )}
+            {entries && entries.length === 0 && <p className="ah-muted">Nothing is snoozed.</p>}
+            {entries && entries.length > 0 && (
+                <ul className="ah-snoozes">
+                    {entries.map(entry => (
+                        <li key={entry.id}>
+                            <strong>{entry.value}</strong> ({entry.scope}) — silent until{" "}
+                            {snoozeEnd(entry.until)}
+                            {entry.reason ? ` · ${entry.reason}` : ""}
+                        </li>
+                    ))}
+                </ul>
+            )}
+        </section>
+    );
+}
+
+/** When a running snooze ends, in the user's own zone. */
+function snoozeEnd(until: number): string {
+    return new Date(until * 1000).toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+    });
 }
 
 function PrivacyPreview({ level }: { level: PrivacyLevel }) {
