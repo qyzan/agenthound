@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { THEMES, cssVariables } from "../src/theme/tokens";
+import { THEMES, cssScaleVariables, cssVariables } from "../src/theme/tokens";
 
 // T-167: the stylesheet is what the window actually wears, so it must declare exactly what the
 // tokens say — and the bundled fonts, not a remote origin (§1 forbids one).
@@ -30,6 +30,11 @@ describe("theme_css", () => {
             expect(declarations(`:root[data-theme="${name}"]`)).toEqual(cssVariables(THEMES[name]));
         });
     }
+
+    it("theme_css_scales_match_tokens", () => {
+        // Radii, the font stacks and the focus ring are theme-independent, so they sit on `:root`.
+        expect(declarations(":root {")).toEqual(cssScaleVariables());
+    });
 
     it("theme_css_ships_the_fonts_locally", () => {
         expect(css).not.toContain("fonts.googleapis");

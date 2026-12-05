@@ -10,12 +10,15 @@ export interface NavItem {
     label: string;
 }
 
-/** Every screen the window can show, in the order the sidebar lists them. */
+/**
+ * Every screen the window can show, in the order the tabs list them (§2.1–§2.6, Calm): the label is
+ * the one the design prints, and the screen id stays the implementation's name for it.
+ */
 export const NAV: NavItem[] = [
-    { screen: "overview", label: "Overview" },
+    { screen: "overview", label: "Home" },
+    { screen: "timeline", label: "Activity" },
     { screen: "agents", label: "Agents" },
-    { screen: "timeline", label: "Timeline" },
-    { screen: "doctor", label: "Doctor" },
+    { screen: "doctor", label: "Health" },
     { screen: "settings", label: "Settings" },
 ];
 

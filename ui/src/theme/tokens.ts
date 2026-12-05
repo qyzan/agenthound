@@ -86,7 +86,7 @@ export const type = {
     family: {
         heading: "Manrope, system-ui, sans-serif",
         body: "Inter, system-ui, sans-serif",
-        mono: "'JetBrains Mono', ui-monospace, monospace",
+        mono: '"JetBrains Mono", ui-monospace, monospace',
     },
     weight: { regular: 400, medium: 500, semiBold: 600, bold: 700, heavy: 800 },
     /** rem, smallest first; `display` is the incident title, `title` the verdict. */
@@ -168,6 +168,21 @@ export function contrastPairs(t: Theme): ContrastPair[] {
 
 /** The custom properties `theme.css` declares, so the stylesheet and this file cannot drift apart
  * (`theme_css.test.ts` compares them). Names are `--ah-<token>`. */
+export function cssScaleVariables(): Record<string, string> {
+    return {
+        "--ah-font-heading": type.family.heading,
+        "--ah-font-body": type.family.body,
+        "--ah-font-mono": type.family.mono,
+        "--ah-focus-width": focusRing.width,
+        "--ah-focus-offset": focusRing.offset,
+        "--ah-radius-sm": radius.sm,
+        "--ah-radius-md": radius.md,
+        "--ah-radius-lg": radius.lg,
+        "--ah-radius-xl": radius.xl,
+        "--ah-radius-pill": radius.pill,
+    };
+}
+
 export function cssVariables(t: Theme): Record<string, string> {
     return {
         "--ah-ground": t.ground,

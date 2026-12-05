@@ -20,6 +20,10 @@ import {
 } from "../ipc_client";
 import { subscribeDeepLinks } from "./deepLinks";
 import { DaemonNotice } from "./DaemonNotice";
+import { Button, Pill } from "../components/primitives";
+import { ipcSettings, type SettingsBackend } from "../settings/backend";
+import type { ThemeName } from "../theme/tokens";
+import "./shell.css";
 import { Overview } from "../overview/Overview";
 import { NAV, targetForLink, type Screen } from "./screens";
 import {
@@ -61,6 +65,8 @@ export interface AppProps {
     loadTheme?: () => Promise<unknown>;
     /** Defaults to the window's `matchMedia`; tests pass their own. */
     matchMedia?: MediaQuery;
+    /** Defaults to `settings.set`; tests pass their own and read what the toggle wrote. */
+    setSetting?: SettingsBackend["set"];
 }
 
 export function App({
@@ -72,6 +78,7 @@ export function App({
     stream = ipcEvents,
     loadTheme = loadThemeChoice,
     matchMedia = browserMedia,
+    setSetting = ipcSettings.set,
 }: AppProps) {
     const [state, setState] = useState<DaemonState | null>(null);
     const [screen, setScreen] = useState<Screen>("overview");
@@ -90,6 +97,8 @@ export function App({
     const [stale, setStale] = useState<{ at: string; reason: string } | null>(null);
     // Bumped by every batch, so the open screen remounts and re-reads its own data.
     const [revision, setRevision] = useState(0);
+    /** The theme the toggle writes next: the last resolved one, so `system` flips to a literal. */
+    const [themeChoice, setThemeChoice] = useState<ThemeName | null>(null);
 
     // The icon's clock: a pause must visibly count down without a daemon round trip.
     useEffect(() => {
@@ -146,9 +155,15 @@ export function App({
         loadTheme()
             .then((choice) => {
                 if (cancelled) return;
-                applyTheme(resolveTheme(choice, prefersDark()));
+                const resolved = resolveTheme(choice, prefersDark());
+                applyTheme(resolved);
+                setThemeChoice(resolved);
                 if (choice === "system") {
-                    stop = watchSystemTheme((dark) => applyTheme(dark ? "dark" : "light"), matchMedia);
+                    stop = watchSystemTheme((dark) => {
+                        const followed: ThemeName = dark ? "dark" : "light";
+                        applyTheme(followed);
+                        setThemeChoice(followed);
+                    }, matchMedia);
                 }
             })
             .catch(() => {
@@ -159,6 +174,16 @@ export function App({
             stop?.();
         };
     }, [loadTheme, matchMedia]);
+
+    // §3's toggle: it writes `app.theme`, so the choice survives the window (the theme applies at
+    // once rather than after the round trip). A failed write leaves the window on the new theme and
+    // the next launch on the old one, which the Settings screen shows.
+    const toggleTheme = () => {
+        const next: ThemeName = themeChoice === "light" ? "dark" : "light";
+        applyTheme(next);
+        setThemeChoice(next);
+        void setSetting("app.theme", next).catch(() => {});
+    };
 
     const live = state !== null && state.state === "live";
 
@@ -268,7 +293,7 @@ export function App({
 
     if (state === null) {
         return (
-            <div style={{ padding: "3rem 2rem", fontFamily: "system-ui" }} role="status">
+            <div className="ah-window" style={{ padding: "3rem 2rem" }} role="status">
                 Asking the daemon…
             </div>
         );
@@ -290,110 +315,101 @@ export function App({
         );
     }
 
+    const paused = isPaused(pausedUntil, now);
+    const snoozed = isPaused(snoozedUntil, now);
+    const statusText = paused
+        ? `Paused — ${Math.round(((pausedUntil ?? 0) - now) / 60_000)} min left`
+        : snoozed
+          ? `Snoozed — ${Math.round(((snoozedUntil ?? 0) - now) / 60_000)} min left`
+          : "watching";
+
     return (
-        <div style={{ display: "flex", minHeight: "100vh", fontFamily: "system-ui" }}>
-            <nav aria-label="Screens" style={sidebar}>
-                <div style={brand}>agenthound</div>
-                <div style={trayLine} aria-label="Tray">
-                    <span role="img" aria-label={`tray: ${tone}`} data-tone={tone}>
-                        ●
-                    </span>{" "}
-                    {isPaused(pausedUntil, now)
-                        ? `Paused — ${Math.round(((pausedUntil ?? 0) - now) / 60_000)} min left`
-                        : isPaused(snoozedUntil, now)
-                          ? `Snoozed — ${Math.round(((snoozedUntil ?? 0) - now) / 60_000)} min left`
-                          : "watching"}
-                    {badge > 0 ? ` · ${badge} open` : ""}
-                </div>
-                <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
-                    {NAV.map(item => (
-                        <li key={item.screen}>
-                            <button
+        <div className="ah-window">
+            <header className="ah-header">
+                <div className="ah-header-row">
+                    <div className="ah-brand">
+                        <svg
+                            width="24"
+                            height="24"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                        >
+                            <path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z" />
+                        </svg>
+                        agenthound
+                    </div>
+                    <nav aria-label="Screens" className="ah-tabs">
+                        {NAV.map(item => (
+                            <Button
+                                key={item.screen}
+                                variant="tab"
                                 onClick={() => goTo(item.screen)}
                                 aria-current={screen === item.screen ? "page" : undefined}
-                                style={navButton(screen === item.screen)}
                             >
                                 {item.label}
-                            </button>
-                        </li>
-                    ))}
-                </ul>
-                <button onClick={() => void refresh()} style={refreshButton}>
-                    Refresh
-                </button>
-            </nav>
-            <main style={{ flex: 1, minWidth: 0 }}>
+                            </Button>
+                        ))}
+                    </nav>
+                    <div className="ah-status" aria-label="Tray">
+                        <span role="img" aria-label={`tray: ${tone}`} data-tone={tone}>
+                            ●
+                        </span>
+                        <span>{statusText}</span>
+                        {badge > 0 && <Pill tone="critical">{`${badge} open`}</Pill>}
+                        <Button variant="quiet" onClick={() => void refresh()}>
+                            Refresh
+                        </Button>
+                        <Button
+                            variant="secondary"
+                            onClick={toggleTheme}
+                            aria-label={`Theme: ${themeChoice ?? "dark"}. Switch to ${
+                                themeChoice === "light" ? "dark" : "light"
+                            }`}
+                        >
+                            {themeChoice === "light" ? "☀" : "☾"}
+                        </Button>
+                    </div>
+                </div>
+            </header>
+            <main className="ah-main">
                 {stale && (
-                    <p role="alert" aria-label="daemon stale" style={staleBanner}>
+                    <p role="alert" aria-label="daemon stale" className="ah-banner">
                         <strong>The daemon stopped answering at {stale.at}.</strong> Showing the last
                         data from {lastGood ?? "before it went quiet"}, which may be out of date.{" "}
                         <code>{stale.reason}</code>
                     </p>
                 )}
                 {quitNotice && (
-                    <p role="status" style={quitNoticeStyle}>
+                    <p role="status" className="ah-banner">
                         {quitNotice}
                     </p>
                 )}
-                {screen === "overview" && (
-                    <Overview key={revision} status={state} onNavigate={setScreen} />
-                )}
-                {screen === "agents" && <Agents key={revision} />}
-                {screen === "timeline" &&
-                    (incidentId ? (
-                        <Incident
-                            key={revision}
-                            id={incidentId}
-                            backend={backend}
-                            onBack={() => setIncidentId(null)}
-                        />
-                    ) : (
-                        <Timeline key={revision} backend={backend} onOpenIncident={setIncidentId} />
-                    ))}
-                {screen === "settings" && <Settings key={revision} />}
-                {screen === "doctor" && <Doctor key={revision} />}
-                {screen === "setup" && <Wizard onComplete={() => goTo("overview")} />}
+                <div className="ah-main-body">
+                    {screen === "overview" && (
+                        <Overview key={revision} status={state} onNavigate={setScreen} />
+                    )}
+                    {screen === "agents" && <Agents key={revision} />}
+                    {screen === "timeline" &&
+                        (incidentId ? (
+                            <Incident
+                                key={revision}
+                                id={incidentId}
+                                backend={backend}
+                                onBack={() => setIncidentId(null)}
+                            />
+                        ) : (
+                            <Timeline key={revision} backend={backend} onOpenIncident={setIncidentId} />
+                        ))}
+                    {screen === "settings" && <Settings key={revision} />}
+                    {screen === "doctor" && <Doctor key={revision} />}
+                    {screen === "setup" && <Wizard onComplete={() => goTo("overview")} />}
+                </div>
             </main>
         </div>
     );
 }
-
-const sidebar: React.CSSProperties = {
-    width: "11rem",
-    flexShrink: 0,
-    borderRight: "1px solid #e9ecef",
-    padding: "1rem 0.75rem",
-    background: "#fbfbfc",
-};
-const brand: React.CSSProperties = { fontWeight: 700, marginBottom: "1rem", fontSize: "0.95rem" };
-const trayLine: React.CSSProperties = { fontSize: "0.75rem", color: "#555", marginBottom: "0.75rem" };
-const quitNoticeStyle: React.CSSProperties = {
-    margin: 0,
-    padding: "0.5rem 1rem",
-    background: "#fff3cd",
-    fontSize: "0.85rem",
-};
-const staleBanner: React.CSSProperties = {
-    margin: 0,
-    padding: "0.5rem 1rem",
-    background: "#fff3cd",
-    borderBottom: "1px solid #ffe69c",
-    fontSize: "0.85rem",
-};
-const navButton = (active: boolean): React.CSSProperties => ({
-    width: "100%",
-    textAlign: "left",
-    padding: "0.35rem 0.5rem",
-    marginBottom: "0.15rem",
-    border: "none",
-    borderRadius: "0.25rem",
-    background: active ? "#e7f1ff" : "none",
-    fontWeight: active ? 600 : 400,
-    cursor: "pointer",
-});
-const refreshButton: React.CSSProperties = {
-    marginTop: "1rem",
-    width: "100%",
-    padding: "0.35rem 0.5rem",
-    cursor: "pointer",
-};

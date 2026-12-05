@@ -30,6 +30,11 @@
     --ah-font-mono: "JetBrains Mono", ui-monospace, monospace;
     --ah-focus-width: 0.1875rem;
     --ah-focus-offset: 0.125rem;
+    --ah-radius-sm: 0.4rem;
+    --ah-radius-md: 0.6rem;
+    --ah-radius-lg: 0.75rem;
+    --ah-radius-xl: 1rem;
+    --ah-radius-pill: 2rem;
 }
 
 /* Dark is the default (§3, decided 2026-12-05), so an unstyled root is already dark. */

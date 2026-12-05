@@ -1,0 +1,112 @@
+/* The primitives' styles (`docs/design.md`). Only `--ah-*` custom properties from `theme.css`
+ * appear here, so both themes and both zoom levels follow the tokens. */
+
+.ah-button {
+    min-height: 2.75rem;
+    padding: 0 1rem;
+    border-radius: var(--ah-radius-md);
+    font: inherit;
+    font-size: 0.9rem;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+}
+
+.ah-button:disabled {
+    cursor: progress;
+    opacity: 0.7;
+}
+
+.ah-button-primary {
+    border: 1px solid var(--ah-primary-bg);
+    background: var(--ah-primary-bg);
+    color: var(--ah-primary-text);
+}
+
+.ah-button-secondary {
+    border: 1px solid var(--ah-border);
+    background: var(--ah-raised);
+    color: var(--ah-text);
+}
+
+.ah-button-quiet {
+    border: 1px solid transparent;
+    background: none;
+    color: var(--ah-link);
+    font-weight: 500;
+}
+
+.ah-button-tab {
+    min-height: 2.75rem;
+    padding: 0 0.9rem;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    background: none;
+    color: var(--ah-text-secondary);
+    font-weight: 400;
+}
+
+.ah-button-tab[aria-current="page"] {
+    border-bottom-color: var(--ah-text);
+    color: var(--ah-text);
+    font-weight: 600;
+}
+
+.ah-card {
+    background: var(--ah-surface);
+    border: 1px solid var(--ah-border);
+    border-radius: var(--ah-radius-xl);
+    padding: 1.5rem;
+}
+
+.ah-card-title {
+    margin: 0 0 1rem;
+    font-family: var(--ah-font-heading);
+    font-size: 1.15rem;
+    font-weight: 700;
+}
+
+.ah-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.3rem 0.7rem;
+    border: 1px solid transparent;
+    border-radius: var(--ah-radius-pill);
+    background: var(--ah-raised);
+    color: var(--ah-text-secondary);
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+.ah-pill-warn {
+    background: var(--ah-warn-bg);
+    border-color: var(--ah-warn-border);
+    color: var(--ah-warn-text);
+}
+
+.ah-pill-critical {
+    background: var(--ah-critical-bg);
+    border-color: var(--ah-critical-border);
+    color: var(--ah-critical-text);
+}
+
+.ah-pill-high {
+    background: var(--ah-high-bg);
+    border-color: var(--ah-high-border);
+    color: var(--ah-high-text);
+}
+
+.ah-pill-ok {
+    background: var(--ah-ok-bg);
+    border-color: var(--ah-ok-border);
+    color: var(--ah-ok-text);
+}
+
+.ah-severity-icon {
+    flex: 0 0 auto;
+}

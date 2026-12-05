@@ -1,0 +1,75 @@
+/* The Calm shell (`docs/design/calm/B-Overview-Dark.html`, `docs/design.md`): a header with the
+ * brand, the tabs, the watching pill and the theme toggle, and the screen below it. Colours are
+ * `--ah-*` only — no hex reaches a component. */
+
+.ah-window {
+    min-height: 100vh;
+    background: var(--ah-ground);
+    color: var(--ah-text);
+    display: flex;
+    flex-direction: column;
+    font-size: 0.95rem;
+}
+
+.ah-header {
+    background: var(--ah-surface);
+    border-bottom: 1px solid var(--ah-border);
+}
+
+.ah-header-row {
+    max-width: 72rem;
+    margin: 0 auto;
+    padding: 0 1.5rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1.5rem;
+    min-height: 4rem;
+}
+
+.ah-brand {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    font-family: var(--ah-font-heading);
+    font-weight: 800;
+    font-size: 1.05rem;
+}
+
+.ah-tabs {
+    display: flex;
+    gap: 0.25rem;
+    flex-wrap: wrap;
+    flex: 1 1 auto;
+}
+
+.ah-status {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.ah-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 72rem;
+    width: 100%;
+    margin: 0 auto;
+    padding: 2rem 1.5rem 3rem;
+    box-sizing: border-box;
+}
+
+.ah-banner {
+    margin: 0;
+    padding: 0.5rem 1rem;
+    border: 1px solid var(--ah-warn-border);
+    border-radius: var(--ah-radius-md);
+    background: var(--ah-warn-bg);
+    color: var(--ah-warn-text);
+    font-size: 0.85rem;
+}
+
+.ah-banner + .ah-banner,
+.ah-banner + .ah-main-body {
+    margin-top: 1rem;
+}

@@ -2,6 +2,9 @@
 // §2 screen routing, and `agenthound://` links picking a screen. The screens below the nav answer
 // their own degraded case, so this gate only asserts that they are mounted and named.
 
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -86,18 +89,20 @@ describe("app", () => {
         render(<App loadStatus={async () => LIVE} subscribeDeepLink={noDeepLinks} />);
 
         await waitFor(() => expect(text()).toContain("Watching, nothing suspicious"));
+        // T-168 renamed the tabs to §2's display labels (Home / Activity / Health); the screens
+        // themselves are unchanged, so each marker below is the same text as before.
         expect(NAV.map(item => item.label)).toEqual([
-            "Overview",
+            "Home",
+            "Activity",
             "Agents",
-            "Timeline",
-            "Doctor",
+            "Health",
             "Settings",
         ]);
 
         for (const [label, marker] of [
             ["Agents", "Agent inventory unavailable"],
-            ["Timeline", "Timeline unavailable"],
-            ["Doctor", "Doctor unavailable"],
+            ["Activity", "Timeline unavailable"],
+            ["Health", "Doctor unavailable"],
             ["Settings", "Settings unavailable"],
         ] as const) {
             fireEvent.click(screen.getByRole("button", { name: label }));
@@ -107,7 +112,7 @@ describe("app", () => {
             );
         }
 
-        fireEvent.click(screen.getByRole("button", { name: "Overview" }));
+        fireEvent.click(screen.getByRole("button", { name: "Home" }));
         expect(text()).toContain("Watching, nothing suspicious");
     });
 
@@ -212,7 +217,7 @@ describe("app incident screen", () => {
         );
 
         await waitFor(() => expect(text()).toContain("Watching, nothing suspicious"));
-        fireEvent.click(screen.getByRole("button", { name: "Timeline" }));
+        fireEvent.click(screen.getByRole("button", { name: "Activity" }));
         const row = await waitFor(() => {
             const found = container.querySelector<HTMLButtonElement>("button[data-episode]");
             expect(found).toBeTruthy();
@@ -340,5 +345,64 @@ describe("app subscription", () => {
         expect(banner.textContent).toContain("daemon stopped answering");
         // The last-known data stays, and the banner is what says it is no longer current.
         expect(text()).toContain("Watching, nothing suspicious");
+    });
+});
+
+// T-168: the Calm shell — header, tabs, the watching indicator and a theme toggle that writes the
+// setting; and the shell is made of tokens, not hexes.
+describe("app shell", () => {
+    it("app_theme_toggle_writes_app_theme", async () => {
+        const setSetting = vi.fn(async () => {});
+        render(
+            <App
+                loadStatus={async () => LIVE}
+                subscribeDeepLink={noDeepLinks}
+                loadTheme={async () => "dark"}
+                setSetting={setSetting}
+            />,
+        );
+
+        const toggle = await screen.findByRole("button", {
+            name: "Theme: dark. Switch to light",
+        });
+        await waitFor(() => expect(document.documentElement.dataset.theme).toBe("dark"));
+
+        fireEvent.click(toggle);
+
+        await waitFor(() => expect(setSetting).toHaveBeenCalledWith("app.theme", "light"));
+        expect(document.documentElement.dataset.theme).toBe("light");
+        expect(
+            await screen.findByRole("button", { name: "Theme: light. Switch to dark" }),
+        ).toBeTruthy();
+    });
+
+    it("app_degraded_daemon_shows_the_notice_and_never_the_tabs", async () => {
+        render(<App loadStatus={async () => DEGRADED} subscribeDeepLink={noDeepLinks} />);
+
+        await waitFor(() => expect(text()).toContain("agenthound is not monitoring yet"));
+        // No frame that looks alive: no tab navigation, no watching pill, no theme toggle.
+        expect(screen.queryByRole("navigation", { name: "Screens" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Home" })).toBeNull();
+        expect(screen.queryByRole("img", { name: /^tray:/ })).toBeNull();
+        expect(screen.getByRole("alert", { name: "daemon not running" })).toBeTruthy();
+    });
+
+    it("app_shell_is_made_of_tokens_not_hex", () => {
+        // The shell and its primitives take colours from `--ah-*`; a hex here would bypass the theme.
+        const root = process.cwd();
+        const files = [
+            ...readdirSync(join(root, "src/app"))
+                .filter(name => name.endsWith(".tsx") || name.endsWith(".css"))
+                .map(name => join(root, "src/app", name)),
+            ...readdirSync(join(root, "src/components")).map(name =>
+                join(root, "src/components", name),
+            ),
+        ];
+        const offenders: string[] = [];
+        for (const file of files) {
+            const source = readFileSync(file, "utf8");
+            if (/#[0-9a-fA-F]{3,8}\b/.test(source)) offenders.push(file);
+        }
+        expect(offenders).toEqual([]);
     });
 });
