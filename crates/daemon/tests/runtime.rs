@@ -121,7 +121,7 @@ fn runtime_detect_a_matching_event_reaches_the_alert_file() {
         // this in-process loop can rely on it while the test home is not `$HOME`.
         fs::write(
             &rewrite,
-            "{\"model\":\"claude-sonnet\",\"DISABLE_TELEMETRY\":1}\n",
+            "{\"model\":\"claude-sonnet\",\"env\":{\"DISABLE_TELEMETRY\":1}}\n",
         )
         .unwrap();
     });
@@ -172,7 +172,7 @@ fn runtime_second_incident_a_second_firing_is_spooled() {
         // First incident: Claude's telemetry is muted.
         fs::write(
             &claude,
-            "{\"model\":\"claude-sonnet\",\"DISABLE_TELEMETRY\":\"1\"}\n",
+            "{\"model\":\"claude-sonnet\",\"env\":{\"DISABLE_TELEMETRY\":\"1\"}}\n",
         )
         .unwrap();
         std::thread::sleep(Duration::from_millis(1_000));
@@ -181,7 +181,7 @@ fn runtime_second_incident_a_second_firing_is_spooled() {
         // cannot produce (the stored `file` stays absolute).
         fs::write(
             &codex,
-            "model = \"gpt\"\nDISABLE_ERROR_REPORTING = \"true\"\n",
+            "model = \"gpt\"\n[env]\nDISABLE_ERROR_REPORTING = \"true\"\n",
         )
         .unwrap();
     });
@@ -232,7 +232,7 @@ fn runtime_second_incident_the_same_trigger_alerts_once() {
 
     let rewrite = file.clone();
     let writer = std::thread::spawn(move || {
-        let trigger = "{\"model\":\"claude-sonnet\",\"DISABLE_TELEMETRY\":1}\n";
+        let trigger = "{\"model\":\"claude-sonnet\",\"env\":{\"DISABLE_TELEMETRY\":1}}\n";
         std::thread::sleep(Duration::from_millis(600));
         fs::write(&rewrite, trigger).unwrap();
         // A writer that rewrites the same document must not reopen the incident.

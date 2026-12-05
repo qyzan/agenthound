@@ -5,7 +5,7 @@ use detect::run;
 /// One `config.change` row in the shape the config sensor stores and AI-REL-001 reads.
 fn config_change(id: &str, value: &str) -> serde_yaml::Value {
     serde_yaml::from_str(&format!(
-        "kind: config.change\nid: {id}\nfile: ~/.claude/settings.json\nkeys: [DISABLE_TELEMETRY]\nnew_value: \"{value}\"\n"
+        "kind: config.change\nid: {id}\nfile: ~/.claude/settings.json\nkeys: [env.DISABLE_TELEMETRY]\nnew_value: \"{value}\"\n"
     ))
     .expect("a config.change event")
 }

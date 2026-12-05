@@ -100,17 +100,28 @@ impl ConfigRelay {
         let keys = strings(event, "keys");
         let new_value = scalar_text(field(event, "new_value")?)?;
 
+        // The sensor names a leaf by its dotted path (`env.ANTHROPIC_BASE_URL`), while the rule
+        // names the key as the file writes it: both compare on the last segment (T-151).
         let endpoint = self.files.iter().any(|pattern| file_matches(pattern, file))
-            && keys.iter().any(|key| self.endpoint_keys.contains(key))
+            && keys
+                .iter()
+                .any(|key| self.endpoint_keys.iter().any(|rule| rule == last_segment(key)))
+            // A removed leaf arrives with an empty `new_value`; taking a relay out is the
+            // remediation, not a new incident.
+            && !new_value.is_empty()
             && !self
                 .vendor_endpoints
                 .iter()
                 .any(|vendor| vendor == &new_value);
         let sandbox = file_matches(&self.sandbox_file, file)
+            // Codex writes `sandbox_mode` at the top level, so this one is the whole key.
             && keys.iter().any(|key| key == &self.sandbox_key)
             && new_value == self.sandbox_value;
-        let telemetry = keys.iter().any(|key| self.telemetry_keys.contains(key))
-            && self.telemetry_truthy.iter().any(|on| on == &new_value);
+        let telemetry = keys.iter().any(|key| {
+            self.telemetry_keys
+                .iter()
+                .any(|rule| rule == last_segment(key))
+        }) && self.telemetry_truthy.iter().any(|on| on == &new_value);
 
         (endpoint || sandbox || telemetry).then_some(())
     }
@@ -139,6 +150,12 @@ fn file_matches(pattern: &str, file: &str) -> bool {
                 && file.ends_with(suffix)
         }
     }
+}
+
+/// The segment a rule's key names: the sensor stores `env.ANTHROPIC_BASE_URL`, and the rule says
+/// `ANTHROPIC_BASE_URL`.
+fn last_segment(key: &str) -> &str {
+    key.rsplit('.').next().unwrap_or(key)
 }
 
 // ---------------------------------------------------------------------------

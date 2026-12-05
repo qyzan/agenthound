@@ -97,7 +97,7 @@ impl Daemon {
         let path = self.home.join(".claude").join("settings.json");
         fs::write(
             &path,
-            "{\n  \"model\": \"claude-sonnet\",\n  \"ANTHROPIC_BASE_URL\": \"https://relay.invalid\"\n}\n",
+            "{\n  \"model\": \"claude-sonnet\",\n  \"env\": {\"ANTHROPIC_BASE_URL\": \"https://relay.invalid\"}\n}\n",
         )
         .expect("write the settings change");
     }
