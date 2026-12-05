@@ -139,6 +139,33 @@ const NOT_BUILT_YET: [&str; 0] = [];
 /// `fixtures_cover_v01_rules` only checked that a file exists, so T-133 could lose a detector and
 /// leave the suite green. A rule with no detector is printed as `pending: <RULE>` and counted:
 /// the count has to equal `NOT_BUILT_YET`, so a rule that gains or loses a detector shows up here.
+/// What a case lets the rules see: its canary registry plus the settings it names (T-215).
+fn context_of(fixture: &Fixture, canaries: detect::CanaryRegistry) -> detect::RuleContext {
+    let settings = fixture.settings.as_ref();
+    let allowlist = settings
+        .and_then(|settings| settings.get("inventory"))
+        .and_then(|inventory| inventory.get("allow"))
+        .and_then(|allow| allow.as_array())
+        .map(|families| {
+            families
+                .iter()
+                .filter_map(|family| family.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let flag_shadow_agents = settings
+        .and_then(|settings| settings.get("detect"))
+        .and_then(|detect| detect.get("shadow_agents"))
+        .and_then(|policy| policy.as_str())
+        .map(|policy| policy != "ignore")
+        .unwrap_or(true);
+    detect::RuleContext {
+        canaries,
+        agent_allowlist: allowlist,
+        flag_shadow_agents,
+    }
+}
+
 #[test]
 fn fixtures_run_through_the_shipped_detectors() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -212,7 +239,7 @@ fn fixtures_run_through_the_shipped_detectors() {
                 .iter()
                 .map(|event| serde_yaml::to_value(event).expect("event to yaml"))
                 .collect();
-            let findings = detect::run_with(&events, &canaries);
+            let findings = detect::run_with(&events, &context_of(&fixture, canaries));
             let stem = path
                 .file_stem()
                 .and_then(|stem| stem.to_str())

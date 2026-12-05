@@ -1,0 +1,13 @@
+# AI-INV-003 — a shadow agent ran (threat-model §5).
+#
+# A shadow agent is a family the registry knows and the user's `inventory.allow` does not name:
+# something that can run commands and hold a key, installed without a decision. An empty
+# allowlist is "not configured yet" (the API classifies it the same way), and
+# `detect.shadow_agents = "ignore"` silences this rule.
+[meta]
+id = "AI-INV-003"
+title = "An agent outside the allowlist ran"
+tier = "D2"
+severity = "critical"
+score = 82
+why = "The user named the agents this machine is for; a different family executing is an install they did not decide on, and it holds the same keys the approved ones do."

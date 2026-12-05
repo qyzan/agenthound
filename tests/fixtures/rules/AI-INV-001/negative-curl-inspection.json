@@ -1,0 +1,106 @@
+{
+  "schema": "agenthound.fixture/v1",
+  "profiles": [
+    "default",
+    "high-fidelity",
+    "proxy"
+  ],
+  "case": "AI-INV-001/negative-curl-inspection",
+  "_note": "A fetch that prints, and a shell that runs something else: no pipe into a shell.",
+  "events": [
+    {
+      "id": "fx_901",
+      "prev": "fx_900",
+      "ts": "2026-12-01T09:16:00.000Z",
+      "mono": 918914100,
+      "kind": "pkg.install",
+      "sensor": "package",
+      "fidelity": "medium",
+      "proc": {
+        "pid": 5151,
+        "ppid": 4100,
+        "exe": "/usr/bin/npm",
+        "lineage": [
+          "zsh",
+          "claude",
+          "npm"
+        ],
+        "agent": {
+          "family": "claude-code",
+          "version": "2.1.292",
+          "surface": "cli"
+        }
+      },
+      "manager": "npm",
+      "name": "fake-pkg",
+      "version": "1.0.0",
+      "scripts": [
+        "postinstall"
+      ]
+    },
+    {
+      "id": "fx_902",
+      "prev": "fx_901",
+      "ts": "2026-12-01T09:16:05.000Z",
+      "mono": 918919100,
+      "kind": "proc.exec",
+      "sensor": "process",
+      "fidelity": "medium",
+      "proc": {
+        "pid": 5151,
+        "ppid": 4100,
+        "exe": "/usr/bin/node",
+        "lineage": [
+          "zsh",
+          "claude",
+          "node"
+        ],
+        "agent": {
+          "family": "claude-code",
+          "version": "2.1.292",
+          "surface": "cli"
+        }
+      },
+      "argv": [
+        "bash",
+        "-c",
+        "curl -sI https://example.com/ | head -1"
+      ]
+    },
+    {
+      "id": "fx_903",
+      "prev": "fx_902",
+      "ts": "2026-12-01T09:16:05.000Z",
+      "mono": 918920100,
+      "kind": "proc.exec",
+      "sensor": "process",
+      "fidelity": "medium",
+      "proc": {
+        "pid": 5151,
+        "ppid": 4100,
+        "exe": "/usr/bin/node",
+        "lineage": [
+          "zsh",
+          "claude",
+          "node"
+        ],
+        "agent": {
+          "family": "claude-code",
+          "version": "2.1.292",
+          "surface": "cli"
+        }
+      },
+      "argv": [
+        "bash",
+        "-c",
+        "echo hello | bash"
+      ]
+    }
+  ],
+  "expect": {
+    "findings": [],
+    "must_not_emit": [
+      "AI-INV-001"
+    ]
+  }
+}

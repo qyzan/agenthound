@@ -388,7 +388,17 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     let mut appended = 0usize;
     // T-157: detection owns the only history it needs (`Detection`'s window), so each tick holds
     // nothing but the rows that tick appended.
-    let mut detection = Detection::new_with(canaries.registry.clone());
+    // T-215: the rules that read a user decision get it here — the canary registry T-213
+    // planted, the agent allowlist and `detect.shadow_agents` (threat-model §5).
+    let rule_context = detect::RuleContext {
+        canaries: canaries.registry.clone(),
+        agent_allowlist: settings.inventory.allow.clone(),
+        flag_shadow_agents: matches!(
+            settings.detect.shadow_agents,
+            agenthound_core::settings::ShadowAgents::Flag
+        ),
+    };
+    let mut detection = Detection::new_with(rule_context);
     let mut alerted: HashSet<String> = HashSet::new();
     loop {
         let mut tick_rows: Vec<Value> = Vec::new();
@@ -2610,14 +2620,14 @@ impl Default for Detection {
 
 impl Detection {
     pub fn new() -> Self {
-        Self::new_with(detect::CanaryRegistry::new())
+        Self::new_with(detect::RuleContext::default())
     }
 
-    /// The same set, with this install's markers: with none, the D1 canary rule cannot be
-    /// certain and stays silent (§3.5).
-    pub fn new_with(canaries: detect::CanaryRegistry) -> Self {
+    /// The same set, with this install's context: no markers means no D1 canary finding (§3.5),
+    /// and no allowlist means no shadow-agent classification (§5).
+    pub fn new_with(context: detect::RuleContext) -> Self {
         Self {
-            detectors: detect::shipped_detectors_with(&canaries),
+            detectors: detect::shipped_detectors_with(&context),
             window: Vec::new(),
             last_fed: 0,
         }

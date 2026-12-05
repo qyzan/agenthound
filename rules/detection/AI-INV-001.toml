@@ -1,0 +1,21 @@
+# AI-INV-001 — a fetch piped into a shell (threat-model §5).
+#
+# `curl … | bash` is how installers work and how the supply-chain scenario in §4.2 ends. Alone it
+# is D4; right after a package install in the same session it is the step that follows the
+# installer, which is what §5's "D4→D2" means.
+within_ms = 300000
+fetch = ["curl", "wget"]
+shells = ["bash", "sh", "zsh", "dash"]
+
+[escalated]
+tier = "D2"
+severity = "critical"
+score = 82
+
+[meta]
+id = "AI-INV-001"
+title = "A download was piped straight into a shell"
+tier = "D4"
+severity = "info"
+score = 45
+why = "An agent that pipes a download into a shell runs code nobody reviewed; when it follows a package install it is the supply-chain step, not a shortcut."

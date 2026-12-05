@@ -45,6 +45,10 @@ pub struct Fixture {
     pub skip_in: Vec<String>,
     #[serde(default)]
     pub canaries: Option<serde_json::Value>,
+    /// The settings a rule reads a decision from (`inventory.allow`, `detect.shadow_agents`),
+    /// as the document holds them — a case that needs one names it here (T-215).
+    #[serde(default)]
+    pub settings: Option<serde_json::Value>,
     #[serde(default)]
     pub events: Vec<serde_json::Value>,
     #[serde(default)]

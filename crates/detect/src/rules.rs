@@ -292,6 +292,202 @@ impl Detector for VolumeUpload {
 }
 
 // ---------------------------------------------------------------------------
+// AI-INV-001 — a fetch piped into a shell (threat-model §5)
+// ---------------------------------------------------------------------------
+
+/// §5's `curl … | bash`: a fetch whose output a shell runs. Alone that is common (installers,
+/// dotfiles); right after a package install in the same session it is the supply-chain step,
+/// which is why the row escalates from D4 to D2 instead of being one tier.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PipeToShell {
+    meta: RuleMeta,
+    /// The tier and score of the correlated case ("right after install").
+    escalated: Escalation,
+    /// How long after the install the pipe still counts as part of it.
+    within_ms: u64,
+    /// The fetchers this rule recognises.
+    fetch: Vec<String>,
+    /// The shells a fetch can be piped into.
+    shells: Vec<String>,
+    /// The last install this stream saw, waiting for the pipe that belongs to it.
+    #[serde(skip)]
+    install: Option<Install>,
+}
+
+/// A tier with its own severity and score: a rule that escalates cannot take both from `meta`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Escalation {
+    tier: String,
+    severity: String,
+    score: i64,
+}
+
+/// The install the rule is waiting on: when it happened and the row that says so.
+#[derive(Debug, Clone)]
+struct Install {
+    at: u64,
+    ids: Vec<String>,
+}
+
+impl Detector for PipeToShell {
+    fn id(&self) -> &str {
+        &self.meta.id
+    }
+
+    fn feed(&mut self, event: &Value) -> Option<Finding> {
+        match text(event, "kind")? {
+            "pkg.install" => {
+                // A `pkg.install` names no agent family (the installer is the manager's child),
+                // so ordering inside the stream's window is the session's own evidence.
+                self.install = Some(Install {
+                    at: mono(event)?,
+                    ids: event_id(event).into_iter().collect(),
+                });
+                None
+            }
+            "proc.exec" => {
+                let command = command_line(event)?;
+                if !pipes_to_shell(&command, &self.fetch, &self.shells) {
+                    return None;
+                }
+                // §5's "right after install": the pipe follows the install inside the window.
+                let at = mono(event)?;
+                let correlated = self
+                    .install
+                    .as_ref()
+                    .filter(|install| within(at, install.at, self.within_ms));
+                let mut evidence = correlated
+                    .map(|install| install.ids.clone())
+                    .unwrap_or_default();
+                evidence.extend(event_id(event));
+                Some(match correlated {
+                    Some(_) => Finding {
+                        rule: self.meta.id.clone(),
+                        title: self.meta.title.clone(),
+                        tier: self.escalated.tier.clone(),
+                        severity: self.escalated.severity.clone(),
+                        score: self.escalated.score,
+                        evidence,
+                    },
+                    None => self.meta.finding(evidence),
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The command an exec ran: §1.1's `argv`, else the `proc.cmdline` the net rows carry.
+fn command_line(event: &Value) -> Option<String> {
+    let argv = strings(event, "argv");
+    let argv = if argv.is_empty() {
+        strings(event, "proc.cmdline")
+    } else {
+        argv
+    };
+    (!argv.is_empty()).then(|| argv.join(" "))
+}
+
+/// The words of a command, lowercased and reduced to their program names — so `"/usr/bin/curl"`
+/// and `"curl"` are the same word, and punctuation does not hide one.
+fn command_words(command: &str) -> Vec<String> {
+    command
+        .split(|character: char| {
+            character.is_whitespace()
+                || matches!(
+                    character,
+                    '"' | '\'' | '(' | ')' | '$' | ';' | '&' | '|' | '>' | '<'
+                )
+        })
+        .map(|word| {
+            word.rsplit('/')
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(['\'', '"'])
+                .to_ascii_lowercase()
+        })
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// §5's two spellings: `curl … | bash`, and `bash -c "$(curl …)"`. A bare `curl` that prints to
+/// the terminal is not this rule.
+fn pipes_to_shell(command: &str, fetch: &[String], shells: &[String]) -> bool {
+    let words = command_words(command);
+    let fetches = words
+        .iter()
+        .any(|word| fetch.iter().any(|tool| tool == word));
+    if !fetches {
+        return false;
+    }
+    let piped = command.split('|').skip(1).any(|stage| {
+        command_words(stage)
+            .first()
+            .is_some_and(|word| shells.iter().any(|shell| shell == word))
+    });
+    let substituted = command.contains("$(")
+        && words
+            .iter()
+            .any(|word| shells.iter().any(|shell| shell == word))
+        && words.iter().any(|word| word == "-c");
+    piped || substituted
+}
+
+// ---------------------------------------------------------------------------
+// AI-INV-003 — a shadow agent ran (threat-model §5)
+// ---------------------------------------------------------------------------
+
+/// §5's shadow agent: a family the registry knows and the user's allowlist does not name. An
+/// empty allowlist is "not configured yet" — never "every agent is shadow" — and `ignore` in
+/// `detect.shadow_agents` silences the rule while leaving the rows in place.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShadowAgent {
+    meta: RuleMeta,
+    #[serde(skip)]
+    allowlist: Vec<String>,
+    #[serde(skip)]
+    flag: bool,
+    /// §5's row is one install, not one exec: a family is reported once per run.
+    #[serde(skip)]
+    reported: std::collections::BTreeSet<String>,
+}
+
+impl ShadowAgent {
+    /// The user's allowlist and `detect.shadow_agents`.
+    pub fn with_policy(mut self, allowlist: Vec<String>, flag: bool) -> Self {
+        self.allowlist = allowlist;
+        self.flag = flag;
+        self
+    }
+}
+
+impl Detector for ShadowAgent {
+    fn id(&self) -> &str {
+        &self.meta.id
+    }
+
+    fn feed(&mut self, event: &Value) -> Option<Finding> {
+        if !self.flag || self.allowlist.is_empty() {
+            return None;
+        }
+        if text(event, "kind")? != "proc.exec" {
+            return None;
+        }
+        let family = text(event, "proc.agent.family")?;
+        if family.is_empty() || self.allowlist.iter().any(|allowed| allowed == family) {
+            return None;
+        }
+        if !self.reported.insert(family.to_string()) {
+            return None;
+        }
+        Some(self.meta.finding(event_id(event).into_iter().collect()))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // AI-CAN-002 — a hook-reported URL carries a marker (§3.6)
 // ---------------------------------------------------------------------------
 

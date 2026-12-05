@@ -1,0 +1,56 @@
+{
+  "schema": "agenthound.fixture/v1",
+  "profiles": [
+    "default",
+    "high-fidelity",
+    "proxy"
+  ],
+  "case": "AI-INV-003/positive-shadow-agent",
+  "settings": {
+    "inventory": {
+      "allow": [
+        "claude-code"
+      ]
+    }
+  },
+  "_note": "\u00a75: a family the registry knows and the user's allowlist does not name.",
+  "events": [
+    {
+      "id": "fx_101",
+      "prev": "fx_100",
+      "ts": "2026-12-01T09:18:00.000Z",
+      "mono": 918974101,
+      "kind": "proc.exec",
+      "sensor": "process",
+      "fidelity": "medium",
+      "proc": {
+        "pid": 5001,
+        "ppid": 4100,
+        "exe": "/usr/bin/aider",
+        "lineage": [
+          "zsh",
+          "claude",
+          "aider"
+        ],
+        "agent": {
+          "family": "aider",
+          "version": "2.1.292",
+          "surface": "cli"
+        }
+      },
+      "argv": [
+        "aider"
+      ]
+    }
+  ],
+  "expect": {
+    "findings": [
+      {
+        "rule": "AI-INV-003",
+        "tier": "D2",
+        "score": 82,
+        "confidence": "likely"
+      }
+    ]
+  }
+}
