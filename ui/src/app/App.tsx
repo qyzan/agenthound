@@ -391,7 +391,15 @@ export function App({
                 )}
                 <div className="ah-main-body">
                     {screen === "overview" && (
-                        <Overview key={revision} status={state} onNavigate={setScreen} />
+                        <Overview
+                            key={revision}
+                            status={state}
+                            onNavigate={setScreen}
+                            onOpenIncident={id => {
+                                setScreen("timeline");
+                                setIncidentId(id);
+                            }}
+                        />
                     )}
                     {screen === "agents" && <Agents key={revision} />}
                     {screen === "timeline" &&

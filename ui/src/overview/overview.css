@@ -1,0 +1,183 @@
+/* Home in the Calm look (`docs/design/calm/B-Overview-Dark.html`): one verdict hero, the posture
+ * card with its fixes, the agent cards and the coverage line. `--ah-*` only. */
+
+.ah-overview {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+}
+
+.ah-hero {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1.5rem;
+    padding: 1.75rem;
+    border: 1px solid var(--ah-warn-border);
+    border-radius: var(--ah-radius-xl);
+    background: var(--ah-warn-bg);
+    color: var(--ah-warn-text);
+}
+
+.ah-hero-critical {
+    border-color: var(--ah-critical-border);
+    background: var(--ah-critical-bg);
+    color: var(--ah-critical-text);
+}
+
+.ah-hero-ok {
+    border-color: var(--ah-ok-border);
+    background: var(--ah-ok-bg);
+    color: var(--ah-ok-text);
+}
+
+.ah-hero-icon {
+    width: 3.5rem;
+    height: 3.5rem;
+    border-radius: var(--ah-radius-xl);
+    background: var(--ah-surface);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+}
+
+.ah-hero-body {
+    flex: 1 1 22rem;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    align-items: flex-start;
+}
+
+.ah-hero-verdict {
+    margin: 0;
+    font-family: var(--ah-font-heading);
+    font-size: 1.6rem;
+    font-weight: 700;
+    line-height: 1.25;
+    color: var(--ah-text);
+}
+
+.ah-hero-sentence {
+    margin: 0;
+    color: var(--ah-text);
+}
+
+.ah-hero-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    align-items: stretch;
+    flex: 0 0 auto;
+}
+
+.ah-hero-count {
+    font-size: 0.8rem;
+    text-align: center;
+}
+
+.ah-overview-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+    gap: 1.5rem;
+    align-items: start;
+}
+
+.ah-posture {
+    display: flex;
+    align-items: center;
+    gap: 1.25rem;
+    color: var(--ah-text);
+}
+
+.ah-posture-band {
+    margin: 0 0 0.25rem;
+    font-family: var(--ah-font-heading);
+    font-size: 1.15rem;
+}
+
+.ah-subheading {
+    margin: 1rem 0 0.6rem;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--ah-text-secondary);
+}
+
+.ah-muted {
+    margin: 0;
+    font-size: 0.875rem;
+    line-height: 1.45;
+    color: var(--ah-text-secondary);
+}
+
+.ah-fix-list,
+.ah-agent-list {
+    list-style: none;
+    margin: 0 0 1rem;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.ah-fix,
+.ah-agent {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.75rem;
+    border: 1px solid var(--ah-border);
+    border-radius: var(--ah-radius-lg);
+    background: var(--ah-raised);
+}
+
+.ah-fix-value {
+    flex: 0 0 auto;
+    font-family: var(--ah-font-mono);
+    font-size: 0.78rem;
+    padding: 0.25rem 0.45rem;
+    border-radius: var(--ah-radius-sm);
+    background: var(--ah-surface);
+    color: var(--ah-link);
+}
+
+.ah-fix-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    font-size: 0.875rem;
+    min-width: 0;
+}
+
+.ah-agent {
+    flex-wrap: wrap;
+}
+
+.ah-agent-name {
+    font-weight: 600;
+}
+
+.ah-coverage {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+}
+
+.ah-coverage-line {
+    margin: 0;
+    flex: 1 1 24rem;
+    font-size: 0.875rem;
+    color: var(--ah-text-secondary);
+}
+
+.ah-coverage-line strong {
+    color: var(--ah-text);
+}
+
+.ah-first-run {
+    border-color: var(--ah-warn-border);
+}
