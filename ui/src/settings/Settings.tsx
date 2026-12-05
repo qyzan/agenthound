@@ -22,6 +22,8 @@ import {
 
 export interface SettingsProps {
     backend?: SettingsBackend;
+    /** Bumped by every event batch: the screen re-reads in place (T-176). */
+    revision?: number;
 }
 
 const DURATION = /^\d+(s|m|h|d)$/;
@@ -29,10 +31,16 @@ const WINDOW = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/;
 
 const DELETE_PHRASE = "delete all data";
 
-export function Settings({ backend = ipcSettings }: SettingsProps) {
+export function Settings({ backend = ipcSettings, revision = 0 }: SettingsProps) {
     const [snapshot, setSnapshot] = useState<SettingsSnapshot | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [errors, setErrors] = useState<Record<string, string>>({});
+    // Which fields hold text the user typed and has not committed; a batch must not replace them.
+    const [drafts, setDrafts] = useState<Record<string, boolean>>({});
+    const dirty = Object.values(drafts).some(Boolean);
+
+    const noteDraft = (key: string, unsaved: boolean) =>
+        setDrafts(prev => (prev[key] === unsaved ? prev : { ...prev, [key]: unsaved }));
 
     const reload = () => {
         backend
@@ -44,7 +52,12 @@ export function Settings({ backend = ipcSettings }: SettingsProps) {
             .catch(error => setLoadError(String(error)));
     };
 
-    useEffect(reload, [backend]);
+    // While anything is dirty the answer is skipped rather than replacing the draft (T-176); the
+    // snapshot that is already on screen keeps its value and source.
+    useEffect(() => {
+        if (dirty) return;
+        reload();
+    }, [backend, revision, dirty]);
 
     const save = async (key: string, value: unknown) => {
         setErrors(prev => {
@@ -111,6 +124,7 @@ export function Settings({ backend = ipcSettings }: SettingsProps) {
                             backend={backend}
                             save={save}
                             values={snapshot.values}
+                            onDraft={noteDraft}
                             privacyLevel={
                                 (valueFor("alerts.default_privacy") as PrivacyLevel | undefined) ?? "minimal"
                             }
@@ -130,10 +144,21 @@ interface RowProps {
     backend: SettingsBackend;
     save: (key: string, value: unknown) => Promise<void>;
     values: Record<string, unknown>;
+    onDraft: (key: string, dirty: boolean) => void;
     privacyLevel: PrivacyLevel;
 }
 
-function ControlRow({ control, value, source, error, backend, save, values, privacyLevel }: RowProps) {
+function ControlRow({
+    control,
+    value,
+    source,
+    error,
+    backend,
+    save,
+    values,
+    onDraft,
+    privacyLevel,
+}: RowProps) {
     const disabled = control.unavailable !== undefined;
     return (
         <div className="ah-setting" data-key={control.key}>
@@ -160,6 +185,7 @@ function ControlRow({ control, value, source, error, backend, save, values, priv
                     backend={backend}
                     save={save}
                     values={values}
+                    onDraft={unsaved => onDraft(control.key, unsaved)}
                     privacyLevel={privacyLevel}
                 />
             </div>
@@ -197,10 +223,20 @@ interface WidgetProps {
     backend: SettingsBackend;
     save: (key: string, value: unknown) => Promise<void>;
     values: Record<string, unknown>;
+    onDraft: (unsaved: boolean) => void;
     privacyLevel: PrivacyLevel;
 }
 
-function Widget({ control, value, disabled, backend, save, values, privacyLevel }: WidgetProps) {
+function Widget({
+    control,
+    value,
+    disabled,
+    backend,
+    save,
+    values,
+    onDraft,
+    privacyLevel,
+}: WidgetProps) {
     switch (control.kind) {
         case "toggle":
             return (
@@ -241,6 +277,7 @@ function Widget({ control, value, disabled, backend, save, values, privacyLevel 
                     disabled={disabled}
                     validate={text => (text === "" ? null : pattern.test(text) ? null : invalidHint(control))}
                     onCommit={text => save(control.key, text === "" ? null : text)}
+                    onDraft={onDraft}
                 />
             );
         }
@@ -254,6 +291,7 @@ function Widget({ control, value, disabled, backend, save, values, privacyLevel 
                     disabled={disabled}
                     validate={() => null}
                     onCommit={text => save(control.key, text === "" ? null : text)}
+                    onDraft={onDraft}
                 />
             );
         case "paths":
@@ -285,6 +323,7 @@ function Widget({ control, value, disabled, backend, save, values, privacyLevel 
                                     disabled={disabled}
                                     validate={text => (DURATION.test(text) ? null : "use a window like 30d")}
                                     onCommit={text => save(key, text)}
+                                    onDraft={onDraft}
                                 />
                             </div>
                         );
@@ -337,6 +376,7 @@ function TextField({
     disabled,
     validate,
     onCommit,
+    onDraft,
 }: {
     label: string;
     placeholder: string;
@@ -345,6 +385,8 @@ function TextField({
     disabled: boolean;
     validate: (text: string) => string | null;
     onCommit: (text: string) => void;
+    /** Reports a draft the user has typed and not committed, so a batch does not overwrite it. */
+    onDraft?: (dirty: boolean) => void;
 }) {
     const [text, setText] = useState(value || initial);
     const [error, setError] = useState<string | null>(null);
@@ -356,7 +398,10 @@ function TextField({
     const commit = () => {
         const problem = validate(text);
         setError(problem);
-        if (problem === null) onCommit(text);
+        if (problem === null) {
+            onCommit(text);
+            onDraft?.(false);
+        }
     };
 
     return (
@@ -366,7 +411,11 @@ function TextField({
                 placeholder={placeholder}
                 value={text}
                 disabled={disabled}
-                onChange={event => setText(event.target.value)}
+                onChange={event => {
+                    const next = event.target.value;
+                    setText(next);
+                    onDraft?.(next !== initial);
+                }}
                 onBlur={commit}
                 onKeyDown={event => {
                     if (event.key === "Enter") commit();

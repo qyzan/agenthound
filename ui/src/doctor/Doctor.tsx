@@ -19,9 +19,11 @@ import "./doctor.css";
 
 export interface DoctorProps {
     backend?: DoctorBackend;
+    /** Bumped by every event batch: the screen re-reads in place (T-176). */
+    revision?: number;
 }
 
-export function Doctor({ backend = ipcDoctor }: DoctorProps) {
+export function Doctor({ backend = ipcDoctor, revision = 0 }: DoctorProps) {
     const [report, setReport] = useState<DoctorReport | null>(null);
     const [error, setError] = useState<string | null>(null);
 
@@ -30,7 +32,7 @@ export function Doctor({ backend = ipcDoctor }: DoctorProps) {
             .report()
             .then(setReport)
             .catch(problem => setError(String(problem)));
-    }, [backend]);
+    }, [backend, revision]);
 
     if (error) {
         return (

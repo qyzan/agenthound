@@ -10,9 +10,11 @@ import "./agents.css";
 
 export interface AgentsProps {
     backend?: AgentsBackend;
+    /** Bumped by every event batch: the screen re-reads in place (T-176). */
+    revision?: number;
 }
 
-export function Agents({ backend = ipcAgents }: AgentsProps) {
+export function Agents({ backend = ipcAgents, revision = 0 }: AgentsProps) {
     const [rows, setRows] = useState<AgentRow[] | null>(null);
     const [error, setError] = useState<string | null>(null);
 
@@ -21,7 +23,7 @@ export function Agents({ backend = ipcAgents }: AgentsProps) {
             .list()
             .then(setRows)
             .catch(problem => setError(String(problem)));
-    }, [backend]);
+    }, [backend, revision]);
 
     if (error) {
         return (

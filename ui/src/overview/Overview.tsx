@@ -14,6 +14,8 @@ import type { Status } from "../types.generated";
 import "./overview.css";
 
 export interface OverviewProps {
+    /** Bumped by every event batch: the screen re-reads in place (T-176). */
+    revision?: number;
     status: Status;
     onNavigate: (screen: Screen) => void;
     /** The hero's *See what happened*: open this incident on Activity. */
@@ -44,6 +46,7 @@ function parsePosture(posture: string): { band: string; score: number } | null {
 const TIER_TONE: Record<string, Tone> = { D1: "critical", D2: "high", D3: "warn", D4: "warn" };
 
 export function Overview({
+    revision = 0,
     status,
     onNavigate,
     onOpenIncident,
@@ -87,7 +90,7 @@ export function Overview({
         return () => {
             cancelled = true;
         };
-    }, [incidents]);
+    }, [incidents, revision]);
 
     // §2.1's quick fixes come from `doctor.report`; nothing reported is said, not invented.
     useEffect(() => {
@@ -113,7 +116,7 @@ export function Overview({
         return () => {
             cancelled = true;
         };
-    }, [doctor]);
+    }, [doctor, revision]);
 
     useEffect(() => {
         let cancelled = false;
@@ -128,11 +131,12 @@ export function Overview({
         return () => {
             cancelled = true;
         };
-    }, [agents]);
+    }, [agents, revision]);
 
     const neverScanned = status.posture.trim() === "unknown";
     const posture = parsePosture(status.posture);
     const incident = hero && "sentence" in hero ? hero : null;
+    // Only before the first answer: a re-read keeps the last sentence on screen (T-176).
     const heroText =
         hero === null ? "Asking the daemon…" : "sentence" in hero ? hero.sentence : hero.problem;
     const tone: Tone = incident

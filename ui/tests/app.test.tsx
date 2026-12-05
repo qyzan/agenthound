@@ -14,6 +14,7 @@ import { NAV, targetForLink } from "../src/app/screens";
 import type { IncidentBackend } from "../src/incident/backend";
 import type { Incident as IncidentRecord, TimelineEntry } from "../src/incident/types";
 import type { DaemonState } from "../src/ipc_client";
+import type { SettingsBackend } from "../src/settings/backend";
 
 afterEach(cleanup);
 
@@ -405,5 +406,144 @@ describe("app shell", () => {
             if (/#[0-9a-fA-F]{3,8}\b/.test(source)) offenders.push(file);
         }
         expect(offenders).toEqual([]);
+    });
+});
+
+// T-176: a batch refreshes the open screen in place. NEW-2 spread because `App` keyed every screen
+// on the revision, so each ~1 s batch remounted it: its state reset, "Asking the daemon…" came
+// back, and text typed in Settings was gone inside half a second.
+describe("app batches", () => {
+    /** A stream whose batches the test hands out one at a time. */
+    function stepStream() {
+        type Batch = { events: { kind: string }[]; dropped: number };
+        let pending: ((batch: Batch) => void) | null = null;
+        const subscribe = vi.fn(
+            () =>
+                new Promise<Batch>((resolve) => {
+                    pending = resolve;
+                }),
+        );
+        const push = async (events: { kind: string }[] = [{ kind: "proc.exec" }]) => {
+            // Wait for the window's next subscription, then answer it: one batch per call.
+            await waitFor(() => expect(pending).not.toBeNull());
+            const resolve = pending!;
+            pending = null;
+            await act(async () => {
+                resolve({ events, dropped: 0 });
+            });
+        };
+        return { stream: { subscribe }, push };
+    }
+
+    function settingsBackend() {
+        const load = vi.fn(async () => ({
+            values: { "storage.export_dir": "/tmp/exports", "alerts.digest": "4h" },
+            sources: {},
+        }));
+        return {
+            load,
+            set: vi.fn(async () => {}),
+            reset: vi.fn(async () => {}),
+            testSink: vi.fn(async () => ({ ok: true })),
+            openConfig: vi.fn(async () => {}),
+        } satisfies SettingsBackend;
+    }
+
+    it("app_batches_keep_a_settings_draft_and_its_focus", async () => {
+        const settings = settingsBackend();
+        const { stream, push } = stepStream();
+        render(
+            <App
+                loadStatus={async () => LIVE}
+                subscribeDeepLink={noDeepLinks}
+                stream={stream}
+                settings={settings}
+            />,
+        );
+
+        fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+        const field = (await screen.findByLabelText("Export folder")) as HTMLInputElement;
+        await waitFor(() => expect(field.value).toBe("/tmp/exports"));
+        expect(settings.load).toHaveBeenCalledTimes(1);
+
+        field.focus();
+        fireEvent.change(field, { target: { value: "/tmp/mine" } });
+        expect(document.activeElement).toBe(field);
+
+        await push();
+        await push();
+        await push();
+
+        // The same element, still holding the draft, still focused: refreshed, never remounted,
+        // and no re-read replaced the field the user is editing.
+        expect(screen.getByLabelText("Export folder")).toBe(field);
+        expect(field.value).toBe("/tmp/mine");
+        expect(document.activeElement).toBe(field);
+        expect(settings.load).toHaveBeenCalledTimes(1);
+    });
+
+    it("app_batch_shows_a_new_episode_on_activity", async () => {
+        const second: TimelineEntry = {
+            kind: "episode",
+            episode: {
+                ...EPISODE.episode,
+                id: "e2",
+                at: "09:42",
+                incident_id: "inc_b2",
+                read: { class: "secret", label: "gcp-token", digest: "sha256:cd34" },
+                destination: { domain: "api.other.example", bytes_out: 900 },
+            },
+        };
+        let entries: TimelineEntry[] = [EPISODE];
+        const backend: IncidentBackend = { ...incidentBackend(), timelineQuery: async () => entries };
+        const { stream, push } = stepStream();
+        render(
+            <App
+                loadStatus={async () => LIVE}
+                subscribeDeepLink={noDeepLinks}
+                stream={stream}
+                backend={backend}
+            />,
+        );
+
+        await waitFor(() => expect(text()).toContain("Watching, nothing suspicious"));
+        fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+        await waitFor(() => expect(text()).toContain("aws-credentials"));
+        expect(text()).not.toContain("gcp-token");
+
+        entries = [second, EPISODE];
+        await push();
+
+        // The batch reached the open screen: the new episode is there, next to the old one.
+        await waitFor(() => expect(text()).toContain("gcp-token"));
+        expect(text()).toContain("aws-credentials");
+    });
+
+    it("app_no_batch_shows_the_asking_line_again", async () => {
+        const { stream, push } = stepStream();
+        render(
+            <App
+                loadStatus={async () => LIVE}
+                subscribeDeepLink={noDeepLinks}
+                stream={stream}
+                backend={incidentBackend()}
+            />,
+        );
+
+        // The first answer is on screen: Home's hero has a sentence, whatever it turned out to be.
+        await waitFor(() => expect(text()).toContain("The timeline did not answer."));
+        expect(text()).not.toContain("Asking the daemon…");
+        const hero = document.querySelector("[data-verdict]");
+        expect(hero).toBeTruthy();
+
+        for (let batch = 0; batch < 3; batch += 1) {
+            await push();
+            // A re-read keeps the last answer visible while it waits for the next one, and the
+            // screen it is drawn on is the same one: a remount would replace the hero node and
+            // bring the first-load sentence back.
+            expect(document.querySelector("[data-verdict]")).toBe(hero);
+            expect(text()).not.toContain("Asking the daemon…");
+        }
+        expect(text()).toContain("The timeline did not answer.");
     });
 });

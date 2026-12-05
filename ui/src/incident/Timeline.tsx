@@ -13,9 +13,15 @@ import "./timeline.css";
 export interface TimelineProps {
     backend?: IncidentBackend;
     onOpenIncident?: (id: string) => void;
+    /** Bumped by every event batch: the screen re-reads in place (T-176). */
+    revision?: number;
 }
 
-export function Timeline({ backend = ipcIncident, onOpenIncident }: TimelineProps) {
+export function Timeline({
+    backend = ipcIncident,
+    onOpenIncident,
+    revision = 0,
+}: TimelineProps) {
     const [entries, setEntries] = useState<TimelineEntry[] | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [expanded, setExpanded] = useState<string | null>(null);
@@ -25,7 +31,7 @@ export function Timeline({ backend = ipcIncident, onOpenIncident }: TimelineProp
             .timelineQuery()
             .then(setEntries)
             .catch(problem => setError(String(problem)));
-    }, [backend]);
+    }, [backend, revision]);
 
     if (error) {
         return (

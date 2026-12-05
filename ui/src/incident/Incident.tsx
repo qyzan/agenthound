@@ -15,6 +15,8 @@ export interface IncidentProps {
     id: string;
     backend?: IncidentBackend;
     onBack?: () => void;
+    /** Bumped by every event batch: the screen re-reads in place (T-176). */
+    revision?: number;
 }
 
 const TIER_TONE: Record<string, Tone> = { D1: "critical", D2: "high", D3: "warn", D4: "warn" };
@@ -47,7 +49,7 @@ function deltaOf(evidence: EvidenceItem[]): Delta | null {
     return null;
 }
 
-export function Incident({ id, backend = ipcIncident, onBack }: IncidentProps) {
+export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: IncidentProps) {
     const [incident, setIncident] = useState<IncidentRecord | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [openEvidence, setOpenEvidence] = useState<string | null>(null);
@@ -57,11 +59,26 @@ export function Incident({ id, backend = ipcIncident, onBack }: IncidentProps) {
     const [snoozed, setSnoozed] = useState(false);
 
     useEffect(() => {
+        let cancelled = false;
         backend
             .incidentGet(id)
-            .then(setIncident)
-            .catch(problem => setError(String(problem)));
-    }, [backend, id]);
+            .then((next) => {
+                if (cancelled) return;
+                setIncident((current) =>
+                    // A batch re-reads in place; an acknowledgement the user just made outlives an
+                    // answer from a daemon that has not caught up with it yet (T-176).
+                    current?.acknowledged && !next.acknowledged
+                        ? { ...next, acknowledged: true }
+                        : next,
+                );
+            })
+            .catch((problem) => {
+                if (!cancelled) setError(String(problem));
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [backend, id, revision]);
 
     if (error) {
         return (

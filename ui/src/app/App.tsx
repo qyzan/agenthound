@@ -67,6 +67,9 @@ export interface AppProps {
     matchMedia?: MediaQuery;
     /** Defaults to `settings.set`; tests pass their own and read what the toggle wrote. */
     setSetting?: SettingsBackend["set"];
+    /** Defaults to `settings.get` through the shell; tests pass their own so Settings can be typed
+     * into. */
+    settings?: SettingsBackend;
 }
 
 export function App({
@@ -79,6 +82,7 @@ export function App({
     loadTheme = loadThemeChoice,
     matchMedia = browserMedia,
     setSetting = ipcSettings.set,
+    settings = ipcSettings,
 }: AppProps) {
     const [state, setState] = useState<DaemonState | null>(null);
     const [screen, setScreen] = useState<Screen>("overview");
@@ -95,7 +99,9 @@ export function App({
     // window says it is stale, with the time of the last good answer.
     const [lastGood, setLastGood] = useState<string | null>(null);
     const [stale, setStale] = useState<{ at: string; reason: string } | null>(null);
-    // Bumped by every batch, so the open screen remounts and re-reads its own data.
+    // Bumped by every batch. Each screen takes it as a prop and re-reads its data in place (T-176):
+    // keying a screen on it remounted the screen every second, which reset its state, showed the
+    // loading line again and dropped what the user was typing.
     const [revision, setRevision] = useState(0);
     /** The theme the toggle writes next: the last resolved one, so `system` flips to a literal. */
     const [themeChoice, setThemeChoice] = useState<ThemeName | null>(null);
@@ -392,7 +398,7 @@ export function App({
                 <div className="ah-main-body">
                     {screen === "overview" && (
                         <Overview
-                            key={revision}
+                            revision={revision}
                             status={state}
                             onNavigate={setScreen}
                             onOpenIncident={id => {
@@ -401,20 +407,26 @@ export function App({
                             }}
                         />
                     )}
-                    {screen === "agents" && <Agents key={revision} />}
+                    {screen === "agents" && <Agents revision={revision} />}
                     {screen === "timeline" &&
                         (incidentId ? (
                             <Incident
-                                key={revision}
+                                revision={revision}
                                 id={incidentId}
                                 backend={backend}
                                 onBack={() => setIncidentId(null)}
                             />
                         ) : (
-                            <Timeline key={revision} backend={backend} onOpenIncident={setIncidentId} />
+                            <Timeline
+                                revision={revision}
+                                backend={backend}
+                                onOpenIncident={setIncidentId}
+                            />
                         ))}
-                    {screen === "settings" && <Settings key={revision} />}
-                    {screen === "doctor" && <Doctor key={revision} />}
+                    {screen === "settings" && (
+                        <Settings revision={revision} backend={settings} />
+                    )}
+                    {screen === "doctor" && <Doctor revision={revision} />}
                     {screen === "setup" && <Wizard onComplete={() => goTo("overview")} />}
                 </div>
             </main>
