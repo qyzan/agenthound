@@ -21,7 +21,8 @@ Read at most five files per turn, in this order:
 
 1. this file;
 2. `docs/plan/state.md` — the board, never history;
-3. the newest file in `docs/plan/log/` — what the last agent did;
+3. the newest file in `docs/plan/log/` — what the last agent did; a day continues in
+   `YYYY-MM-DD-2.md`, `-3`, …, so the newest means the highest `-N` suffix;
 4. the one task card you are executing;
 5. only the files that card lists under **Read**.
 
@@ -63,8 +64,11 @@ A card is done when all five hold:
 
 ## Log format
 
-Append to `docs/plan/log/YYYY-MM-DD.md`. Create it from the template if missing. Keep
-one entry per task, newest at the bottom, maximum ~25 lines:
+Append to the day's current part: `docs/plan/log/YYYY-MM-DD.md`, and once it passes
+~30 KB start `YYYY-MM-DD-2.md` (then `-3`, …) instead of growing the old file. Never
+append to an earlier part of the day. Create the file from
+[`docs/plan/log/README.md`](docs/plan/log/README.md) if missing. Keep one entry per
+task, newest at the bottom, maximum ~25 lines:
 
 ```md
 ## T-0xx — <title> (<status: done|partial|blocked>)

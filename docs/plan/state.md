@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (user decided the third audit's questions; `main` = T-182; T-198–T-241 filed; order = `freebuff-runbook.md` phases 0–H; board 135/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-198 done — the log rolls over at ~30 KB; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 136/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-198 | docs: the agent log rolls over at ~30 KB (`YYYY-MM-DD-2.md`), so a session no longer reads an 80 KB file | S | todo |
+| T-199 | docs: ADR-0010 depth and permission profiles (Quiet / Balanced / Strict) + the `detect.preset` table | S | todo |
 
 ## Next
 
@@ -27,10 +27,10 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-198 | docs: the agent log rolls over at ~30 KB (`YYYY-MM-DD-2.md`), so a session no longer reads an 80 KB file | 2026-12-05 |
 | T-182 | sensors: both watchers block on `recv()` and `stop` wakes them — 19.8 → 8.8 context switches/s for the daemon | 2026-12-05 |
 | T-181 | ui: a step is its local time + sentence, ids live in *Technical details*, a running snooze shows its until-time | 2026-12-05 |
 | T-180 | daemon: `do_next` is the first remediation step; `where` and `metadata.path` are `~/…` folded (events.db unchanged) | 2026-12-05 |
-| T-179 | daemon+ui: episodes carry `title`/`subject`/`ts`; a config row names them, time is local, screen is *Activity* | 2026-12-05 |
 
 ## Facts a resuming agent needs
 
