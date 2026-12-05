@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-201 done — an observed connection becomes one `net.egress` row with its bytes; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 144/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-202 done — a 30-day destination table makes `dst_first_seen` answerable; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 145/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-202 | First-seen destinations (§2): a per-host table of destinations seen in the last 30 days, persisted in the store; `dst_first_seen` is true only for a destination absent from it **and** after 7 days of observation (before that, false); `status.get` reports the observation start | M | todo |
+| T-203 | Secret `file.read` without root (§1.1/§1.2, ADR-0010 Balanced): a watcher on the secret dirs records open/access as `file.read` with `class` and no content, only while a session is warm, attributed to it; the config watcher stays write-only | M | todo |
 
 ## Next
 
-1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B done (T-185–T-188) → C exfil (T-200 ✓, T-201 ✓, T-202–T-208) → D v0.1 rules (T-209–T-216) → E anti-FP (T-191, T-217–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
+1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B done (T-185–T-188) → C exfil (T-200 ✓, T-201 ✓, T-202 ✓, T-203–T-208) → D v0.1 rules (T-209–T-216) → E anti-FP (T-191, T-217–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
 2. The user's decisions are in backlog.md's M6.10 intro (`main` = T-182, IDLE gating kept with T-186/T-187, unprivileged-first reads, preset = depth/permission profile); do not reopen them.
 
 ## Blocked
@@ -28,9 +28,9 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-202 | core: §2's destination table (`destinations` + a persisted observation start) — `dst_first_seen` on a `net.egress` row is true only for a host outside the 30-day window, and never inside the first seven days; `status.get` reports the start | 2026-12-05 |
 | T-201 | daemon: an observed connection becomes one `net.egress` row on close or at episode end — `dst`, `bytes_out`/`bytes_in` from `sock_diag` `tcp_info`, `duration_ms`, agent family; `drain_net` stores them, the sampler walks only an agent's line | 2026-12-05 |
 | T-200 | daemon: `proc.exec` carries `proc.agent.family` from the registry's `binaries`, inherited through the pid line; no agent ancestor, no family | 2026-12-05 |
-| T-185 | `idle_budget`: realistic home (`~/.claude/settings.json`, `~/.codex/config.toml`) + empty-home control, busiest threads named; budget still red | 2026-12-05 |
 | T-194 | daemon: `alerts.no_egress` / `up --no-egress` gates every remote sink and the heartbeat, live, and `status.get` says so | 2026-12-05 |
 
 ## Facts a resuming agent needs

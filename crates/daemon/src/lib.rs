@@ -406,6 +406,13 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             );
             // T-194: the cord is a run-loop fact, not a sensor one.
             status.no_egress = api_state.no_egress();
+            // T-202: §2's first-seen rule cannot fire before seven days of observation, so the
+            // status carries when the destination table started watching.
+            status.first_seen_since = store
+                .destination_observation_start(api::unix_now())
+                .ok()
+                .and_then(|start| OffsetDateTime::from_unix_timestamp(start).ok())
+                .and_then(|at| at.format(&Rfc3339).ok());
             server.set_status(status);
             serve_connections(server, &store, &api_home, &api_base, &api_state);
         }
@@ -1672,7 +1679,7 @@ fn drain_net(
             }
             NetEventType::Closed => {
                 let id = store
-                    .append(&egress_event(&event, session))
+                    .append(&egress_event(&event, session, store, api::unix_now()))
                     .map_err(|error| RuntimeError::Append { error })?;
                 record_stored(store, ipc, &id, observed)?;
                 appended += 1;
@@ -1685,7 +1692,7 @@ fn drain_net(
 
 /// One observed connection as §1.1's `net.egress`: where it went, how much it moved, how long
 /// it was seen open, and which process (and agent family) owned the socket.
-fn egress_event(event: &NetEvent, session: &Session) -> Event {
+fn egress_event(event: &NetEvent, session: &Session, store: &Store, now: i64) -> Event {
     let mut row = Event::new(
         EventKind::NetEgress,
         Sensor::Net,
@@ -1715,6 +1722,13 @@ fn egress_event(event: &NetEvent, session: &Session) -> Event {
         .expect("bytes_in is not an envelope key");
     row.set_extra("duration_ms", serde_json::json!(event.duration_ms))
         .expect("duration_ms is not an envelope key");
+    // §2: the destination is new against the 30-day table, and only once that table has
+    // watched for seven days — before that every domain would look new (T-202).
+    let first_seen = store
+        .note_destination(&event.remote_addr.ip().to_string(), now)
+        .unwrap_or(false);
+    row.set_extra("dst_first_seen", serde_json::json!(first_seen))
+        .expect("dst_first_seen is not an envelope key");
     row
 }
 
@@ -1878,6 +1892,7 @@ fn status_from(
         sensors,
         gaps: gaps.to_vec(),
         no_egress: false,
+        first_seen_since: None,
     }
 }
 
@@ -2689,6 +2704,48 @@ mod tests {
 
         assert!(gaps.is_empty(), "no overrun, no gap: {gaps:?}");
         assert_eq!(verdict(false, &gaps), "Watching, nothing suspicious");
+    }
+
+    /// T-202: the row that reaches the detector carries §2's `dst_first_seen` — false while the
+    /// table is inside its seven-day observation window, true for a host it has never held,
+    /// false again for one it already has.
+    #[test]
+    fn first_seen_a_row_says_whether_its_destination_is_new() {
+        const DAY: i64 = 86_400;
+        let store = verdict_store("first-seen");
+        store.destination_observation_start(DAY).unwrap();
+        let mut early_host = net_event(NetEventType::Closed);
+        early_host.remote_addr = "203.0.113.7:443".parse().unwrap();
+        let early = egress_event(&early_host, &Session::default(), &store, 3 * DAY);
+        assert_eq!(
+            early.extras.get("dst_first_seen"),
+            Some(&serde_json::json!(false)),
+            "three days of observation cannot call anything new"
+        );
+
+        let mut new_host = net_event(NetEventType::Closed);
+        new_host.remote_addr = "198.51.100.9:8443".parse().unwrap();
+        let window = egress_event(&new_host, &Session::default(), &store, 8 * DAY);
+        assert_eq!(
+            window.extras.get("dst_first_seen"),
+            Some(&serde_json::json!(true)),
+            "a host the table has never held, past the window, is first-seen"
+        );
+        let again = egress_event(&new_host, &Session::default(), &store, 9 * DAY);
+        assert_eq!(
+            again.extras.get("dst_first_seen"),
+            Some(&serde_json::json!(false)),
+            "the row before it put the host in the table"
+        );
+        assert_eq!(
+            again.extras.get("dst").and_then(|dst| dst.as_str()),
+            Some("198.51.100.9:8443"),
+            "the table is per host, and the row still names the endpoint"
+        );
+        assert!(
+            !early.extras.contains_key("agent"),
+            "the row keeps its extra out of the envelope"
+        );
     }
 
     /// A store holding one incident at the score §4 calls critical/high.

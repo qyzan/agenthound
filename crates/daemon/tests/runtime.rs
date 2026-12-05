@@ -1829,6 +1829,58 @@ fn egress_rows(dir: &Path) -> Vec<agenthound_core::Event> {
         .collect()
 }
 
+/// T-202: `status.get` reports when §2's destination table started observing, so a client can
+/// tell "nothing new yet" from "not watched long enough to say" — and the answer is the stored
+/// start, not a fresh clock read on every request.
+#[test]
+fn runtime_first_seen_status_reports_the_observation_start() {
+    let dir = temp_dir("first-seen");
+    let mut config = config(&dir, Vec::new());
+    let socket = dir.join("daemon.sock");
+    config.socket_path = Some(socket.clone());
+    config.run_for = Some(Duration::from_millis(2_000));
+
+    let runner = std::thread::spawn(move || run(&config));
+    let token = wait_for_token(&socket);
+    let mut asked = Vec::new();
+    for _ in 0..2 {
+        let answer = ask(
+            &socket,
+            &Request {
+                method: "status.get".to_string(),
+                token: Some(token.clone()),
+                args: None,
+            },
+        );
+        assert!(answer.ok, "status.get failed: {answer:?}");
+        asked.push(answer.result.expect("status result"));
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let since = asked[0]["first_seen_since"]
+        .as_str()
+        .expect("the observation start is reported")
+        .to_string();
+    let parsed =
+        time::OffsetDateTime::parse(&since, &time::format_description::well_known::Rfc3339)
+            .expect("RFC 3339");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    assert!(
+        (now - parsed.unix_timestamp()).abs() <= 60,
+        "the table started watching when the daemon started: {since}"
+    );
+    assert_eq!(
+        asked[1]["first_seen_since"].as_str(),
+        Some(since.as_str()),
+        "the start is stored, so it does not move with the clock"
+    );
+
+    runner.join().expect("the loop thread joins").expect("run");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// T-201 (positive): a connection a session pid opens while the session is open becomes one
 /// `net.egress` row when it closes — with where it went, the bytes the socket itself counted,
 /// how long it was seen open, and the pid's agent family.

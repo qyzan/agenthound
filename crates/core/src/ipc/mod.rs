@@ -96,6 +96,11 @@ pub struct Status {
     /// audit log remains (T-194). `false` when the field is absent from an older answer.
     #[serde(default)]
     pub no_egress: bool,
+    /// When §2's destination table started observing (RFC 3339). Before seven days of it,
+    /// `dst_first_seen` is never true, and the window says so instead of reading as "nothing
+    /// new" (T-202). Absent until the table exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_seen_since: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

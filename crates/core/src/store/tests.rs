@@ -676,3 +676,88 @@ fn store_mode_loose_directory_is_tightened() {
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// §2's first-seen table, walked by days rather than waited out: `now` is a parameter.
+const DAY: i64 = 86_400;
+
+#[test]
+fn store_first_seen_a_host_after_the_observation_period_is_first_seen() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-first-seen");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Store::open(dir.join("t.db")).unwrap();
+
+    assert_eq!(
+        store.destination_observation_start(10 * DAY).unwrap(),
+        10 * DAY,
+        "the table starts observing when it is first asked"
+    );
+    assert!(
+        store
+            .note_destination("api.example.test", 17 * DAY)
+            .unwrap(),
+        "a host never seen before, on day 7 of the observation, is first-seen"
+    );
+    assert!(
+        !store
+            .note_destination("api.example.test", 17 * DAY + 60)
+            .unwrap(),
+        "the same host again is not new"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn store_first_seen_a_host_inside_the_observation_period_is_not() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-first-seen-early");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Store::open(dir.join("t.db")).unwrap();
+
+    store.destination_observation_start(DAY).unwrap();
+    assert!(
+        !store.note_destination("api.example.test", 4 * DAY).unwrap(),
+        "three days of observation is not enough — every domain is new on day one"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn store_first_seen_a_host_seen_on_the_first_day_is_not_new_later() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-first-seen-known");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Store::open(dir.join("t.db")).unwrap();
+
+    store.destination_observation_start(DAY).unwrap();
+    assert!(
+        !store
+            .note_destination("api.example.test", DAY + 60)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .note_destination("api.example.test", 20 * DAY)
+            .unwrap(),
+        "a host the table has held for nineteen days is not new"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn store_first_seen_a_host_last_seen_thirty_one_days_ago_is_new_again() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-first-seen-window");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Store::open(dir.join("t.db")).unwrap();
+
+    store.destination_observation_start(0).unwrap();
+    assert!(!store.note_destination("old.example.test", 0).unwrap());
+    assert!(
+        store
+            .note_destination("old.example.test", 31 * DAY)
+            .unwrap(),
+        "a host outside the 30-day window is not in the table any more"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

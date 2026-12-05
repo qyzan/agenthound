@@ -12,7 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::event::{
     Chain, ChainError, ChainIssue, Event, EventId, EventKind, Fidelity, Replay, Sensor, canonical,
@@ -226,6 +226,22 @@ impl Store {
                 title TEXT NOT NULL,\
                 evidence TEXT NOT NULL,\
                 created_ts TEXT NOT NULL\
+             );",
+        )?;
+        // §2's first-seen table: the destinations this host reached in the last 30 days, so a
+        // row can say whether its endpoint was new. `meta` holds when the table started
+        // observing, which is what keeps every domain "new" on day one.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS destinations (\
+                host TEXT PRIMARY KEY,\
+                first_seen INTEGER NOT NULL,\
+                last_seen INTEGER NOT NULL\
+             );",
+        )?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS meta (\
+                key TEXT PRIMARY KEY,\
+                value TEXT NOT NULL\
              );",
         )?;
         // The pragma above only takes effect on a new file; an existing store has to
@@ -754,4 +770,67 @@ fn parse_rfc3339(s: &str) -> Option<i64> {
     time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
         .ok()
         .map(|dt| dt.unix_timestamp())
+}
+
+/// §2: how long a destination stays in the table.
+pub const DESTINATION_WINDOW: i64 = 30 * 86_400;
+/// §2: "first seen" cannot fire until the table has observed this long — otherwise every
+/// domain is new on day one.
+pub const FIRST_SEEN_OBSERVATION: i64 = 7 * 86_400;
+
+impl Store {
+    /// Record that `host` was a destination at `now` (unix seconds) and answer §2's
+    /// `dst_first_seen`: the host was absent from the 30-day table *and* the table has observed
+    /// for at least seven days. A host last seen more than 30 days ago is gone by the time it is
+    /// asked about, so it is new again.
+    ///
+    /// `now` is a parameter, not a clock read: the caller owns the clock, and a test can walk
+    /// day 3, day 8 and day 31 without waiting for them.
+    pub fn note_destination(&self, host: &str, now: i64) -> Result<bool, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM destinations WHERE last_seen < ?1",
+            [now - DESTINATION_WINDOW],
+        )?;
+        let start = observation_start(&conn, now)?;
+        let known: Option<i64> = conn
+            .query_row(
+                "SELECT first_seen FROM destinations WHERE host = ?1",
+                [host],
+                |row| row.get(0),
+            )
+            .optional()?;
+        conn.execute(
+            "INSERT INTO destinations (host, first_seen, last_seen) VALUES (?1, ?2, ?2) \
+             ON CONFLICT(host) DO UPDATE SET last_seen = ?2",
+            params![host, now],
+        )?;
+        Ok(known.is_none() && now - start >= FIRST_SEEN_OBSERVATION)
+    }
+
+    /// When the destination table started observing (unix seconds): created on first use, so a
+    /// fresh install cannot call anything first-seen until it has watched for seven days.
+    pub fn destination_observation_start(&self, now: i64) -> Result<i64, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        observation_start(&conn, now)
+    }
+}
+
+/// The table's observation start, recorded the first time anyone asks.
+fn observation_start(conn: &Connection, now: i64) -> Result<i64, StoreError> {
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'destinations_since'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(stored) = stored {
+        return Ok(stored.parse().unwrap_or(now));
+    }
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES ('destinations_since', ?1)",
+        [now.to_string()],
+    )?;
+    Ok(now)
 }

@@ -185,6 +185,7 @@ mod tests {
                 sensors: vec!["net".into(), "file".into()],
                 gaps: vec!["dns-name-visibility".into()],
                 no_egress: false,
+                first_seen_since: None,
             },
         );
         let state = DaemonClient::new(&path).status();
