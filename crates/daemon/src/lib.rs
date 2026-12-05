@@ -23,6 +23,7 @@ use agenthound_core::ipc::{IpcConnection, Request, Response, handle_request_with
 use agenthound_core::settings::{Document, Settings, Sink, config_path};
 use agenthound_core::{
     Event, EventKind, Fidelity, Incident, IpcServer, Proc, Sensor, Status, Store, StoreError,
+    Triage,
 };
 use alert::{
     AgentInfo, AlertEnvelope, AlertSink, BoundedSpool, Confidence, DeliveryLoop, DeliveryStatus,
@@ -268,6 +269,9 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     // §5's remaining methods read the same store the loop appends to, the settings document and
     // the home the inventory walks (T-146).
     let api_state = ApiState::default();
+    // §2.1: the open incidents are read here, once, and then kept current in memory — the status
+    // tick below never reads SQLite (§6.9, T-177).
+    api_state.load_open(&store);
     let api_home = config
         .home
         .clone()
@@ -303,10 +307,17 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             &store,
             &mut alerted,
             &mut delivery,
+            &api_state,
         );
         if let Some(server) = &ipc {
             server.set_status(live_status(
-                &files, &process, &configs, &net, &gaps, &posture,
+                &files,
+                &process,
+                &configs,
+                &net,
+                &gaps,
+                &posture,
+                api_state.open_count(api::unix_now()),
             ));
             serve_connections(server, &store, &api_home, &api_base, &api_state);
         }
@@ -546,6 +557,7 @@ fn live_status(
     net: &SensorNet,
     gaps: &[String],
     posture: &str,
+    open_incidents: usize,
 ) -> Status {
     let mut sensors = Vec::new();
     let mut degraded = false;
@@ -576,17 +588,33 @@ fn live_status(
         degraded = true;
     }
 
-    status_from(sensors, degraded, gaps, posture)
+    status_from(sensors, degraded, gaps, posture, open_incidents)
 }
 
-/// The answer `status.get` gets: started sensors, the gaps this run knows, and the verdict they
-/// imply.
-fn status_from(sensors: Vec<String>, degraded: bool, gaps: &[String], posture: &str) -> Status {
+/// The answer `status.get` gets: started sensors, the gaps this run knows, §2.1's open incidents,
+/// and the verdict they imply.
+fn status_from(
+    sensors: Vec<String>,
+    degraded: bool,
+    gaps: &[String],
+    posture: &str,
+    open_incidents: usize,
+) -> Status {
     Status {
-        verdict: verdict(degraded, gaps).to_string(),
+        verdict: verdict_with_open(degraded, gaps, open_incidents).to_string(),
         posture: posture.to_string(),
         sensors,
         gaps: gaps.to_vec(),
+    }
+}
+
+/// §2.1's order: an open critical/high incident says `Needs attention`, and it outranks the
+/// `Coverage incomplete` cap §8 puts on the clean verdict; with nothing open, coverage decides.
+fn verdict_with_open(degraded: bool, gaps: &[String], open_incidents: usize) -> &'static str {
+    if open_incidents > 0 {
+        "Needs attention"
+    } else {
+        verdict(degraded, gaps)
     }
 }
 
@@ -789,6 +817,7 @@ fn detect_into(
     store: &Store,
     alerted: &mut HashSet<String>,
     delivery: &mut DeliveryLoop<SinkSet>,
+    state: &ApiState,
 ) {
     for finding in detection.feed(rows) {
         let incident_id = api::incident_id(&finding);
@@ -796,20 +825,21 @@ fn detect_into(
             continue;
         }
         // §4: a snoozed incident does not re-alert while its window is open, and the window has
-        // an end time — the next firing after it spools again (T-164).
-        match store.triage(&incident_id) {
-            Ok(Some(triage))
-                if triage
-                    .snoozed_until
-                    .is_some_and(|until| until > api::unix_now()) =>
-            {
-                alerted.insert(incident_id);
-                continue;
-            }
-            Ok(_) => {}
+        // an end time — the next firing after it spools again (T-164). The same read feeds §2.1's
+        // open set below, so a tick costs one triage row, not two.
+        let triage = match store.triage(&incident_id) {
+            Ok(triage) => triage.unwrap_or_default(),
             Err(error) => {
                 eprintln!("agenthoundd: triage for {incident_id} was not read: {error}");
+                Triage::default()
             }
+        };
+        if triage
+            .snoozed_until
+            .is_some_and(|until| until > api::unix_now())
+        {
+            alerted.insert(incident_id);
+            continue;
         }
         let envelope = envelope_from(&finding, detection.events());
         match delivery.manager.spool.enqueue(envelope) {
@@ -827,6 +857,13 @@ fn detect_into(
                 if let Err(error) = store.record_incident(&incident) {
                     eprintln!("agenthoundd: incident {incident_id} was not stored: {error}");
                 }
+                // §2.1: this firing can make the next verdict say `Needs attention`, without a
+                // store read on the tick.
+                state.open_incidents().record(
+                    &incident_id,
+                    u32::try_from(finding.score).unwrap_or(0),
+                    triage,
+                );
                 alerted.insert(incident_id);
             }
             Err(error) => {
@@ -1311,7 +1348,7 @@ mod tests {
         drain_net(&rx, &mut gaps);
 
         assert_eq!(gaps, vec!["net.sample_gap".to_string()]);
-        let status = status_from(vec!["sensor-net".to_string()], false, &gaps, "");
+        let status = status_from(vec!["sensor-net".to_string()], false, &gaps, "", 0);
         assert_eq!(status.gaps, vec!["net.sample_gap".to_string()]);
         assert_eq!(status.verdict, "Coverage incomplete");
     }
@@ -1327,5 +1364,95 @@ mod tests {
 
         assert!(gaps.is_empty(), "no overrun, no gap: {gaps:?}");
         assert_eq!(verdict(false, &gaps), "Watching, nothing suspicious");
+    }
+
+    /// A store holding one incident at the score §4 calls critical/high.
+    fn verdict_store(test: &str) -> Store {
+        let dir = std::env::temp_dir().join(format!("ah-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Store::open(dir.join("events.db")).unwrap()
+    }
+
+    fn record_incident(store: &Store, id: &str) {
+        store
+            .record_incident(&Incident {
+                incident_id: id.to_string(),
+                rule: "AI-REL-001".to_string(),
+                tier: "D2".to_string(),
+                severity: "critical".to_string(),
+                score: 82,
+                title: "Claude Code endpoint repointed to an unknown relay".to_string(),
+                evidence: vec!["ev_1".to_string()],
+                created_ts: "2026-12-05T00:00:00Z".to_string(),
+            })
+            .unwrap();
+    }
+
+    /// §2.1: an open critical says `Needs attention`, and a coverage gap does not hide it.
+    #[test]
+    fn status_verdict_an_open_critical_says_needs_attention() {
+        let store = verdict_store("status-verdict-open");
+        record_incident(&store, "inc-open");
+        let state = ApiState::default();
+        state.load_open(&store);
+        let now = api::unix_now();
+        let sensors = vec!["sensor-net".to_string()];
+
+        let status = status_from(sensors.clone(), false, &[], "", state.open_count(now));
+        assert_eq!(status.verdict, "Needs attention");
+
+        // §8 caps a clean verdict at `Coverage incomplete`; an open incident outranks the cap.
+        let gaps = vec!["net.sample_gap".to_string()];
+        let gapped = status_from(sensors, false, &gaps, "", state.open_count(now));
+        assert_eq!(gapped.verdict, "Needs attention");
+        assert_eq!(gapped.gaps, gaps);
+
+        // The run loop's own update path: a firing recorded mid-run counts without a re-read, and
+        // an acknowledgement stops it counting at once (`incident.ack`).
+        state
+            .open_incidents()
+            .record("inc-new", 82, Triage::default());
+        assert_eq!(state.open_count(now), 2);
+        state.open_incidents().acknowledge("inc-new");
+        assert_eq!(state.open_count(now), 1);
+    }
+
+    /// §2.1: acknowledged means the user dealt with it, so the clean verdict comes back.
+    #[test]
+    fn status_verdict_an_acknowledged_incident_leaves_the_clean_verdict() {
+        let store = verdict_store("status-verdict-ack");
+        record_incident(&store, "inc-ack");
+        store.acknowledge("inc-ack").unwrap();
+        let state = ApiState::default();
+        state.load_open(&store);
+
+        let status = status_from(
+            vec!["sensor-net".to_string()],
+            false,
+            &[],
+            "",
+            state.open_count(api::unix_now()),
+        );
+        assert_eq!(status.verdict, "Watching, nothing suspicious");
+    }
+
+    /// §2.1/§4: a snooze is a window, not a deletion — it silences the verdict until it ends.
+    #[test]
+    fn status_verdict_a_snoozed_incident_leaves_the_clean_verdict() {
+        let store = verdict_store("status-verdict-snooze");
+        record_incident(&store, "inc-snooze");
+        store.snooze("inc-snooze", api::unix_now() + 3_600).unwrap();
+        let state = ApiState::default();
+        state.load_open(&store);
+        let now = api::unix_now();
+        let sensors = vec!["sensor-net".to_string()];
+
+        let status = status_from(sensors.clone(), false, &[], "", state.open_count(now));
+        assert_eq!(status.verdict, "Watching, nothing suspicious");
+
+        // The same set, asked about a later clock: the window ended, so it counts again.
+        let later = status_from(sensors, false, &[], "", state.open_count(now + 3_600));
+        assert_eq!(later.verdict, "Needs attention");
     }
 }

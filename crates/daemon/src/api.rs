@@ -12,10 +12,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use agenthound_core::ipc::Methods;
 use agenthound_core::settings::{Document, Settings, Sink, config_path};
-use agenthound_core::{Event, Status, Store};
+use agenthound_core::{Event, Status, Store, Triage};
 use alert::{
     AgentInfo, AlertEnvelope, AlertSink, Confidence, DeliveryStatus, FileSink, MachineInfo,
     PrivacyLevel, RuleRef, Severity, SlackSink, SubjectInfo, TelegramSink, WebhookSink,
@@ -48,14 +49,128 @@ const SETTING_KEYS: [&str; 22] = [
     "rules.channel",
 ];
 
+/// §4's badge and §2.1's verdict: an incident is open when the user has not acknowledged it, its
+/// snooze window has ended (or never started), and its score puts it at critical/high.
+///
+/// This is the only definition. `timeline.query`'s `open` flag and the daemon's verdict both ask
+/// it, so the strip and the badge cannot disagree (T-177).
+pub fn is_open(acknowledged: bool, snoozed_until: Option<i64>, score: u32, now: i64) -> bool {
+    !acknowledged && !snoozed_until.is_some_and(|until| until > now) && score >= OPEN_SCORE
+}
+
+/// The presentation score at which an incident counts as critical/high (§4).
+const OPEN_SCORE: u32 = 60;
+
+/// The incidents §2.1 can call open, kept in memory.
+///
+/// The run loop asks this while it builds `status.get` every 250 ms, so that path must never read
+/// SQLite (§6.9). It is loaded once at start from the `incidents` + `triage` tables, and kept
+/// current when a firing is recorded and when `incident.ack`/`incident.snooze` succeed. A snooze
+/// window is judged against `now` when the count is asked, so it ends by itself (T-177).
+#[derive(Default)]
+pub struct OpenIncidents {
+    /// incident id → its score and the triage it was last written with.
+    entries: BTreeMap<String, (u32, bool, Option<i64>)>,
+}
+
+impl OpenIncidents {
+    /// What a start begins from: the stored incidents at critical/high, with their triage.
+    pub fn load(store: &Store) -> Self {
+        let mut entries = BTreeMap::new();
+        let stored = match store.incidents() {
+            Ok(stored) => stored,
+            Err(error) => {
+                eprintln!("agenthoundd: incidents were not read for the verdict: {error}");
+                return Self { entries };
+            }
+        };
+        for incident in stored {
+            let score = u32::try_from(incident.score).unwrap_or(0);
+            if score < OPEN_SCORE {
+                continue;
+            }
+            let triage = match store.triage(&incident.incident_id) {
+                Ok(triage) => triage.unwrap_or_default(),
+                Err(error) => {
+                    eprintln!(
+                        "agenthoundd: triage for {} was not read: {error}",
+                        incident.incident_id
+                    );
+                    continue;
+                }
+            };
+            entries.insert(
+                incident.incident_id,
+                (score, triage.acknowledged, triage.snoozed_until),
+            );
+        }
+        Self { entries }
+    }
+
+    /// One firing was recorded (`detect_into`): write down what that step already read.
+    pub fn record(&mut self, id: &str, score: u32, triage: Triage) {
+        if score < OPEN_SCORE {
+            self.entries.remove(id);
+        } else {
+            self.entries.insert(
+                id.to_string(),
+                (score, triage.acknowledged, triage.snoozed_until),
+            );
+        }
+    }
+
+    /// `incident.ack` succeeded: it stops counting now, not at the next restart.
+    pub fn acknowledge(&mut self, id: &str) {
+        if let Some(entry) = self.entries.get_mut(id) {
+            entry.1 = true;
+        }
+    }
+
+    /// `incident.snooze` succeeded: silence it until its window ends.
+    pub fn snooze(&mut self, id: &str, until: i64) {
+        if let Some(entry) = self.entries.get_mut(id) {
+            entry.2 = Some(until);
+        }
+    }
+
+    pub fn open_count(&self, now: i64) -> usize {
+        self.entries
+            .values()
+            .filter(|(score, acknowledged, snoozed_until)| {
+                is_open(*acknowledged, *snoozed_until, *score, now)
+            })
+            .count()
+    }
+}
+
 /// State the methods keep for as long as this daemon runs.
 ///
 /// Triage is **not** here: `ack`/`snooze` are decisions the user made, so they live in the
 /// store's `triage` table and survive a restart (T-148). A cancelled scan is genuinely
-/// session-scoped — the pass it cancels only exists while this process runs.
+/// session-scoped — the pass it cancels only exists while this process runs. The open-incident
+/// set is a cache of that table, never a second opinion on it.
 #[derive(Default)]
 pub struct ApiState {
     scan_cancel: AtomicBool,
+    /// §2.1's verdict input; see [`OpenIncidents`].
+    open: Mutex<OpenIncidents>,
+}
+
+impl ApiState {
+    /// Read the open incidents once, when the run loop starts.
+    pub fn load_open(&self, store: &Store) {
+        *self.open_incidents() = OpenIncidents::load(store);
+    }
+
+    pub fn open_count(&self, now: i64) -> usize {
+        self.open_incidents().open_count(now)
+    }
+
+    pub fn open_incidents(&self) -> MutexGuard<'_, OpenIncidents> {
+        self.open
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 }
 
 /// One process's implementation of §5, built per request so a `settings.set` is visible to the
@@ -213,10 +328,10 @@ impl Api<'_> {
                 .triage(&id)
                 .map_err(|error| error.to_string())?
                 .unwrap_or_default();
-            let snoozed = triage.snoozed_until.is_some_and(|until| until > unix_now());
             // §4's badge counts open critical/high incidents: not acknowledged, not inside a
             // snooze window. A snoozed incident is still listed; it just does not count (T-164).
-            let open = !triage.acknowledged && !snoozed && score >= 60;
+            // The rule is `is_open`, so this flag and the daemon's verdict cannot drift (T-177).
+            let open = is_open(triage.acknowledged, triage.snoozed_until, score, unix_now());
             entries.push(json!({
                 "kind": "episode",
                 "episode": {
@@ -261,6 +376,8 @@ impl Api<'_> {
         self.store
             .acknowledge(&id)
             .map_err(|error| error.to_string())?;
+        // The verdict reads this cache, not the table, on its next tick.
+        self.state.open_incidents().acknowledge(&id);
         Ok(json!({ "id": id, "acknowledged": true }))
     }
 
@@ -277,6 +394,7 @@ impl Api<'_> {
         self.store
             .snooze(&id, until)
             .map_err(|error| error.to_string())?;
+        self.state.open_incidents().snooze(&id, until);
         Ok(json!({ "id": id, "snoozed_until": until }))
     }
 

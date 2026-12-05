@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.8 re-audit findings open · **Updated:** 2026-12-05 (T-176 landed: a batch refreshes, never remounts; board 128/137)
+**Milestone:** M6.8 re-audit findings open · **Updated:** 2026-12-05 (T-177 landed: the verdict says `Needs attention`; board 129/137)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-177 | ui: `status.get` says `Needs attention` while a critical/high incident is open (it says `Watching` today) | S | todo |
+| T-178 | ui: severity is the incident's, not guessed from tier (AI-REL-001 D2/critical shows **High**) | M | todo |
 
 ## Next
 
-1. M6.8 from the re-audit (`docs/plan/audit-2026-12-05-ulang.md`): T-177 (`Needs attention` verdict) → T-178 (severity, not tier), then T-179–T-182. T-183 (§6.4 IDLE gating) is `L` and waits for the user to agree that non-agent processes stop being recorded; split it first.
+1. M6.8 from the re-audit (`docs/plan/audit-2026-12-05-ulang.md`): T-178 (severity, not tier) → T-179–T-182. T-183 (§6.4 IDLE gating) is `L` and waits for the user to agree that non-agent processes stop being recorded; split it first.
 2. Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names; the §7 window budget (T-173). §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
 
 ## Blocked
@@ -25,10 +25,10 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-177 | daemon: `Needs attention` while an incident is open — one `is_open` rule, in-memory set | 2026-12-05 |
 | T-176 | ui: a batch refreshes the open screen in place — Settings keeps a draft and its focus | 2026-12-05 |
 | T-175 | ui: both theme blocks top-level, so the default dark theme applies (the test reads the applied value) | 2026-12-05 |
 | T-173 | ui: §6 in both themes — per-theme a11y runs, four distinct severity shapes, no px sizes in the sheets | 2026-12-05 |
-| T-172 | ui: Doctor, Settings and the wizard in Calm — capability rows, grouped setting cards, one card per step | 2026-12-05 |
 
 ## Facts a resuming agent needs
 
@@ -50,7 +50,7 @@
   so `gemini-cli` may hold no credential. `scan_cargo_bin` walks only `.cargo/bin`; `agents` also lists fixed system
   dirs, so tests scope to the home (a host with `/usr/bin/cursor` has one extra row).
 - `agenthoundd` binds its socket before the sensors and polls it non-blocking each tick; `status.get` reports
-  the started sensors, rows enter the 250 ms coalescer, shutdown removes socket + token (`AGENTHOUNDD_SOCKET`).
+  the started sensors, rows enter the 250 ms coalescer, its verdict is `Needs attention` while any incident is open (`api::is_open` over an in-memory set loaded at start, T-177), else §8's `Coverage incomplete`, else clean, shutdown removes socket + token (`AGENTHOUNDD_SOCKET`).
 - Detect stage (T-129/T-157): one `Detection` holds the shipped detectors and is fed only the rows each tick appended; its buffer keeps the longest rule window (300 s) by `mono`, and one envelope per new finding is spooled (`install`/`binary_hash` `-`, version `1`, incident = alert id).
 - Sensors: `sensor-file` and `sensor-config` watch their *directories* with `notify` (T-158), so a rename-over is seen: a path is reported once then on a stamp change, ≤ 1 per 200 ms (`.env`/creds `Secret` 30 d, agent config `D1`, else `Raw`); `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, `net.sample_gap`); `sensor-process` polls every 1 s, prefers netlink.
 - `append` rejects a sealed event with no `prev`; `open` resumes a stored head, or restarts at genesis if the last row has no id (`replay` flags it).
