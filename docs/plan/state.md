@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-198 done — the log rolls over at ~30 KB; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 136/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-184 done — a read no longer wakes the watchers; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 137/195)
 
 ## Now
 
@@ -20,17 +20,17 @@
 
 - **T-159 (partial):** the idle budget is red — CPU 1.348 %, 20.1 wakeups/s, ~470 MB/h against §6.9's 0.1 % / 0.2 /s / 1 MB/h. Cause: the process sensor walks `/proc` every 1 s and stores a `proc.exec` per new pid (271 of 293 rows in 31 s), plus 250 ms net sampling and the 250 ms loop. Needs a card for §6.4's IDLE gating (no session → no process/network sampling). Thresholds were not relaxed. T-091's auth prerequisite and T-091b's Codex install both cleared.
 - **T-183 (partial, 2026-12-05):** §6.4's session shipped as written except its `hook.tool_use` opener (the run loop has no hooks sensor): the `binaries` of the shipped `rules/agents/*.toml` matched against `comm` open a session, §6.7's 5 s dwell applies, 90 s of silence closes it, and outside one no non-agent exec is stored or handed to the sampler. `idle_budget`: **9.729 → 1.248 wakeups/s**, CPU **1.796 → 0.150 %** (budget 0.1), RSS 8.9 MB, disk **28.9 MB/h** (budget 1) — still red. Dominant: the run loop's 1 s wait (it polls `try_accept` and the stop flag, so it cannot block) ≈ 1.0/s, plus the process sensor's 5 s unprivileged fallback ≈ 0.2/s; both file/config watchers and the net sensor now sleep on `recv()`. Needs `poll(2)` on the ipc listener with a signal wake and the proc connector (or a slower fallback); the disk term is WAL checkpointing per append batch.
-- **T-183b (partial, 2026-12-05):** the loop no longer ticks: it blocks in `poll(2)` on the ipc listener plus a pipe that the three event sensors and the SIGTERM/SIGINT handler ring, and the only timers left are a warm session (250 ms), a spool with entries (1 s) and the next digest window. `idle_budget`: **1.397 → 0.449 wakeups/s** (budget 0.2), CPU **0.150 → 0.050 %** (now green), RSS 8.9 MB, disk **31.8 MB/h** (budget 1). Dominant: the process sensor's 5 s unprivileged procfs poll (0.2/s) plus whatever still appends rows at idle — 31.8 MB/h is ~0.45 rows/s, the same rate as the extra wakeups, so the loop is not the term anymore; a machine with no new pids or files would sit at 0.2/s. Neither is fixable without the privileged proc connector (§6.3).
+- **T-183b (partial, 2026-12-05):** the loop no longer ticks: it blocks in `poll(2)` on the ipc listener plus a pipe that the three event sensors and the SIGTERM/SIGINT handler ring, and the only timers left are a warm session (250 ms), a spool with entries (1 s) and the next digest window. `idle_budget`: **1.397 → 0.449 wakeups/s** (budget 0.2), CPU **0.150 → 0.050 %** (now green), RSS 8.9 MB, disk **31.8 MB/h** (budget 1). Dominant: the process sensor's 5 s unprivileged procfs poll (0.2/s) plus whatever still appends rows at idle — 31.8 MB/h is ~0.45 rows/s, the same rate as the extra wakeups, so the loop is not the term anymore; a machine with no new pids or files would sit at 0.2/s. Neither is fixable without the privileged proc connector (§6.3). T-184 removed the notify self-wakeup; the release `idle_budget` after it (empty home) reads **0.848 wakeups/s, CPU 0.200 %, 48.8 MB/h** — still red.
 - **T-173 (partial):** §6 is green in both themes, but `scripts/measure-pss.sh --profile tauri` **ran and fails** on this host (DISPLAY=:0, KDE Wayland, WebKitGTK 2.52.6): window open **163.6 MB** vs 150 (162.0 on a second run), tray only frozen **120.2 MB** vs 90, closed 0.0 MB ok. It drives the spike harness, not the shipped bundle. T-092 measured 151.8 MB open on the same stack. Budget not relaxed; needs a card for the open-window footprint or a decision on the measurement.
 
 ## Done (last 5)
 
 | ID | Task | Date |
 |---|---|---|
+| T-184 | sensors: `watch_dir` drops `Access(_)` so the config sensor's own read of `settings.json` no longer re-arms it (NEW-9) | 2026-12-05 |
 | T-198 | docs: the agent log rolls over at ~30 KB (`YYYY-MM-DD-2.md`), so a session no longer reads an 80 KB file | 2026-12-05 |
 | T-182 | sensors: both watchers block on `recv()` and `stop` wakes them — 19.8 → 8.8 context switches/s for the daemon | 2026-12-05 |
 | T-181 | ui: a step is its local time + sentence, ids live in *Technical details*, a running snooze shows its until-time | 2026-12-05 |
-| T-180 | daemon: `do_next` is the first remediation step; `where` and `metadata.path` are `~/…` folded (events.db unchanged) | 2026-12-05 |
 
 ## Facts a resuming agent needs
 
@@ -52,7 +52,7 @@
 - `agenthoundd` binds its socket before the sensors and polls it non-blocking each tick; `status.get` reports
   the started sensors, rows enter the 250 ms coalescer, its verdict is `Needs attention` while any incident is open (`api::is_open` over an in-memory set loaded at start, T-177), else §8's `Coverage incomplete`, else clean, shutdown removes socket + token (`AGENTHOUNDD_SOCKET`).
 - Detect stage (T-129/T-157): one `Detection` holds the shipped detectors and is fed only the rows each tick appended; its buffer keeps the longest rule window (300 s) by `mono`, and one envelope per new finding is spooled (`install`/`binary_hash` `-`, version `1`, incident = alert id).
-- Sensors: `sensor-file` and `sensor-config` watch their *directories* with `notify` (T-158), so a rename-over is seen: a path is reported once then on a stamp change, ≤ 1 per 200 ms (`.env`/creds `Secret` 30 d, agent config `D1`, else `Raw`); `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, `net.sample_gap`); `sensor-process` polls every 1 s, prefers netlink.
+- Sensors: `sensor-file` and `sensor-config` watch their *directories* with `notify` (T-158), so a rename-over is seen: a path is reported once then on a stamp change, ≤ 1 per 200 ms (`.env`/creds `Secret` 30 d, agent config `D1`, else `Raw`), and only `Create`/`Modify(Data|Name|Any)`/`Remove` are forwarded — an `Access` read no longer wakes the sensor (T-184); `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, `net.sample_gap`); `sensor-process` polls every 1 s, prefers netlink.
 - `append` rejects a sealed event with no `prev`; `open` resumes a stored head, or restarts at genesis if the last row has no id (`replay` flags it).
 - Unmatched files are `Candidate`s, never `Install`s; `counts.installs` is distinct `(family, scope)`; checkpoints in `<home>/.inventory_scan_checkpoints.db`, fingerprint = one `stat` (mtime+ctime s+ns, size, inode).
 - Tray (T-054/T-155): red = critical, amber = degraded/pause; badge counts open critical/high by the episode's own `severity` and `open` flag (T-178: a tier is not a severity; the timeline and `incident.get` both send the word, `null` when none was stored); an episode also carries `title`, the folded `subject` and the RFC 3339 `ts`, so the Activity row dates itself in the user's own zone and, without a read → destination pair, names the title and subject (T-179); pause 15 m/1 h/4 h resumes itself; menu ids dispatch through `trayAction` and the icon tone/badge go to the shell via `set_tray_state`; hidden freezes the webview; tray off = quit (0 MB).

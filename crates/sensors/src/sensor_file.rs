@@ -332,6 +332,9 @@ pub(crate) fn watch_dir(
 
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
         if let Ok(event) = result {
+            if !is_change(&event.kind) {
+                return;
+            }
             for path in event.paths {
                 let _ = tx.send(path);
             }
@@ -340,6 +343,25 @@ pub(crate) fn watch_dir(
     .ok()?;
     watcher.watch(dir, RecursiveMode::NonRecursive).ok()?;
     Some(watcher)
+}
+
+/// Whether a watcher event is a change of the path rather than a read of it (T-184).
+///
+/// notify reports `Access(Open|Read|Close)` for a process merely reading a watched file. The
+/// config sensor reads its settings file to learn the change, so forwarding that read re-armed
+/// the sensor forever at 5 reads/s (audit §3 NEW-9). Only creation, modification and removal
+/// are changes; metadata and access events carry no content a sensor needs.
+fn is_change(kind: &notify::EventKind) -> bool {
+    use notify::event::{EventKind, ModifyKind};
+
+    match kind {
+        EventKind::Create(_) | EventKind::Remove(_) => true,
+        EventKind::Modify(modify) => matches!(
+            modify,
+            ModifyKind::Data(_) | ModifyKind::Name(_) | ModifyKind::Any
+        ),
+        _ => false,
+    }
 }
 
 /// Classify a file by its secret class based on path patterns.

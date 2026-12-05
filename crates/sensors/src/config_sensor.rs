@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -233,6 +233,9 @@ pub struct SensorConfig {
     wake: Option<mpsc::Sender<PathBuf>>,
     /// Told whenever a leaf is sent, so the daemon's loop can sleep until one arrives (T-183b).
     notify: Option<mpsc::Sender<()>>,
+    /// The sensor thread's tid, recorded inside the thread: the quiet test reads its context
+    /// switches from `/proc/self/task/<tid>/status` (T-184).
+    tid: Arc<AtomicI32>,
 }
 
 impl SensorConfig {
@@ -243,6 +246,7 @@ impl SensorConfig {
             running: Arc::new(AtomicBool::new(false)),
             wake: None,
             notify: None,
+            tid: Arc::new(AtomicI32::new(0)),
         }
     }
 
@@ -255,8 +259,19 @@ impl SensorConfig {
         let (events_tx, events_rx) = mpsc::channel::<PathBuf>();
         self.wake = Some(events_tx.clone());
         let notify = self.notify.clone();
+        let tid = Arc::clone(&self.tid);
 
         thread::spawn(move || {
+            // `/proc/thread-self` names this thread's own id, so the quiet test can read its
+            // context switches without a libc call or an unsafe block (T-184).
+            if let Some(own) = std::fs::read_link("/proc/thread-self")
+                .ok()
+                .and_then(|link| link.file_name().map(|name| name.to_owned()))
+                .and_then(|name| name.to_str().and_then(|name| name.parse().ok()))
+            {
+                tid.store(own, Ordering::SeqCst);
+            }
+
             // Watch the directories, not the files (§6.3): a rename-over replaces the inode, and
             // a per-file watch would die with it.
             let mut watchers = Vec::new();
@@ -392,6 +407,11 @@ impl SensorConfig {
     /// Whether the watcher thread is still running, for `status.get`.
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
+    }
+
+    /// The sensor thread's tid, once it is running; `0` until then (T-184).
+    pub fn thread_id(&self) -> i32 {
+        self.tid.load(Ordering::SeqCst)
     }
 }
 
