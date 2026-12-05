@@ -220,6 +220,28 @@ a counter that the digest and `stats` show.
 
 Backoff is per sink, so a broken Telegram channel cannot delay a Slack page.
 
+### 8.1 The audit file's lifecycle
+
+`alerts.jsonl` is the one record nothing can rebuild, so it is kept and aged explicitly. It lives
+beside the store in the data directory with mode `0600` (the directory `0700`), it is append-only,
+and the daemon neither deletes nor truncates the file it is writing.
+
+| Event | Behaviour |
+|---|---|
+| the current file passes **10 MB** | the line that crossed it is written and flushed first, then `alerts.jsonl` is renamed to `alerts.jsonl.1`, `alerts.jsonl.1` to `alerts.jsonl.2`, and each older file up by one; the next alert opens a fresh `alerts.jsonl` with mode `0600` |
+| a rename fails | the alert is already in the current file, so the sink keeps appending and retries the rotation on the next write: a full disk or a read-only moment costs no alert |
+| a rotated file's newest alert is older than 90 days | the file is deleted. The newest alert is the `created_at` of the file's **last line** — the file is append-only, so that line is the newest — and never the file's mtime, which a reader should not have to trust |
+| the last line cannot be read or parsed | the file is kept: retention never deletes on doubt |
+| the current file holds only old alerts | it is still not deleted. It is the live sink; the next rotation is what moves its contents into the aged set |
+
+Rotation is checked when a line is written and aging runs in the same pass as
+`ARCHITECTURE.md` §8's retention, at the deadline that pass reports — once a day at most, not on a
+tick. The window is §8's **incident** class: 90 days, and `storage.retention.incident` moves it
+together with the stored incidents, because both answer one question — after how long the history
+is no longer wanted. Rotation is bounded by that window rather than by a count of files: dropping
+the oldest rotated file early would lose audit records silently, which §8's spool cap is
+explicitly not allowed to do either.
+
 ---
 
 ## 9. Security of the channel
