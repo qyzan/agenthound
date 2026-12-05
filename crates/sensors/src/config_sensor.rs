@@ -96,6 +96,11 @@ pub fn compute_diff(last_toml: &str, current_toml: &str) -> ConfigDiff {
     for (key, current) in &current_leaves {
         match last_leaves.get(key) {
             None => {
+                // An empty table is its own leaf only while it is empty: once it holds a child,
+                // that child is the change and the placeholder is gone (T-162).
+                if last_leaves.keys().any(|candidate| below(candidate, key)) {
+                    continue;
+                }
                 diff.added.push(key.clone());
                 diff.added_leaves.push(ConfigChange {
                     key: key.clone(),
@@ -113,7 +118,10 @@ pub fn compute_diff(last_toml: &str, current_toml: &str) -> ConfigDiff {
     }
 
     for (key, last) in &last_leaves {
-        if !current_leaves.contains_key(key) {
+        // Symmetrically, an empty table that gained children is not a removal.
+        if !current_leaves.contains_key(key)
+            && !current_leaves.keys().any(|candidate| below(candidate, key))
+        {
             diff.removed.push(key.clone());
             diff.removed_leaves.push(ConfigChange {
                 key: key.clone(),
@@ -124,6 +132,13 @@ pub fn compute_diff(last_toml: &str, current_toml: &str) -> ConfigDiff {
     }
 
     diff
+}
+
+/// Whether `candidate` is a leaf strictly below `key` (`env.K` below `env`).
+fn below(candidate: &str, key: &str) -> bool {
+    candidate.len() > key.len()
+        && candidate.starts_with(key)
+        && candidate[key.len()..].starts_with('.')
 }
 
 /// Parse a settings document. TOML first, because the diff and its value rendering are

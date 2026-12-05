@@ -207,3 +207,35 @@ fn config_diff_leaves_include_additions_and_removals() {
             .any(|leaf| leaf.key == "a.new" && leaf.old.is_empty() && leaf.new == "\"x\"")
     );
 }
+
+/// Positive: filling an empty table is the child's addition, not also the placeholder's removal.
+#[test]
+fn config_diff_filling_an_empty_table_is_one_leaf() {
+    let last = r#"{"env": {}}"#;
+    let current = r#"{"env": {"K": "v"}}"#;
+
+    let diff = compute_diff(last, current);
+
+    let leaves = diff.leaves();
+    assert_eq!(
+        leaves.len(),
+        1,
+        "one change, not an addition plus a phantom removal: {leaves:?}"
+    );
+    assert_eq!(leaves[0].key, "env.K");
+    assert!(leaves[0].old.is_empty(), "the child is new: {leaves:?}");
+}
+
+/// Negative: an empty section that appears on its own is still one change.
+#[test]
+fn config_diff_adding_an_empty_section_is_one_change() {
+    let last = r#"{"model": "claude-sonnet"}"#;
+    let current = r#"{"model": "claude-sonnet", "server": {}}"#;
+
+    let diff = compute_diff(last, current);
+
+    let leaves = diff.leaves();
+    assert_eq!(leaves.len(), 1, "the section is the change: {leaves:?}");
+    assert_eq!(leaves[0].key, "server");
+    assert!(diff.removed.is_empty(), "nothing was removed: {diff:?}");
+}
