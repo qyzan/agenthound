@@ -57,6 +57,55 @@ fn fixtures_have_expected_findings() {
     }
 }
 
+/// Rule ids handled as a family: `AI-INV-001, AI-INV-003` on one row.
+fn rule_ids(cell: &str) -> Vec<String> {
+    cell.split(',')
+        .map(str::trim)
+        .filter(|rule| rule.starts_with("AI-"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// §3.7's table, read at test time so the gate cannot drift from the spec (T-216).
+///
+/// A hardcoded list is how `fixtures_cover_v01_rules` came to miss AI-CAN-002 and both AI-INV
+/// rules: the spec was updated and the test was not.
+fn v01_rules() -> Vec<String> {
+    let spec = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/detection-spec.md"),
+    )
+    .expect("the detection spec sits beside the crates");
+    let mut rules = Vec::new();
+    let mut in_table = false;
+    for line in spec.lines() {
+        if line.starts_with("### 3.7") {
+            in_table = true;
+            continue;
+        }
+        if !in_table {
+            continue;
+        }
+        if line.starts_with('#') || line.starts_with("---") {
+            break;
+        }
+        if !line.starts_with("| AI-") {
+            continue;
+        }
+        let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
+        let ships = cells[cells.len() - 1];
+        if ships.starts_with("v0.1") {
+            rules.extend(rule_ids(cells[0]));
+        }
+    }
+    assert!(
+        rules.len() >= 10,
+        "§3.7 lists its v0.1 rules, read {rules:?}"
+    );
+    rules
+}
+
+/// Positive: every rule §3.7 marks v0.1 has a shipped detector and both a positive and a
+/// negative fixture, so a rule cannot be specified and quietly unfixed (T-216).
 #[test]
 fn fixtures_cover_v01_rules() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -67,25 +116,46 @@ fn fixtures_cover_v01_rules() {
         .join("rules");
     let fixtures = load_fixtures(&root).expect("load fixtures");
 
-    let v01_rules = [
-        "AI-REL-001",
-        "AI-REL-002",
-        "AI-EXF-014",
-        "AI-EXF-020",
-        "AI-SUP-003",
-        "AI-CRED-002",
-        "AI-MCP-001",
-        "AI-CAN-001",
-    ];
+    let rules = v01_rules();
+    let shipped: BTreeSet<String> = detect::shipped_detectors()
+        .iter()
+        .map(|detector| detector.id().to_string())
+        .collect();
+    let missing: Vec<&String> = rules
+        .iter()
+        .filter(|rule| !shipped.contains(*rule))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "§3.7 marks these v0.1 and no shipped detector carries them: {missing:?}"
+    );
 
-    for rule in &v01_rules {
-        let has_fixture = fixtures.iter().any(|f| {
+    for rule in &rules {
+        let stem = |f: &&Fixture| {
             f.case
-                .as_ref()
-                .map(|c| c.starts_with(rule))
-                .unwrap_or(false)
-        });
-        assert!(has_fixture, "v0.1 rule {} has no fixture", rule);
+                .as_deref()
+                .and_then(|case| case.rsplit('/').next())
+                .unwrap_or("")
+                .to_string()
+        };
+        let of_rule = || {
+            fixtures.iter().filter(move |f| {
+                f.case
+                    .as_ref()
+                    .map(|case| case.starts_with(rule.as_str()))
+                    .unwrap_or(false)
+            })
+        };
+        let positives = of_rule()
+            .filter(|f| stem(f).starts_with("positive-"))
+            .count();
+        let negatives = of_rule()
+            .filter(|f| stem(f).starts_with("negative-"))
+            .count();
+        assert!(
+            positives >= 1 && negatives >= 1,
+            "v0.1 rule {rule} needs a positive and a negative fixture, got {positives}/{negatives}"
+        );
     }
 }
 
@@ -125,12 +195,6 @@ fn fixtures_ai_can_002() {
         );
     }
 }
-
-/// Rule id → does a shipped detector carry it?
-///
-/// The rules this card's log entry names as not built yet: their fixtures exist, their detector
-/// does not, and until one lands they are reported as pending here rather than skipped.
-const NOT_BUILT_YET: [&str; 0] = [];
 
 /// Positive: every fixture of a rule the shipped set carries fires that rule through
 /// `detect::run` — the same `shipped_detectors()` the daemon runs — at its expected tier and
@@ -313,9 +377,18 @@ fn fixtures_run_through_the_shipped_detectors() {
         shipped.len()
     );
     assert!(ran >= 8, "the shipped rules' fixtures all ran: {ran}");
-    let want: Vec<String> = NOT_BUILT_YET.iter().map(|rule| rule.to_string()).collect();
-    assert_eq!(
-        pending, want,
-        "a rule without a detector is listed in the output and counted here"
+    // T-216: the pending list is the gate, not a note. A v0.1 rule §3.7 promises and no detector
+    // carries is a failure that names it; there is no allow-list to add it to.
+    let deferred: Vec<&String> = pending
+        .iter()
+        .filter(|rule| v01_rules().contains(rule))
+        .collect();
+    assert!(
+        deferred.is_empty(),
+        "§3.7 marks these v0.1 and their fixtures have no detector: {deferred:?}"
+    );
+    assert!(
+        pending.is_empty(),
+        "every fixture's rule has a shipped detector; pending: {pending:?}"
     );
 }

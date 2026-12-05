@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-215 done — AI-INV-001 and AI-INV-003 ship, and the rules that read a user decision get it through a new `RuleContext`; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 158/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-216 done — the coverage gate reads detection-spec §3.7 at test time, so a v0.1 rule without a detector or fixtures fails by name; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 159/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-216 | Coverage gate: every rule marked v0.1 in detection-spec §3.7 has a shipped detector and running fixtures; the pending list is empty and the test now fails on any pending v0.1 rule | S | todo |
+| T-191 | AI-REL-001 compares endpoints by origin: scheme + host + port, case-folded, ignoring a trailing `/` and any path — `https://api.anthropic.com/` and `…/v1` are the vendor | S | todo |
 
 ## Next
 
-1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B done (T-185–T-188) → C exfil (T-200 ✓, T-201 ✓, T-202 ✓, T-203 ✓, T-204 ⚠️, T-205 ✓, T-206 ✓, T-207 ✓, T-208 ✓, T-209 ✓, T-210 ✓, T-211 ✓, T-212 ✓, T-213 ✓, T-214 ✓, T-215 ✓) → D v0.1 rules (T-209–T-216) → E anti-FP (T-191, T-217–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
+1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B done (T-185–T-188) → C exfil (T-200 ✓, T-201 ✓, T-202 ✓, T-203 ✓, T-204 ⚠️, T-205 ✓, T-206 ✓, T-207 ✓, T-208 ✓, T-209 ✓, T-210 ✓, T-211 ✓, T-212 ✓, T-213 ✓, T-214 ✓, T-215 ✓, T-216 ✓) → D v0.1 rules → E anti-FP (T-191, T-217–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
 2. The user's decisions are in backlog.md's M6.10 intro (`main` = T-182, IDLE gating kept with T-186/T-187, unprivileged-first reads, preset = depth/permission profile); do not reopen them.
 
 ## Blocked
@@ -27,11 +27,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-216 | detect: the coverage gate reads §3.7's table at test time and fails by name when a v0.1 rule has no shipped detector or no positive/negative fixture; `NOT_BUILT_YET` removed | 2026-12-05 |
 | T-215 | detect+daemon: AI-INV-001 (D4/45, D2/82 after an install in the same window) and AI-INV-003 (D2/82, family absent from `inventory.allow`; `shadow_agents = "ignore"` silences it); both rules read the decision from a new `RuleContext` | 2026-12-05 |
 | T-214 | detect+daemon: AI-CAN-002 fires on a `hook.tool_use` whose URL host carries a marker (D2/85, one alert per session and marker); `hook.event` rows now reach the detectors, which they never did | 2026-12-05 |
 | T-213 | daemon+sensors: `canary.tokens` mints a marker into `canaries.json` + `~/.env.decoy` (both 0600, reused across starts), the decoy is watched as `canary.decoy`, a read is one `canary.touch` (id, `file.read`, `file`) and never a page; AI-CAN-001 (D1/100) fires only on a name or a plaintext marker | 2026-12-05 |
-| T-204 | sensors+daemon: capabilities are probed at start, `CAP_NET_ADMIN` selects the proc connector over the 5 s procfs walk, and `doctor.report` names the sources in use; ⚠️ the `CAP_SYS_ADMIN` fanotify reader (`reader: pid`) is not built | 2026-12-05 |
-| T-203 | daemon: a separate watcher on `~/.aws`, `~/.ssh`, `~/.config/gcloud`, `~/.docker`, `~/.kube`, `~/.netrc` and a project's `.env*` reports *reads* as `file.read` with `class` and `reader: session`, only while a session is open; it never opens a file | 2026-12-05 |
 
 ## Facts a resuming agent needs
 
