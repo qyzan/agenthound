@@ -37,73 +37,42 @@
     --ah-radius-pill: 2rem;
 }
 
-/* Dark is the default (§3, decided 2026-12-05), so an unstyled root is already dark. */
+/* Dark is the default (§3, decided 2026-12-05), so an unstyled root is already dark. Both theme
+ * blocks are top-level rules (T-175): nested inside `:root`, CSS reads the selector as
+ * `:root :root[data-theme=…]`, which never matches, so every `--ah-*` stayed empty and the window
+ * came up unstyled white. `theme_css.test.ts` reads the value the cascade actually applies. */
 :root,
 :root[data-theme="dark"] {
-  :root[data-theme="dark"] {
-      --ah-ground: #141517;
-      --ah-surface: #1C1D21;
-      --ah-raised: #202125;
-      --ah-border: #2E3036;
-      --ah-text: #ECECEA;
-      --ah-text-secondary: #A6ABB4;
-      --ah-link: #8FB0FF;
-      --ah-focus: #8FB0FF;
-      --ah-warn-bg: #2A2112;
-      --ah-warn-border: #5A4520;
-      --ah-warn-text: #F4C26B;
-      --ah-warn-icon: #F4C26B;
-      --ah-critical-bg: #33191A;
-      --ah-critical-border: #3A1B19;
-      --ah-critical-text: #FFB3AA;
-      --ah-critical-icon: #FF7A6B;
-      --ah-high-bg: #2A2112;
-      --ah-high-border: #5A4520;
-      --ah-high-text: #F4C26B;
-      --ah-high-icon: #E0A23A;
-      --ah-ok-bg: #15291E;
-      --ah-ok-border: #2BB39F;
-      --ah-ok-text: #8FE0AE;
-      --ah-ok-icon: #2BB39F;
-      --ah-diff-removed-bg: #33191A;
-      --ah-diff-removed-text: #FFB3AA;
-      --ah-diff-added-bg: #15291E;
-      --ah-diff-added-text: #8FE0AE;
-      --ah-primary-bg: #ECECEA;
-      --ah-primary-text: #141517;
-  }
-  :root[data-theme="light"] {
-      --ah-ground: #F4F4F1;
-      --ah-surface: #FFFFFF;
-      --ah-raised: #F6F6F3;
-      --ah-border: #E4E4DF;
-      --ah-text: #1B1D21;
-      --ah-text-secondary: #4D535D;
-      --ah-link: #2648B5;
-      --ah-focus: #2F5BD3;
-      --ah-warn-bg: #FFF7EB;
-      --ah-warn-border: #F0D9B0;
-      --ah-warn-text: #8A5300;
-      --ah-warn-icon: #9A5B00;
-      --ah-critical-bg: #FDF0EF;
-      --ah-critical-border: #FDE8E6;
-      --ah-critical-text: #9B1C12;
-      --ah-critical-icon: #C4281C;
-      --ah-high-bg: #FCE7C3;
-      --ah-high-border: #F0D9B0;
-      --ah-high-text: #8A5300;
-      --ah-high-icon: #C27A00;
-      --ah-ok-bg: #EEF8F1;
-      --ah-ok-border: #0F766E;
-      --ah-ok-text: #0B5E57;
-      --ah-ok-icon: #0F766E;
-      --ah-diff-removed-bg: #FDF0EF;
-      --ah-diff-removed-text: #9B1C12;
-      --ah-diff-added-bg: #EEF8F1;
-      --ah-diff-added-text: #155A2E;
-      --ah-primary-bg: #1B1D21;
-      --ah-primary-text: #FFFFFF;
-  }
+    --ah-ground: #141517;
+    --ah-surface: #1C1D21;
+    --ah-raised: #202125;
+    --ah-border: #2E3036;
+    --ah-text: #ECECEA;
+    --ah-text-secondary: #A6ABB4;
+    --ah-link: #8FB0FF;
+    --ah-focus: #8FB0FF;
+    --ah-warn-bg: #2A2112;
+    --ah-warn-border: #5A4520;
+    --ah-warn-text: #F4C26B;
+    --ah-warn-icon: #F4C26B;
+    --ah-critical-bg: #33191A;
+    --ah-critical-border: #3A1B19;
+    --ah-critical-text: #FFB3AA;
+    --ah-critical-icon: #FF7A6B;
+    --ah-high-bg: #2A2112;
+    --ah-high-border: #5A4520;
+    --ah-high-text: #F4C26B;
+    --ah-high-icon: #E0A23A;
+    --ah-ok-bg: #15291E;
+    --ah-ok-border: #2BB39F;
+    --ah-ok-text: #8FE0AE;
+    --ah-ok-icon: #2BB39F;
+    --ah-diff-removed-bg: #33191A;
+    --ah-diff-removed-text: #FFB3AA;
+    --ah-diff-added-bg: #15291E;
+    --ah-diff-added-text: #8FE0AE;
+    --ah-primary-bg: #ECECEA;
+    --ah-primary-text: #141517;
 }
 
 :root[data-theme="light"] {
