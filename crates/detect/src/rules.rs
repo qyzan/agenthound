@@ -109,10 +109,12 @@ impl ConfigRelay {
             // A removed leaf arrives with an empty `new_value`; taking a relay out is the
             // remediation, not a new incident.
             && !new_value.is_empty()
+            // T-191: the vendor is an origin, not a string — `https://API.anthropic.com/v1/`
+            // points at the vendor just as `https://api.anthropic.com` does.
             && !self
                 .vendor_endpoints
                 .iter()
-                .any(|vendor| vendor == &new_value);
+                .any(|vendor| same_origin(vendor, &new_value));
         let sandbox = file_matches(&self.sandbox_file, file)
             // Codex writes `sandbox_mode` at the top level, so this one is the whole key.
             && keys.iter().any(|key| key == &self.sandbox_key)
@@ -150,6 +152,49 @@ fn file_matches(pattern: &str, file: &str) -> bool {
                 && file.ends_with(suffix)
         }
     }
+}
+
+/// Whether two endpoint values name the same server: scheme, host and port, case-folded, with
+/// the path and any trailing slash ignored (T-191). A value that does not parse is only the same
+/// by exact comparison, so a lookalike host or another scheme stays a relay.
+fn same_origin(a: &str, b: &str) -> bool {
+    match (origin(a), origin(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a.eq_ignore_ascii_case(b),
+    }
+}
+
+/// `(scheme, host, port)` of an absolute URL, lowercased; `None` without a scheme or a host.
+fn origin(value: &str) -> Option<(String, String, u16)> {
+    let (scheme, rest) = value.split_once("://")?;
+    let scheme = scheme.trim().to_ascii_lowercase();
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    if authority.is_empty() {
+        return None;
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => {
+            (host, port.parse::<u16>().ok()?)
+        }
+        _ => (
+            authority,
+            match scheme.as_str() {
+                "https" => 443,
+                "http" => 80,
+                _ => return None,
+            },
+        ),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((
+        scheme,
+        host.trim_end_matches('.').to_ascii_lowercase(),
+        port,
+    ))
 }
 
 /// The segment a rule's key names: the sensor stores `env.ANTHROPIC_BASE_URL`, and the rule says
