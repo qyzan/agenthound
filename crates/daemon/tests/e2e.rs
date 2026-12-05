@@ -66,11 +66,31 @@ impl Daemon {
     /// The same, with a lifetime and a way to put files in the fake home before the sensors
     /// attach (T-205: the secret watcher only sees directories that exist at start).
     fn start_with(dir: &Path, run_ms: u64, setup: impl FnOnce(&Path)) -> Self {
+        Self::start_with_prefix(&[], dir, run_ms, setup)
+    }
+
+    /// The same, under a prefix (T-211 runs the daemon in a PID namespace of its own, so the
+    /// machine's own agent cannot make its session warm).
+    fn start_with_prefix(
+        prefix: &[&str],
+        dir: &Path,
+        run_ms: u64,
+        setup: impl FnOnce(&Path),
+    ) -> Self {
         let home = fake_home(dir);
         setup(&home);
         let socket = dir.join("daemon.sock");
         let data = dir.join("data");
-        let child = Command::new(env!("CARGO_BIN_EXE_agenthoundd"))
+        let mut command = match prefix.split_first() {
+            Some((program, args)) => {
+                let mut command = Command::new(program);
+                command.args(args);
+                command.arg(env!("CARGO_BIN_EXE_agenthoundd"));
+                command
+            }
+            None => Command::new(env!("CARGO_BIN_EXE_agenthoundd")),
+        };
+        let child = command
             .env("HOME", &home)
             .env("XDG_DATA_HOME", &data)
             .env("XDG_CONFIG_HOME", dir.join("config"))
@@ -857,4 +877,141 @@ fn e2e_rel_002_a_vendor_token_rotation_is_not_an_alert() {
         lines.is_empty(),
         "the vendor's own rotation is not a repoint: {lines:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// T-211 — AI-CRED-002 end to end: a read of the agent's login (ARCHITECTURE §9.1)
+// ---------------------------------------------------------------------------
+
+/// The fake login the CLI authenticates from: valid JSON, the vendor's token, nothing real.
+fn login_home(home: &Path) {
+    fs::write(
+        home.join(".claude/.credentials.json"),
+        "{\n  \"claudeAiOauth\": {\n    \"accessToken\": \"sk-ant-oat01-fake0000\"\n  }\n}\n",
+    )
+    .expect("write the fake login");
+}
+
+/// The stored rows of one kind, as the daemon wrote them.
+fn rows_of(
+    dir: &Path,
+    kind: agenthound_core::event::EventKind,
+) -> Vec<agenthound_core::event::Event> {
+    let store = agenthound_core::Store::open(dir.join("data").join("agenthound").join("events.db"))
+        .expect("open the daemon's store");
+    store
+        .read_all()
+        .expect("read the store")
+        .into_iter()
+        .filter(|event| event.kind == kind)
+        .collect()
+}
+
+fn cred_lines(daemon: &Daemon) -> Vec<String> {
+    daemon
+        .alerts()
+        .lines()
+        .filter(|line| line.contains("AI-CRED-002"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Positive: on a machine with no agent running, something reads `~/.claude/.credentials.json` —
+/// one AI-CRED-002, naming the file and not the reader.
+///
+/// The unprivileged branch is defined by "no agent session is warm", so the daemon runs in a PID
+/// namespace of its own: this developer machine has an agent up, and its session would otherwise
+/// explain every read.
+#[test]
+fn e2e_cred_a_stranger_read_with_no_session_is_one_alert() {
+    let dir = temp_dir("cred");
+    let daemon = Daemon::start_with_prefix(
+        &["unshare", "-r", "-p", "-f", "--mount-proc"],
+        &dir,
+        20_000,
+        login_home,
+    );
+
+    // The watcher's first window: the file exists before the sensor attaches.
+    std::thread::sleep(Duration::from_millis(600));
+    let status = Command::new("cat")
+        .arg(daemon.home.join(".claude/.credentials.json"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("read the login as a stranger");
+    assert!(status.success(), "the stranger's read failed: {status:?}");
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while cred_lines(&daemon).is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "no AI-CRED-002 reached {}: {:?}",
+            daemon.alert_path.display(),
+            daemon.alerts()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let lines = cred_lines(&daemon);
+    assert_eq!(lines.len(), 1, "one read is one alert: {lines:?}");
+    let envelope: serde_yaml::Value =
+        serde_yaml::from_str(&lines[0]).expect("the sink line is JSON");
+    assert_eq!(envelope["rule"]["id"].as_str(), Some("AI-CRED-002"));
+    assert_eq!(envelope["severity"].as_str(), Some("critical"));
+    assert_eq!(envelope["score"].as_u64(), Some(82));
+    assert_eq!(
+        envelope["subject"]["value"].as_str(),
+        Some("~/.claude/.credentials.json"),
+        "the alert names the file, never the reader: {:?}",
+        lines[0]
+    );
+
+    // The row the rule fired on is the unprivileged shape: path and class, no pid.
+    let rows = rows_of(&dir, agenthound_core::event::EventKind::CredentialAccess);
+    assert_eq!(rows.len(), 1, "one credential.access row: {rows:?}");
+    assert_eq!(rows[0].class.as_deref(), Some("agent.credentials"));
+    assert!(rows[0].proc.is_none(), "inotify names no reader");
+}
+
+/// Negative: the agent reads its own login inside its session — the read is recorded as the
+/// session's, and no AI-CRED-002 fires.
+#[test]
+fn e2e_cred_the_agents_own_read_in_its_session_is_not_an_alert() {
+    let dir = temp_dir("cred-session");
+    let daemon = Daemon::start_with(&dir, 18_000, login_home);
+    let agent = shell(&dir, "claude");
+    // §6.7's dwell first: the CLI reads its token after it is up, as it does in a real session.
+    let script = "sleep 7; cat \"$HOME/.claude/.credentials.json\" >/dev/null; sleep 8; true";
+    let mut child = spawn_retrying(
+        Command::new(&agent)
+            .args(["-c", script])
+            .env("HOME", &daemon.home)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+
+    std::thread::sleep(Duration::from_secs(12));
+
+    let reads: Vec<_> = rows_of(&dir, agenthound_core::event::EventKind::FileRead)
+        .into_iter()
+        .filter(|event| {
+            event
+                .path
+                .as_deref()
+                .is_some_and(|path| path.ends_with(".claude/.credentials.json"))
+        })
+        .collect();
+    assert!(
+        !reads.is_empty(),
+        "the session's read was recorded, so the silence below is the rule's"
+    );
+    let lines = cred_lines(&daemon);
+    assert!(
+        lines.is_empty(),
+        "the agent reading its own login is not an infostealer: {lines:?}"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
 }

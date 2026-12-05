@@ -225,6 +225,43 @@ impl Detector for CredentialRelay {
 }
 
 // ---------------------------------------------------------------------------
+// AI-CRED-002 — a process outside the agent read its credentials
+// ---------------------------------------------------------------------------
+
+/// ARCHITECTURE §9.1's infostealer, as one event: §1.1's `credential.access` over an agent's own
+/// login, with nobody in an agent's family behind it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialStranger {
+    meta: RuleMeta,
+    /// The `class` a credential read of an agent's login carries (`agent.credentials`).
+    credential_class: String,
+}
+
+impl Detector for CredentialStranger {
+    fn id(&self) -> &str {
+        &self.meta.id
+    }
+
+    fn feed(&mut self, event: &Value) -> Option<Finding> {
+        if text(event, "kind")? != "credential.access" {
+            return None;
+        }
+        if text(event, "class")? != self.credential_class {
+            return None;
+        }
+        // The agent reading its own login is not the finding. A row with no family has no
+        // agent behind it: unprivileged the sensor cannot name the reader at all, and the
+        // privileged one names a pid outside every agent's line (§2).
+        if text(event, "proc.agent.family").is_some() {
+            return None;
+        }
+        let evidence = event_id(event).into_iter().collect();
+        Some(self.meta.finding(evidence))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // AI-EXF-014 — a secret read, then a first-seen upload
 // ---------------------------------------------------------------------------
 

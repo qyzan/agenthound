@@ -364,7 +364,7 @@ unowned.
 | AI-EXF-014 | D3 | §3.3 shape; `rules/detection/AI-EXF-014.toml` + `detect::rules` | v0.1 |
 | AI-EXF-020 | D4 | ARCHITECTURE §9.1 signal + the volume modifier in §4 | v0.1 |
 | AI-SUP-003 | D3 | ARCHITECTURE §9.1 signal; `rules/detection/AI-SUP-003.toml` + `detect::rules` | v0.1 |
-| AI-CRED-002 | D2 | ARCHITECTURE §9.1 signal, event shape of §3.2 | v0.1 |
+| AI-CRED-002 | D2 | ARCHITECTURE §9.1 signal, event shape of §3.2; `rules/detection/AI-CRED-002.toml` + `detect::rules` | v0.1 |
 | AI-MCP-001 | D3 | ARCHITECTURE §9.1 signal; `rules/detection/AI-MCP-001.toml` + `detect::rules` | v0.1 |
 | AI-CAN-001 | D1 | §3.5 | v0.1 |
 | AI-CAN-002 | D2 | §3.6 | v0.1 (T-034) |

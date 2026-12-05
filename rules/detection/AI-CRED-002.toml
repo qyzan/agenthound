@@ -1,0 +1,15 @@
+# AI-CRED-002 — a process outside the agent read its credentials (ADR-0008: detector + data).
+#
+# ARCHITECTURE §9.1's infostealer row: the agent's own login is worth more to a stealer than any
+# other file on the machine. Unprivileged the sensor sees the path and not the reader, so the
+# daemon stores the row only when no agent session is warm — the agent's own reads happen inside
+# its session, and a read with nothing running is somebody else.
+credential_class = "agent.credentials"
+
+[meta]
+id = "AI-CRED-002"
+title = "A process outside the agent read the agent's credentials"
+tier = "D2"
+severity = "critical"
+score = 82
+why = "Infostealers go straight for the CLI's login: it is the one file that turns a stray script into the user's own account, and the agent itself has no reason to be the reader."

@@ -332,3 +332,65 @@ fn run_rel_002_ignores_a_vendor_endpoint_and_a_vendor_token() {
         "the vendor's own values are not a relay"
     );
 }
+
+// ---------------------------------------------------------------------------
+// AI-CRED-002 — a process outside the agent read its credentials (T-211)
+// ---------------------------------------------------------------------------
+
+/// §1.1's `credential.access`, as the daemon stores it: the path and class, and a `proc` only
+/// when something could be named.
+fn credential_access_for(
+    id: &str,
+    mono: u64,
+    class: &str,
+    family: Option<&str>,
+) -> serde_yaml::Value {
+    let agent = match family {
+        Some(family) => format!("proc:\n  pid: 7000\n  agent:\n    family: {family}\n"),
+        None => "proc: null\n".to_string(),
+    };
+    serde_yaml::from_str(&format!(
+        "kind: credential.access\nid: {id}\nmono: {mono}\npath: ~/.claude/.credentials.json\nclass: {class}\n{agent}"
+    ))
+    .expect("a credential.access event")
+}
+
+fn cred_002_findings(events: &[serde_yaml::Value]) -> Vec<detect::Finding> {
+    run(events)
+        .into_iter()
+        .filter(|finding| finding.rule == "AI-CRED-002")
+        .collect()
+}
+
+/// Positive: an agent credential is read with no agent behind the row — one AI-CRED-002 at
+/// D2/82.
+#[test]
+fn run_cred_002_fires_when_no_agent_is_behind_the_read() {
+    let events = [credential_access_for(
+        "evt-1",
+        1_000,
+        "agent.credentials",
+        None,
+    )];
+
+    let findings = cred_002_findings(&events);
+
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].evidence, vec!["evt-1".to_string()]);
+    assert_eq!((findings[0].tier.as_str(), findings[0].score), ("D2", 82));
+}
+
+/// Negative: the same read attributed to an agent — the CLI reading its own login — and a cloud
+/// key read, which is not this rule's file class.
+#[test]
+fn run_cred_002_ignores_an_agent_read_and_another_class() {
+    let events = [
+        credential_access_for("evt-1", 1_000, "agent.credentials", Some("claude-code")),
+        credential_access_for("evt-2", 2_000, "secret.cloud", None),
+    ];
+
+    assert!(
+        cred_002_findings(&events).is_empty(),
+        "the agent's own read, and a cloud key, are not the infostealer"
+    );
+}

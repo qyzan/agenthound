@@ -2063,6 +2063,17 @@ fn drain_secret_reads(
     let mut appended = 0;
     while let Ok(read) = rx.try_recv() {
         if !session.is_warm(Instant::now()) {
+            // T-211: an agent's own login, read with no session open. inotify names no reader,
+            // so the row is the path and the class — which is exactly AI-CRED-002's shape: no
+            // agent was there to do it. A cloud key read cold is not stored: §1.2's classes
+            // keep the disk term to the files a stealer actually wants.
+            if read.class == sensors::CLASS_CREDENTIALS {
+                let id = store
+                    .append(&stranger_credential_event(&read, home))
+                    .map_err(|error| RuntimeError::Append { error })?;
+                record_stored(store, ipc, &id, observed)?;
+                appended += 1;
+            }
             continue;
         }
         let id = store
@@ -2086,6 +2097,21 @@ fn drain_secret_reads(
         }
     }
     Ok(appended)
+}
+
+/// §1.1's `credential.access` with no process behind it (T-211): the read happened while no
+/// agent session was open, so unprivileged the daemon can name the file and not the reader.
+fn stranger_credential_event(read: &SecretReadEvent, home: &Path) -> Event {
+    let mut row = Event::new(
+        EventKind::CredentialAccess,
+        Sensor::Credential,
+        Fidelity::Medium,
+        now_ts(),
+        mono_now(),
+    );
+    row.path = Some(folded(home, &read.path));
+    row.class = Some(read.class.to_string());
+    row
 }
 
 /// §1.1's `credential.access`: which file, which class, and the install whose tree it was read

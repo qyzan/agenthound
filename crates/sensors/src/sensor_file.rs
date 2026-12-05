@@ -495,6 +495,15 @@ impl SensorSecrets {
             kind: RootKind::File,
             class: CLASS_CREDENTIALS,
         });
+        // The agents' own logins (T-211): the infostealer's target, and the one read that is
+        // the agent's own business only while its session is warm.
+        for login in [".claude/.credentials.json", ".codex/auth.json"] {
+            roots.push(SecretRoot {
+                path: home.join(login),
+                kind: RootKind::File,
+                class: CLASS_CREDENTIALS,
+            });
+        }
         for project in projects {
             roots.push(SecretRoot {
                 path: PathBuf::from(project),
