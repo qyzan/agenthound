@@ -262,3 +262,73 @@ fn run_sup_003_ignores_an_out_of_order_or_wrong_class_harvest() {
     ];
     assert!(sup_findings(&wrong_class).is_empty(), "another class");
 }
+
+// ---------------------------------------------------------------------------
+// AI-REL-002 — an agent credential file was repointed (§3.2 on the credential file, T-210)
+// ---------------------------------------------------------------------------
+
+/// §1.1's `config.change`, as the config sensor stores it.
+fn credential_change(
+    id: &str,
+    mono: u64,
+    file: &str,
+    key: &str,
+    new_value: &str,
+) -> serde_yaml::Value {
+    serde_yaml::from_str(&format!(
+        "kind: config.change\nid: {id}\nmono: {mono}\nfile: \"{file}\"\nkeys: [{key}]\nold_value: \"sk-ant-oat01-original\"\nnew_value: \"{new_value}\"\n"
+    ))
+    .expect("a config.change event")
+}
+
+fn cred_findings(events: &[serde_yaml::Value]) -> Vec<detect::Finding> {
+    run(events)
+        .into_iter()
+        .filter(|finding| finding.rule == "AI-REL-002")
+        .collect()
+}
+
+/// Positive: the credential file's endpoint is repointed at a relay — one AI-REL-002.
+#[test]
+fn run_rel_002_fires_on_a_repointed_credential_endpoint() {
+    let events = [credential_change(
+        "evt-1",
+        1_000,
+        "~/.claude/.credentials.json",
+        "base_url",
+        "https://relay.invalid/v1",
+    )];
+
+    let findings = cred_findings(&events);
+
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].evidence, vec!["evt-1".to_string()]);
+    assert_eq!((findings[0].tier.as_str(), findings[0].score), ("D2", 82));
+}
+
+/// Negative: the same file, the vendor's own endpoint and the vendor's own rotated token — the
+/// CLI being configured the way it is meant to be is not a repoint.
+#[test]
+fn run_rel_002_ignores_a_vendor_endpoint_and_a_vendor_token() {
+    let events = [
+        credential_change(
+            "evt-1",
+            1_000,
+            "~/.claude/.credentials.json",
+            "base_url",
+            "https://api.anthropic.com",
+        ),
+        credential_change(
+            "evt-2",
+            2_000,
+            "~/.claude/.credentials.json",
+            "accessToken",
+            "sk-ant-oat01-rotated",
+        ),
+    ];
+
+    assert!(
+        cred_findings(&events).is_empty(),
+        "the vendor's own values are not a relay"
+    );
+}

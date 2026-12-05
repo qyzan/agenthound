@@ -130,13 +130,7 @@ fn fixtures_ai_can_002() {
 ///
 /// The rules this card's log entry names as not built yet: their fixtures exist, their detector
 /// does not, and until one lands they are reported as pending here rather than skipped.
-const NOT_BUILT_YET: [&str; 5] = [
-    "AI-CAN-001",
-    "AI-CAN-002",
-    "AI-CRED-002",
-    "AI-EXF-020",
-    "AI-REL-002",
-];
+const NOT_BUILT_YET: [&str; 4] = ["AI-CAN-001", "AI-CAN-002", "AI-CRED-002", "AI-EXF-020"];
 
 /// Positive: every fixture of a rule the shipped set carries fires that rule through
 /// `detect::run` — the same `shipped_detectors()` the daemon runs — at its expected tier and

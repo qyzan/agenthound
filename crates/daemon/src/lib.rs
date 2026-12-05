@@ -76,7 +76,14 @@ const STORED_EXECS_MAX: usize = 512;
 const WATCH_DIRS: [&str; 5] = [".claude", ".codex", ".cursor", ".gemini", ".aider"];
 
 /// Agent settings files the shipped rules name (§1.1), relative to `$HOME`.
-const SETTINGS_FILES: [&str; 2] = [".claude/settings.json", ".codex/config.toml"];
+/// The files the config sensor diffs. The credential files are watched for AI-REL-002 (T-210):
+/// a relay that holds the CLI's token keeps working from there, not from the settings.
+const SETTINGS_FILES: [&str; 4] = [
+    ".claude/settings.json",
+    ".claude/.credentials.json",
+    ".codex/config.toml",
+    ".codex/auth.json",
+];
 
 #[derive(Debug)]
 pub enum RuntimeError {

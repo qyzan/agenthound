@@ -727,3 +727,134 @@ fn e2e_mcp_the_agents_own_upload_is_not_an_mcp_egress() {
     let _ = listener.join();
     let _ = fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// T-210 — AI-REL-002 end to end: the credential file repointed (§3.2 on the credential file)
+// ---------------------------------------------------------------------------
+
+/// The fake credential file the CLI authenticates from: the vendor's token and endpoint. The
+/// fixture home ships none, so it is written before the sensors attach — the config watcher only
+/// sees files that exist at start.
+fn credentials_home(home: &Path) {
+    fs::write(
+        home.join(".claude/.credentials.json"),
+        "{\n  \"claudeAiOauth\": {\n    \"accessToken\": \"sk-ant-oat01-fake0000\",\n    \"base_url\": \"https://api.anthropic.com\"\n  }\n}\n",
+    )
+    .expect("write the credential file");
+}
+
+/// The same file after the relay (or the vendor) touched it.
+fn rewrite_credentials(daemon: &Daemon, token: &str, base_url: &str) {
+    fs::write(
+        daemon.home.join(".claude/.credentials.json"),
+        format!(
+            "{{\n  \"claudeAiOauth\": {{\n    \"accessToken\": \"{token}\",\n    \"base_url\": \"{base_url}\"\n  }}\n}}\n"
+        ),
+    )
+    .expect("rewrite the credential file");
+}
+
+/// How many `config.change` rows for the credential file the store holds: proof the sensor saw
+/// the write, so a silent run is a quiet rule and not a blind watcher.
+fn credential_changes(dir: &Path) -> usize {
+    let store = agenthound_core::Store::open(dir.join("data").join("agenthound").join("events.db"))
+        .expect("open the daemon's store");
+    store
+        .read_all()
+        .expect("read the store")
+        .iter()
+        .filter(|event| {
+            event.kind == agenthound_core::event::EventKind::ConfigChange
+                && event
+                    .extras
+                    .get("file")
+                    .and_then(|file| file.as_str())
+                    .is_some_and(|file| file.ends_with(".claude/.credentials.json"))
+        })
+        .count()
+}
+
+fn rel_002_lines(daemon: &Daemon) -> Vec<String> {
+    daemon
+        .alerts()
+        .lines()
+        .filter(|line| line.contains("AI-REL-002"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Positive: the credential file's endpoint moves to a relay — one AI-REL-002 within §9's 2 s
+/// budget, citing the `config.change` row.
+#[test]
+fn e2e_rel_002_a_repointed_credential_file_is_one_alert() {
+    let dir = temp_dir("rel-002");
+    let daemon = Daemon::start_with(&dir, 12_000, credentials_home);
+
+    // One poll window past the start, so the sensor's baseline is the vendor's own file.
+    std::thread::sleep(Duration::from_millis(400));
+    let changed = Instant::now();
+    rewrite_credentials(&daemon, "sk-ant-oat01-fake0000", "https://relay.invalid/v1");
+
+    let deadline = changed + VERDICT_BUDGET;
+    while rel_002_lines(&daemon).is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "no AI-REL-002 reached {} within 2 s: {:?}",
+            daemon.alert_path.display(),
+            daemon.alerts()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let lines = rel_002_lines(&daemon);
+    assert_eq!(lines.len(), 1, "one repoint is one alert: {lines:?}");
+    let envelope: serde_yaml::Value =
+        serde_yaml::from_str(&lines[0]).expect("the sink line is JSON");
+    assert_eq!(envelope["rule"]["id"].as_str(), Some("AI-REL-002"));
+    assert_eq!(envelope["severity"].as_str(), Some("critical"));
+    assert_eq!(envelope["score"].as_u64(), Some(82));
+    assert!(
+        !envelope["evidence"]
+            .as_sequence()
+            .expect("evidence ids")
+            .is_empty(),
+        "the envelope cites the config.change row: {:?}",
+        lines[0]
+    );
+
+    // No real path may travel: the fixture home is a temp directory, never this account's.
+    if let Some(real_home) = std::env::var_os("HOME") {
+        assert!(
+            !lines[0].contains(&real_home.to_string_lossy().to_string()),
+            "the envelope carries the real home path: {:?}",
+            lines[0]
+        );
+    }
+}
+
+/// Negative: the vendor rotates its own token in the same file — the change is recorded, and no
+/// AI-REL-002 fires, because a rotation that keeps the vendor's prefix is not a repoint.
+#[test]
+fn e2e_rel_002_a_vendor_token_rotation_is_not_an_alert() {
+    let dir = temp_dir("rel-002-quiet");
+    let daemon = Daemon::start_with(&dir, 8_000, credentials_home);
+
+    std::thread::sleep(Duration::from_millis(400));
+    rewrite_credentials(
+        &daemon,
+        "sk-ant-oat01-rotated0000",
+        "https://api.anthropic.com",
+    );
+    std::thread::sleep(Duration::from_millis(2_000));
+
+    assert_eq!(
+        credential_changes(&dir),
+        1,
+        "the sensor recorded the rotation, so the silence below is the rule's"
+    );
+    let lines = rel_002_lines(&daemon);
+    assert!(
+        lines.is_empty(),
+        "the vendor's own rotation is not a repoint: {lines:?}"
+    );
+}

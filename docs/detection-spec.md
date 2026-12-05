@@ -360,7 +360,7 @@ unowned.
 | Rule | Tier | Where defined | Ships |
 |---|---|---|---|
 | AI-REL-001 | D2 | §3.2 shape; `rules/detection/AI-REL-001.toml` + `detect::rules` | v0.1 |
-| AI-REL-002 | D2 | §3.2 shape, credential file instead of config (not shipped yet) | v0.1 |
+| AI-REL-002 | D2 | §3.2 shape, credential file instead of config; `rules/detection/AI-REL-002.toml` + `detect::rules` | v0.1 |
 | AI-EXF-014 | D3 | §3.3 shape; `rules/detection/AI-EXF-014.toml` + `detect::rules` | v0.1 |
 | AI-EXF-020 | D4 | ARCHITECTURE §9.1 signal + the volume modifier in §4 | v0.1 |
 | AI-SUP-003 | D3 | ARCHITECTURE §9.1 signal; `rules/detection/AI-SUP-003.toml` + `detect::rules` | v0.1 |

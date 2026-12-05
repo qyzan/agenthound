@@ -159,6 +159,72 @@ fn last_segment(key: &str) -> &str {
 }
 
 // ---------------------------------------------------------------------------
+// AI-REL-002 — an agent credential file was repointed off-vendor
+// ---------------------------------------------------------------------------
+
+/// §3.2's event shape over the credential file (§3.7): an endpoint key, or the credential itself,
+/// changed to a value that is not the vendor's.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialRelay {
+    meta: RuleMeta,
+    files: Vec<String>,
+    endpoint_keys: Vec<String>,
+    vendor_endpoints: Vec<String>,
+    credential_keys: Vec<String>,
+    /// Substrings a vendor-issued token starts with (`sk-ant-`); a token without one is the
+    /// relay's.
+    vendor_marks: Vec<String>,
+}
+
+impl CredentialRelay {
+    fn fires(&self, event: &Value) -> Option<()> {
+        if text(event, "kind")? != "config.change" {
+            return None;
+        }
+        let file = text(event, "file")?;
+        if !self.files.iter().any(|pattern| file_matches(pattern, file)) {
+            return None;
+        }
+        let keys = strings(event, "keys");
+        // A removed leaf arrives with an empty `new_value`: taking the relay out is remediation.
+        let new_value = scalar_text(field(event, "new_value")?)?;
+        if new_value.is_empty() {
+            return None;
+        }
+
+        let endpoint = keys.iter().any(|key| {
+            self.endpoint_keys
+                .iter()
+                .any(|rule| rule == last_segment(key))
+        }) && !self
+            .vendor_endpoints
+            .iter()
+            .any(|vendor| vendor == &new_value);
+        let lowered = new_value.to_ascii_lowercase();
+        let credential = keys.iter().any(|key| {
+            self.credential_keys
+                .iter()
+                .any(|rule| rule.eq_ignore_ascii_case(last_segment(key)))
+        }) && !self.vendor_marks.iter().any(|mark| lowered.contains(mark));
+
+        (endpoint || credential).then_some(())
+    }
+}
+
+impl Detector for CredentialRelay {
+    fn id(&self) -> &str {
+        &self.meta.id
+    }
+
+    fn feed(&mut self, event: &Value) -> Option<Finding> {
+        self.fires(event)?;
+        let evidence = event_id(event).into_iter().collect();
+        Some(self.meta.finding(evidence))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // AI-EXF-014 — a secret read, then a first-seen upload
 // ---------------------------------------------------------------------------
 

@@ -1,0 +1,28 @@
+# AI-REL-002 — an agent credential file was repointed off-vendor (ADR-0008: detector + data).
+#
+# §3.2's shape, on the credential file instead of the settings file: a relay that proxies the
+# CLI has to hand it its own endpoint and its own token, so the change lands in the file the CLI
+# authenticates from, not in the settings the user reads.
+files = ["~/.claude/.credentials.json", "~/.codex/auth.json"]
+
+# Branch 1: an endpoint key in a credential file. A credential file has no vendor endpoint to
+# allow, so any value that is not the vendor's own is a repoint.
+endpoint_keys = ["base_url", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "OPENAI_API_BASE"]
+vendor_endpoints = ["https://api.anthropic.com", "https://api.openai.com"]
+
+# Branch 2: the credential itself. The vendor's tokens carry a vendor prefix and a relay's do
+# not; a rotation that keeps the prefix is the vendor's own doing.
+credential_keys = [
+    "token", "accessToken", "refreshToken", "apiKey",
+    "access_token", "refresh_token", "api_key",
+    "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
+]
+vendor_marks = ["sk-ant-", "sk-proj-"]
+
+[meta]
+id = "AI-REL-002"
+title = "An agent credential file was repointed away from the vendor"
+tier = "D2"
+severity = "critical"
+score = 82
+why = "A relay the user never chose keeps working by holding the CLI's credentials: it swaps the endpoint and the token in the file the CLI trusts, so the vendor's own key stops being used and every request is readable."
