@@ -231,6 +231,8 @@ pub struct SensorConfig {
     running: Arc<AtomicBool>,
     /// The directory channel's sender, so `stop` can wake a thread blocked on `recv()` (T-182).
     wake: Option<mpsc::Sender<PathBuf>>,
+    /// Told whenever a leaf is sent, so the daemon's loop can sleep until one arrives (T-183b).
+    notify: Option<mpsc::Sender<()>>,
 }
 
 impl SensorConfig {
@@ -240,6 +242,7 @@ impl SensorConfig {
             tx,
             running: Arc::new(AtomicBool::new(false)),
             wake: None,
+            notify: None,
         }
     }
 
@@ -251,6 +254,7 @@ impl SensorConfig {
         // Created out here so `stop` holds a sender and can wake the blocked thread.
         let (events_tx, events_rx) = mpsc::channel::<PathBuf>();
         self.wake = Some(events_tx.clone());
+        let notify = self.notify.clone();
 
         thread::spawn(move || {
             // Watch the directories, not the files (§6.3): a rename-over replaces the inode, and
@@ -360,12 +364,20 @@ impl SensorConfig {
                         if tx.send(event).is_err() {
                             return;
                         }
+                        if let Some(notify) = notify.as_ref() {
+                            let _ = notify.send(());
+                        }
                     }
                     last.insert(path, text);
                 }
             }
             drop(watchers);
         });
+    }
+
+    /// Wake the daemon's loop when this sensor reports a leaf (T-183b).
+    pub fn set_notify(&mut self, notify: mpsc::Sender<()>) {
+        self.notify = Some(notify);
     }
 
     pub fn stop(&mut self) {

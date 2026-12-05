@@ -115,6 +115,8 @@ pub struct SensorProcess {
     tracker: Arc<Mutex<Tracker>>,
     /// Whether a session is open: the loop polls at §6.4's 1 s then, and slowly while IDLE.
     warm: Arc<AtomicBool>,
+    /// Told whenever events are sent, so the daemon's loop can sleep until one arrives (T-183b).
+    notify: Option<mpsc::Sender<()>>,
 }
 
 impl SensorProcess {
@@ -125,12 +127,18 @@ impl SensorProcess {
             running: Arc::new(AtomicBool::new(false)),
             tracker: Arc::new(Mutex::new(Tracker::default())),
             warm: Arc::new(AtomicBool::new(false)),
+            notify: None,
         }
     }
 
     /// Whether the polling loop is running.
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
+    }
+
+    /// Wake the daemon's loop when this sensor sends events (T-183b).
+    pub fn set_notify(&mut self, notify: mpsc::Sender<()>) {
+        self.notify = Some(notify);
     }
 
     /// Tell the loop whether a session is open (§6.4: 1 s while WARM, a slow IDLE poll otherwise).
@@ -152,6 +160,7 @@ impl SensorProcess {
         let tracker = self.tracker.clone();
         let tx = self.tx.clone();
         let warm = self.warm.clone();
+        let notify = self.notify.clone();
 
         thread::spawn(move || {
             // Best effort: an unprivileged daemon gets EPERM and polls procfs instead.
@@ -163,7 +172,12 @@ impl SensorProcess {
                         apply_notification(&tracker, &tx, notification);
                     }
                 }
-                let _ = observe(&tracker, &tx, &read_proc_table());
+                let events = observe(&tracker, &tx, &read_proc_table());
+                if !events.is_empty()
+                    && let Some(notify) = notify.as_ref()
+                {
+                    let _ = notify.send(());
+                }
                 thread::sleep(if warm.load(Ordering::SeqCst) {
                     SAMPLE_INTERVAL
                 } else {

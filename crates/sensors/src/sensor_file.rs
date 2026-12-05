@@ -134,6 +134,8 @@ pub struct SensorFile {
     /// The directory channel's sender, kept so `stop` can wake a thread blocked on `recv()`
     /// (T-182). Without it the loop would have to time out every 100 ms just to see `running`.
     wake: Option<mpsc::Sender<PathBuf>>,
+    /// Told whenever an event is sent, so the daemon's loop can sleep until one arrives (T-183b).
+    notify: Option<mpsc::Sender<()>>,
     /// The watcher thread's tid, recorded inside the thread: the quiet test reads its context
     /// switches from `/proc/self/task/<tid>/status` (T-182).
     tid: Arc<AtomicI32>,
@@ -154,6 +156,7 @@ impl SensorFile {
             tx,
             running: Arc::new(AtomicBool::new(false)),
             wake: None,
+            notify: None,
             tid: Arc::new(AtomicI32::new(0)),
         }
     }
@@ -170,6 +173,7 @@ impl SensorFile {
         let path = self.path.clone();
         let interval_ms = self.interval_ms;
         let tid = Arc::clone(&self.tid);
+        let notify = self.notify.clone();
         // Created out here so `stop` holds a sender of its own and can wake the blocked thread.
         let (events_tx, events_rx) = mpsc::channel::<PathBuf>();
         self.wake = Some(events_tx.clone());
@@ -200,7 +204,14 @@ impl SensorFile {
                     }
                     let file_path = entry.path();
                     if let Some(current) = stamp(&file_path) {
-                        report(&mut watched, interval_ms, &tx, file_path, current);
+                        report(
+                            &mut watched,
+                            interval_ms,
+                            &tx,
+                            file_path,
+                            current,
+                            notify.as_ref(),
+                        );
                     }
                 }
             }
@@ -226,7 +237,14 @@ impl SensorFile {
                 };
                 match watched.get_mut(&event_path) {
                     // A file created after the start, or recreated by a rename-over.
-                    None => report(&mut watched, interval_ms, &tx, event_path, current),
+                    None => report(
+                        &mut watched,
+                        interval_ms,
+                        &tx,
+                        event_path,
+                        current,
+                        notify.as_ref(),
+                    ),
                     Some(known) if known.stamp != current => {
                         // Fold the write into this window either way: a suppressed change must
                         // not be reported later as a fresh one.
@@ -237,6 +255,9 @@ impl SensorFile {
                                 secret_class: classify_file(&event_path),
                                 detected_at: Instant::now(),
                             });
+                            if let Some(notify) = notify.as_ref() {
+                                let _ = notify.send(());
+                            }
                         }
                     }
                     Some(_) => {}
@@ -260,6 +281,11 @@ impl SensorFile {
         self.running.load(Ordering::SeqCst)
     }
 
+    /// Wake the daemon's loop when this sensor sends an event (T-183b).
+    pub fn set_notify(&mut self, notify: mpsc::Sender<()>) {
+        self.notify = Some(notify);
+    }
+
     /// The watcher thread's tid, once it is watching; `0` until then (T-182).
     pub fn thread_id(&self) -> i32 {
         self.tid.load(Ordering::SeqCst)
@@ -275,12 +301,16 @@ fn report(
     tx: &mpsc::Sender<FileEvent>,
     path: PathBuf,
     current: Stamp,
+    notify: Option<&mpsc::Sender<()>>,
 ) {
     let _ = tx.send(FileEvent {
         secret_class: classify_file(&path),
         path: path.clone(),
         detected_at: Instant::now(),
     });
+    if let Some(notify) = notify {
+        let _ = notify.send(());
+    }
     let mut debounce = PathDebounce::new(interval_ms);
     debounce.should_report();
     watched.insert(

@@ -13,8 +13,10 @@
 mod api;
 
 use std::collections::{BTreeMap, HashSet};
+use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicI32;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -261,12 +263,28 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         .cloned()
         .map(|dir| SensorFile::new(dir, file_tx.clone()))
         .collect();
+    // T-183b: the loop sleeps until a sensor reports, a client connects or a deadline passes, so
+    // each sensor is handed a sender that rings a pipe the loop is blocked on. One thread turns
+    // those sends into pipe writes, and the signal handler writes the same pipe.
+    let (wake_tx, wake_rx) = mpsc::channel::<()>();
+    let pipe = wake_pipe();
+    if let Some((_, write_fd)) = pipe {
+        WAKE_FD.store(write_fd, std::sync::atomic::Ordering::SeqCst);
+        std::thread::spawn(move || {
+            while wake_rx.recv().is_ok() {
+                write_wake(write_fd);
+            }
+        });
+    }
     for sensor in &mut files {
+        sensor.set_notify(wake_tx.clone());
         sensor.start();
     }
     let mut process = SensorProcess::new(process_tx);
+    process.set_notify(wake_tx.clone());
     process.start();
     let mut configs = SensorConfig::new(config.config_files.clone(), config_tx);
+    configs.set_notify(wake_tx.clone());
     configs.start();
     // §6.4: network sampling is scoped to the pids this run has seen execute; the sensor starts
     // with an empty set, so an idle run samples nothing.
@@ -359,8 +377,44 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         if stop_requested() || deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             break;
         }
-        // No fixed tick when nothing is open: 250 ms only while a session is warm (T-183).
-        std::thread::sleep(if warm { TICK } else { IDLE_TICK });
+        // T-183b: no fixed tick. A warm session ticks at §6.4's 250 ms, a spool with entries at
+        // 1 s (its retry ladder is due-driven), and otherwise the loop sleeps exactly until the
+        // next digest window closes or `run_for` expires — or until a sensor or client rings it.
+        let timeout = if warm {
+            Some(TICK)
+        } else if !delivery.manager.spool.entries.is_empty()
+            || delivery.manager.spool.delivery_incomplete
+        {
+            Some(IDLE_TICK)
+        } else {
+            let now_mono = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let flush = delivery
+                .manager
+                .config
+                .digest_window_mono
+                .and_then(|window| {
+                    delivery
+                        .manager
+                        .last_digest_mono
+                        .values()
+                        .map(|opened| opened.saturating_add(window))
+                        .min()
+                        .map(|due| Duration::from_millis(due.saturating_sub(now_mono)))
+                });
+            let run_for =
+                deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            match (run_for, flush) {
+                (Some(run_for), Some(flush)) => Some(run_for.min(flush)),
+                (run_for, flush) => run_for.or(flush),
+            }
+        };
+        match (ipc.as_ref(), pipe) {
+            (Some(server), Some((read_fd, _))) => {
+                wait_for_work(server.listener_fd(), read_fd, timeout);
+            }
+            (_, Some((read_fd, _))) => wait_for_work(-1, read_fd, timeout),
+            _ => std::thread::sleep(timeout.unwrap_or(IDLE_TICK)),
+        }
     }
 
     for sensor in &mut files {
@@ -528,6 +582,62 @@ static STOP_HANDLERS: std::sync::Once = std::sync::Once::new();
 /// not allocate, lock or print (signal-safety).
 extern "C" fn on_stop_signal(_signal: libc::c_int) {
     STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+    // A blocked `poll` does not see the flag, so the handler rings the loop's pipe (T-183b).
+    let fd = WAKE_FD.load(std::sync::atomic::Ordering::SeqCst);
+    if fd >= 0 {
+        write_wake(fd);
+    }
+}
+
+/// The wake pipe's write end, so the signal handler can ring the loop (T-183b).
+static WAKE_FD: AtomicI32 = AtomicI32::new(-1);
+
+/// A pipe the loop can block on: sensors and the signal handler write a byte, `poll` wakes.
+fn wake_pipe() -> Option<(RawFd, RawFd)> {
+    let mut fds = [0i32; 2];
+    // SAFETY: `pipe2` writes its two fds into the array it is given, which this call owns.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
+        // Without a pipe the loop sleeps for `timeout` instead: correct, but timer-driven.
+        return None;
+    }
+    Some((fds[0], fds[1]))
+}
+
+/// Ring the loop's pipe. Reachable from a signal handler, so it uses only `write(2)`.
+fn write_wake(fd: RawFd) {
+    let byte = 1u8;
+    // SAFETY: one byte from a local into the pipe this process created.
+    unsafe { libc::write(fd, (&byte as *const u8).cast(), 1) };
+}
+
+/// Block until the socket is readable, a wake byte arrives, or `timeout` passes.
+fn wait_for_work(listener: RawFd, wake: RawFd, timeout: Option<Duration>) {
+    let mut fds = [
+        libc::pollfd {
+            fd: listener,
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: wake,
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    let ms = match timeout {
+        Some(timeout) => i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX),
+        None => -1,
+    };
+    // SAFETY: `poll` reads the array this call owns and writes only its `revents` fields. A
+    // negative listener fd is ignored, so a run without a socket still blocks on the pipe.
+    let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, ms) };
+    if rc > 0 && fds[1].revents != 0 {
+        // Drain the byte so the next wait can block; any further bytes are already drained by the
+        // next iteration's channel reads.
+        let mut buf = [0u8; 64];
+        // SAFETY: reading into a local buffer from the pipe this process created.
+        unsafe { libc::read(wake, buf.as_mut_ptr().cast(), buf.len()) };
+    }
 }
 
 /// Install the handlers once per process: `kill` and `systemctl stop` must end the loop the way

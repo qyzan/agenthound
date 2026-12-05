@@ -285,6 +285,13 @@ impl IpcServer {
         }
     }
 
+    /// The listener's fd, so the run loop can block in `poll(2)` until a client connects and
+    /// still answer without a timer (T-183b).
+    pub fn listener_fd(&self) -> std::os::fd::RawFd {
+        use std::os::fd::AsRawFd;
+        self.listener.as_raw_fd()
+    }
+
     /// Remove the socket and its token file after the loop stops, so the next start is not
     /// refused by a stale socket (T-130).
     pub fn remove_socket(&self) {
