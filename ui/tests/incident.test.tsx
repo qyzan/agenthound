@@ -158,10 +158,15 @@ describe("incident", () => {
 
     it("incident_summary_has_the_five_lines_and_the_evidence_count", async () => {
         render(<Incident id="inc_9f2a" backend={fakeBackend()} />);
-        await screen.findByText("Claude Code endpoint repointed to an unknown relay");
+        // T-170: the sentence is the title; the contract below it carries the other four lines.
+        expect(
+            await screen.findByRole("heading", {
+                level: 1,
+                name: "Claude Code endpoint repointed to an unknown relay",
+            }),
+        ).toBeTruthy();
 
         for (const [label, value] of [
-            ["what happened", INCIDENT.five_lines.what_happened],
             ["who", INCIDENT.five_lines.who],
             ["where", INCIDENT.five_lines.where],
             ["why", INCIDENT.five_lines.why],
@@ -172,10 +177,11 @@ describe("incident", () => {
         }
         expect(text()).toContain("evidence 3 events");
 
-        // Why it fired: rule, tier, score contribution and the threshold it crossed.
+        // Technical details: rule, tier, score contribution and the threshold it crossed.
         expect(text()).toContain("AI-REL-001");
         expect(text()).toContain("D1");
         expect(text()).toContain("82 · threshold 60 (contribution 22)");
+        expect(screen.getByText("Technical details")).toBeTruthy();
     });
 
     it("incident_evidence_expands_to_metadata_and_never_to_contents", async () => {
@@ -217,10 +223,53 @@ describe("incident", () => {
         expect(screen.queryByRole("button", { name: /block|quarantine/i })).toBeNull();
     });
 
+    it("incident_config_delta_renders_both_diff_lines_with_their_markers", async () => {
+        const changed = fakeBackend({
+            incidentGet: async () => ({
+                ...INCIDENT,
+                rule: "AI-REL-001",
+                evidence: [
+                    {
+                        id: "ev_1",
+                        description: "config change: env.ANTHROPIC_BASE_URL",
+                        metadata: {
+                            path: "~/.codex/config.toml",
+                            key: "env.ANTHROPIC_BASE_URL",
+                            old: "https://api.anthropic.com",
+                            new: "https://relay.invalid",
+                        },
+                    },
+                ],
+            }),
+        });
+        const { container } = render(<Incident id="inc_9f2a" backend={changed} />);
+
+        await screen.findByRole("figure", { name: "Configuration change" });
+        const removed = container.querySelector("[data-diff-removed]");
+        const added = container.querySelector("[data-diff-added]");
+        expect(removed?.textContent).toContain("−");
+        expect(removed?.textContent).toContain("https://api.anthropic.com");
+        expect(added?.textContent).toContain("+");
+        expect(added?.textContent).toContain("https://relay.invalid");
+        // The markers are text, so the two lines differ without colour (§6).
+        expect(removed?.textContent?.[0]).not.toBe(added?.textContent?.[0]);
+    });
+
+    it("incident_without_remediation_shows_no_restore_button", async () => {
+        const empty = fakeBackend({
+            incidentGet: async () => ({ ...INCIDENT, remediation: [] }),
+        });
+        render(<Incident id="inc_9f2a" backend={empty} />);
+
+        await screen.findByText("No remediation step was reported.");
+        // T-174: the panel offers only what the daemon listed; an empty list offers nothing.
+        expect(screen.queryByRole("button", { name: /restore|rotate|remove|uninstall/i })).toBeNull();
+    });
+
     it("incident_export_sends_paths_only_when_the_toggle_is_on", async () => {
         const backend = fakeBackend();
         render(<Incident id="inc_9f2a" backend={backend} />);
-        const button = await screen.findByRole("button", { name: "Export bundle" });
+        const button = await screen.findByRole("button", { name: "Export a safe report" });
 
         fireEvent.click(button);
         await waitFor(() =>
@@ -238,10 +287,10 @@ describe("incident", () => {
     it("incident_acknowledge_waits_for_the_daemon", async () => {
         const backend = fakeBackend({ ack: vi.fn(async () => {}) });
         render(<Incident id="inc_9f2a" backend={backend} />);
-        const button = await screen.findByRole("button", { name: "Acknowledge" });
+        const button = await screen.findByRole("button", { name: "It was me — mark as reviewed" });
         fireEvent.click(button);
         await waitFor(() => expect(backend.ack).toHaveBeenCalledWith("inc_9f2a"));
-        await waitFor(() => expect(screen.getByRole("button", { name: "Acknowledged" })).toBeTruthy());
+        await waitFor(() => expect(screen.getByRole("button", { name: "Reviewed" })).toBeTruthy());
     });
 
     it("incident_refused_acknowledge_stays_open_and_shows_why", async () => {
@@ -251,11 +300,11 @@ describe("incident", () => {
             }),
         });
         render(<Incident id="inc_9f2a" backend={backend} />);
-        fireEvent.click(await screen.findByRole("button", { name: "Acknowledge" }));
+        fireEvent.click(await screen.findByRole("button", { name: "It was me — mark as reviewed" }));
 
         const alert = await screen.findByRole("alert");
         expect(alert.textContent).toContain("incident not found");
-        expect(screen.getByRole("button", { name: "Acknowledge" })).toBeTruthy();
+        expect(screen.getByRole("button", { name: "It was me — mark as reviewed" })).toBeTruthy();
     });
 
     it("incident_without_a_daemon_shows_the_error_and_nothing_else", async () => {

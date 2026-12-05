@@ -230,13 +230,14 @@ describe("app incident screen", () => {
         await waitFor(() => expect(text()).toContain("AI-REL-001"));
         expect(text()).toContain("Claude Code endpoint repointed to an unknown relay");
 
-        fireEvent.click(screen.getByRole("button", { name: "Acknowledge" }));
+        // T-170 renamed the panel's actions after the artboard's copy; the calls are the same.
+        fireEvent.click(screen.getByRole("button", { name: "It was me — mark as reviewed" }));
         await waitFor(() => expect(backend.ack).toHaveBeenCalledWith("inc_9f2a"));
-        await screen.findByRole("button", { name: "Acknowledged" });
+        await screen.findByRole("button", { name: "Reviewed" });
 
-        fireEvent.click(screen.getByRole("button", { name: "Snooze 1 h" }));
+        fireEvent.click(screen.getByRole("button", { name: "Remind me in an hour" }));
         await waitFor(() => expect(backend.snooze).toHaveBeenCalledWith("inc_9f2a", 60));
-        await screen.findByRole("button", { name: "Snoozed 1 h" });
+        await screen.findByRole("button", { name: "Reminded for 1 h" });
 
         // Back returns to the timeline, not to an empty screen.
         fireEvent.click(screen.getByRole("button", { name: "Back to timeline" }));

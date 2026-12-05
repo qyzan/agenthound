@@ -541,6 +541,22 @@ fn metadata(event: &Event) -> Value {
     if let Some(path) = &event.path {
         map.insert("path".to_string(), json!(path));
     }
+    // §2.4's diff block reads the change the sensor recorded: one key, its old value and its new
+    // one. The same three fields already drive the restore step (T-174); a change without a delta
+    // (or with one the sensor could not name) carries none of them, and the window then shows no
+    // diff rather than an invented one.
+    if let Some(first) = event
+        .extras
+        .get("delta")
+        .and_then(Value::as_array)
+        .and_then(|delta| delta.first())
+    {
+        for field in ["key", "old", "new"] {
+            if let Some(value) = first.get(field).and_then(Value::as_str) {
+                map.insert(field.to_string(), json!(value));
+            }
+        }
+    }
     Value::Object(map)
 }
 

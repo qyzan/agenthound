@@ -1,18 +1,50 @@
+// `docs/desktop.md` §2.4 in the Calm look (`docs/design/calm/B-Incident-Dark.html`): a severity tag
+// and a title in plain words, "what happened" as the recorded steps, the config delta as a diff,
+// and one action panel. Everything is the daemon's: the title is `five_lines.what_happened`, the
+// steps are its evidence rows, the restore buttons are its `remediation` list. Nothing here blocks
+// anything (ADR-0004).
+
 import React, { useEffect, useState } from "react";
 
+import { Button, Card, SeverityTag, type Tone } from "../components/primitives";
 import { ipcIncident, type IncidentBackend } from "./backend";
-import type { Incident as IncidentRecord, RemediationStep } from "./types";
-
-// `docs/desktop.md` §2.4: Summary (the canonical five lines + evidence count), Why it fired
-// (rule id, tier, score contribution, threshold), Evidence (ids with one-line descriptions,
-// expandable to metadata), Remediation (ordered, reversible: a button or a copyable command),
-// Export (copy-safe bundle, paths and hosts optional). Nothing here blocks anything: prevention
-// stays opt-in (ADR-0004).
+import type { EvidenceItem, Incident as IncidentRecord, RemediationStep } from "./types";
+import "./incident.css";
 
 export interface IncidentProps {
     id: string;
     backend?: IncidentBackend;
     onBack?: () => void;
+}
+
+const TIER_TONE: Record<string, Tone> = { D1: "critical", D2: "high", D3: "warn", D4: "warn" };
+const TIER_WORD: Record<string, string> = {
+    D1: "Critical",
+    D2: "High",
+    D3: "Medium",
+    D4: "Low",
+};
+
+/** The one config change a diff can be drawn from: the sensor's key, old value and new one. */
+interface Delta {
+    key: string;
+    old: string | null;
+    new: string | null;
+    path: string | null;
+}
+
+function deltaOf(evidence: EvidenceItem[]): Delta | null {
+    for (const item of evidence) {
+        const key = item.metadata.key;
+        if (!key) continue;
+        return {
+            key,
+            old: item.metadata.old ?? null,
+            new: item.metadata.new ?? null,
+            path: item.metadata.path ?? item.metadata.file ?? null,
+        };
+    }
+    return null;
 }
 
 export function Incident({ id, backend = ipcIncident, onBack }: IncidentProps) {
@@ -33,12 +65,12 @@ export function Incident({ id, backend = ipcIncident, onBack }: IncidentProps) {
 
     if (error) {
         return (
-            <div style={page}>
-                <h1 style={title}>Incident</h1>
-                <p role="alert" style={{ color: "#dc3545" }}>
+            <div className="ah-incident">
+                <h1 className="ah-incident-title">Incident</h1>
+                <p role="alert" className="ah-banner">
                     Incident unavailable: {error}
                 </p>
-                <p style={{ color: "#666" }}>
+                <p className="ah-muted">
                     Without the daemon there is no incident to show, and none is invented.
                 </p>
             </div>
@@ -47,12 +79,15 @@ export function Incident({ id, backend = ipcIncident, onBack }: IncidentProps) {
 
     if (!incident) {
         return (
-            <div style={page}>
-                <h1 style={title}>Incident</h1>
-                <p>Loading incident…</p>
+            <div className="ah-incident">
+                <h1 className="ah-incident-title">Incident</h1>
+                <p className="ah-muted">Loading incident…</p>
             </div>
         );
     }
+
+    const tone = TIER_TONE[incident.tier] ?? "warn";
+    const delta = deltaOf(incident.evidence);
 
     const ack = async () => {
         try {
@@ -64,7 +99,7 @@ export function Incident({ id, backend = ipcIncident, onBack }: IncidentProps) {
     };
 
     // §2.4: a snooze hides the incident from the badge for a window; `backend.snooze` already
-    // exists, so the screen offers the same hour the menu does.
+    // exists, so the panel offers the same hour the menu does.
     const snooze = async () => {
         try {
             await backend.snooze(incident.id, 60);
@@ -84,103 +119,172 @@ export function Incident({ id, backend = ipcIncident, onBack }: IncidentProps) {
     };
 
     return (
-        <div style={page}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-                <h1 style={title}>{incident.rule}</h1>
-                {onBack && <button onClick={onBack}>Back to timeline</button>}
+        <div className="ah-incident">
+            <header className="ah-incident-header">
+                <div className="ah-incident-heading">
+                    <SeverityTag tone={tone} label={TIER_WORD[incident.tier] ?? incident.tier} />
+                    <h1 className="ah-incident-title">{incident.five_lines.what_happened}</h1>
+                    <p className="ah-muted">
+                        Rule <code>{incident.rule}</code> · incident <code>{incident.id}</code>
+                    </p>
+                </div>
+                {onBack && (
+                    <Button variant="secondary" onClick={onBack}>
+                        Back to timeline
+                    </Button>
+                )}
+            </header>
+
+            <div className="ah-incident-grid">
+                <div className="ah-incident-main">
+                    <Card title="What happened">
+                        <ol className="ah-story" aria-label="What happened, step by step">
+                            {incident.evidence.map(item => (
+                                <li key={item.id} className="ah-story-step">
+                                    <code className="ah-story-id">{item.id}</code>
+                                    <span className="ah-story-dot" aria-hidden="true" />
+                                    <span>{item.description}</span>
+                                </li>
+                            ))}
+                        </ol>
+
+                        {delta && (
+                            <figure className="ah-diff" aria-label="Configuration change">
+                                <figcaption className="ah-diff-title">
+                                    {delta.path ? <code>{delta.path}</code> : "config change"}{" "}
+                                    · <code>{delta.key}</code>
+                                </figcaption>
+                                <div className="ah-diff-line ah-diff-removed" data-diff-removed>
+                                    <span aria-hidden="true">−</span>{" "}
+                                    <span className="ah-diff-text">
+                                        {delta.old === null || delta.old === ""
+                                            ? "(not set before this change)"
+                                            : delta.old}
+                                    </span>
+                                </div>
+                                <div className="ah-diff-line ah-diff-added" data-diff-added>
+                                    <span aria-hidden="true">+</span>{" "}
+                                    <span className="ah-diff-text">
+                                        {delta.new === null || delta.new === ""
+                                            ? "(removed)"
+                                            : delta.new}
+                                    </span>
+                                </div>
+                            </figure>
+                        )}
+
+                        <section aria-label="Summary" className="ah-summary">
+                            <FiveLines incident={incident} />
+                            <div className="ah-muted" style={{ marginTop: "0.5rem" }}>
+                                evidence {incident.evidence.length} events
+                            </div>
+                        </section>
+                    </Card>
+
+                    <Card title="Evidence">
+                        <ul className="ah-evidence-list">
+                            {incident.evidence.map(item => (
+                                <li key={item.id} className="ah-evidence">
+                                    <button
+                                        className="ah-evidence-row"
+                                        aria-expanded={openEvidence === item.id}
+                                        aria-label={`evidence ${item.id}`}
+                                        onClick={() =>
+                                            setOpenEvidence(current =>
+                                                current === item.id ? null : item.id,
+                                            )
+                                        }
+                                    >
+                                        <code>{item.id}</code> — {item.description}
+                                    </button>
+                                    {openEvidence === item.id && (
+                                        <dl className="ah-dl">
+                                            {Object.entries(item.metadata).map(([key, value]) => (
+                                                <React.Fragment key={key}>
+                                                    <dt>{key}</dt>
+                                                    <dd>{value}</dd>
+                                                </React.Fragment>
+                                            ))}
+                                        </dl>
+                                    )}
+                                </li>
+                            ))}
+                        </ul>
+                    </Card>
+
+                    <Card>
+                        <details>
+                            <summary className="ah-technical-summary">Technical details</summary>
+                            <section aria-label="Technical details" className="ah-technical">
+                                <dl className="ah-dl">
+                                    <dt>rule</dt>
+                                    <dd>
+                                        <code>{incident.rule}</code>
+                                    </dd>
+                                    <dt>tier</dt>
+                                    <dd>{incident.tier}</dd>
+                                    <dt>score</dt>
+                                    <dd>
+                                        {incident.score} · threshold {incident.threshold}{" "}
+                                        (contribution{" "}
+                                        {Math.max(0, incident.score - incident.threshold)})
+                                    </dd>
+                                    <dt>evidence</dt>
+                                    <dd>
+                                        {incident.evidence.map(item => item.id).join(", ") ||
+                                            "none reported"}
+                                    </dd>
+                                </dl>
+                            </section>
+                        </details>
+                    </Card>
+
+                    <Card title="Export">
+                        <label className="ah-export-toggle">
+                            <input
+                                type="checkbox"
+                                checked={includePaths}
+                                onChange={event => setIncludePaths(event.target.checked)}
+                            />{" "}
+                            include paths and hosts
+                        </label>
+                        <Button variant="secondary" onClick={exportBundle}>
+                            Export a safe report
+                        </Button>
+                        {exported && <span className="ah-muted"> written to {exported}</span>}
+                    </Card>
+                </div>
+
+                <aside aria-label="Remediation" className="ah-action-panel">
+                    <h2 className="ah-card-title">What to do</h2>
+                    <p className="ah-muted">Did you change this yourself? If not, undo it.</p>
+                    {incident.remediation.length === 0 ? (
+                        <p className="ah-muted">No remediation step was reported.</p>
+                    ) : (
+                        <ol className="ah-remediation">
+                            {incident.remediation.map((step, index) => (
+                                <RemediationRow key={`${step.action}-${index}`} step={step} />
+                            ))}
+                        </ol>
+                    )}
+                    <Button
+                        variant="primary"
+                        onClick={ack}
+                        disabled={incident.acknowledged}
+                    >
+                        {incident.acknowledged ? "Reviewed" : "It was me — mark as reviewed"}
+                    </Button>
+                    <Button variant="secondary" onClick={snooze} disabled={snoozed}>
+                        {snoozed ? "Reminded for 1 h" : "Remind me in an hour"}
+                    </Button>
+                    <p className="ah-muted">
+                        Every step is reversible and user-run; nothing here blocks or quarantines.
+                    </p>
+                </aside>
             </div>
 
-            <section aria-label="Summary" style={block}>
-                <h2 style={blockTitle}>Summary</h2>
-                <FiveLines incident={incident} />
-                <div style={{ fontSize: "0.85rem", color: "#555", marginTop: "0.5rem" }}>
-                    evidence {incident.evidence.length} events
-                </div>
-                <div style={{ marginTop: "0.5rem", display: "flex", gap: "0.5rem" }}>
-                    <button onClick={ack} disabled={incident.acknowledged}>
-                        {incident.acknowledged ? "Acknowledged" : "Acknowledge"}
-                    </button>
-                    <button onClick={snooze} disabled={snoozed}>
-                        {snoozed ? "Snoozed 1 h" : "Snooze 1 h"}
-                    </button>
-                </div>
-            </section>
-
-            <section aria-label="Why it fired" style={block}>
-                <h2 style={blockTitle}>Why it fired</h2>
-                <dl style={dl}>
-                    <dt>rule</dt>
-                    <dd>
-                        <code>{incident.rule}</code>
-                    </dd>
-                    <dt>tier</dt>
-                    <dd>{incident.tier}</dd>
-                    <dt>score</dt>
-                    <dd>
-                        {incident.score} · threshold {incident.threshold} (contribution{" "}
-                        {Math.max(0, incident.score - incident.threshold)})
-                    </dd>
-                </dl>
-            </section>
-
-            <section aria-label="Evidence" style={block}>
-                <h2 style={blockTitle}>Evidence</h2>
-                <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
-                    {incident.evidence.map(item => (
-                        <li key={item.id} style={{ borderBottom: "1px solid #e9ecef", padding: "0.25rem 0" }}>
-                            <button
-                                aria-expanded={openEvidence === item.id}
-                                aria-label={`evidence ${item.id}`}
-                                onClick={() =>
-                                    setOpenEvidence(current => (current === item.id ? null : item.id))
-                                }
-                                style={{ background: "none", border: "none", cursor: "pointer", textAlign: "left" }}
-                            >
-                                <code>{item.id}</code> — {item.description}
-                            </button>
-                            {openEvidence === item.id && (
-                                <dl style={dl}>
-                                    {Object.entries(item.metadata).map(([key, value]) => (
-                                        <React.Fragment key={key}>
-                                            <dt>{key}</dt>
-                                            <dd>{value}</dd>
-                                        </React.Fragment>
-                                    ))}
-                                </dl>
-                            )}
-                        </li>
-                    ))}
-                </ul>
-            </section>
-
-            <section aria-label="Remediation" style={block}>
-                <h2 style={blockTitle}>Remediation</h2>
-                <ol style={{ paddingLeft: "1.25rem" }}>
-                    {incident.remediation.map((step, index) => (
-                        <RemediationRow key={`${step.action}-${index}`} step={step} />
-                    ))}
-                </ol>
-                <p style={{ fontSize: "0.8rem", color: "#666" }}>
-                    Every step is reversible and user-run; nothing here blocks or quarantines.
-                </p>
-            </section>
-
-            <section aria-label="Export" style={block}>
-                <h2 style={blockTitle}>Export</h2>
-                <label style={{ display: "block", marginBottom: "0.5rem", fontSize: "0.85rem" }}>
-                    <input
-                        type="checkbox"
-                        checked={includePaths}
-                        onChange={event => setIncludePaths(event.target.checked)}
-                    />{" "}
-                    include paths and hosts
-                </label>
-                <button onClick={exportBundle}>Export bundle</button>
-                {exported && <span style={{ marginLeft: "0.5rem" }}>written to {exported}</span>}
-            </section>
-
             {actionError && (
-                <p role="alert" style={{ color: "#dc3545" }}>
+                <p role="alert" className="ah-banner">
                     {actionError}
                 </p>
             )}
@@ -189,15 +293,15 @@ export function Incident({ id, backend = ipcIncident, onBack }: IncidentProps) {
 }
 
 function FiveLines({ incident }: { incident: IncidentRecord }) {
+    // `what_happened` is the screen's title, so the contract repeats only the other four lines.
     const lines: { key: keyof IncidentRecord["five_lines"]; label: string }[] = [
-        { key: "what_happened", label: "what happened" },
         { key: "who", label: "who" },
         { key: "where", label: "where" },
         { key: "why", label: "why" },
         { key: "do_next", label: "next" },
     ];
     return (
-        <dl style={dl}>
+        <dl className="ah-dl">
             {lines.map(line => (
                 <React.Fragment key={line.key}>
                     <dt>{line.label}</dt>
@@ -224,40 +328,25 @@ function RemediationRow({ step }: { step: RemediationStep }) {
     };
 
     return (
-        <li style={{ marginBottom: "0.5rem", fontSize: "0.85rem" }}>
+        <li className="ah-remediation-step">
             <div>
                 <strong>{step.action}</strong> — {step.label}
             </div>
-            <code style={{ fontSize: "0.8rem" }}>{step.target}</code>
+            <code className="ah-muted">{step.target}</code>
             {step.command && (
-                <div>
-                    <code data-command style={{ fontSize: "0.8rem" }}>
-                        {step.command}
-                    </code>{" "}
-                    <button aria-label={`copy ${step.action} command`} onClick={copy}>
+                <div className="ah-command">
+                    <code data-command>{step.command}</code>{" "}
+                    <Button
+                        variant="quiet"
+                        aria-label={`copy ${step.action} command`}
+                        onClick={copy}
+                    >
                         Copy command
-                    </button>
+                    </Button>
                     {copied && <span role="status"> copied</span>}
-                    {failed && <span style={{ color: "#dc3545" }}> copy failed</span>}
+                    {failed && <span className="ah-banner"> copy failed</span>}
                 </div>
             )}
         </li>
     );
 }
-
-const page: React.CSSProperties = { padding: "2rem", fontFamily: "system-ui", maxWidth: "760px", margin: "0 auto" };
-const title: React.CSSProperties = { fontSize: "1.5rem", marginBottom: "1rem" };
-const block: React.CSSProperties = { marginBottom: "1.75rem" };
-const blockTitle: React.CSSProperties = {
-    fontSize: "1.05rem",
-    borderBottom: "1px solid #dee2e6",
-    paddingBottom: "0.25rem",
-    marginBottom: "0.5rem",
-};
-const dl: React.CSSProperties = {
-    display: "grid",
-    gridTemplateColumns: "max-content 1fr",
-    gap: "0.25rem 1rem",
-    margin: 0,
-    fontSize: "0.85rem",
-};

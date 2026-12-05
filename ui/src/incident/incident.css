@@ -1,0 +1,210 @@
+/* Incident in the Calm look (`docs/design/calm/B-Incident-Dark.html`): severity tag and title, the
+ * recorded steps, the config diff, one action panel. `--ah-*` only. */
+
+.ah-incident {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+}
+
+.ah-incident-header {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    align-items: flex-start;
+    justify-content: space-between;
+}
+
+.ah-incident-heading {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    align-items: flex-start;
+    min-width: 0;
+}
+
+.ah-incident-title {
+    margin: 0;
+    font-family: var(--ah-font-heading);
+    font-size: 2rem;
+    line-height: 1.2;
+    letter-spacing: -0.015em;
+    color: var(--ah-text);
+}
+
+.ah-incident-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(18rem, 1fr);
+    gap: 1.5rem;
+    align-items: start;
+}
+
+@media (max-width: 60rem) {
+    .ah-incident-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+.ah-incident-main {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+    min-width: 0;
+}
+
+.ah-story {
+    list-style: none;
+    margin: 0 0 1rem;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.ah-story-step {
+    display: grid;
+    grid-template-columns: max-content 0.75rem minmax(0, 1fr);
+    align-items: baseline;
+    gap: 0.75rem;
+    font-size: 0.95rem;
+}
+
+.ah-story-id {
+    font-size: 0.85rem;
+    color: var(--ah-text-secondary);
+    font-variant-numeric: tabular-nums;
+}
+
+.ah-story-dot {
+    width: 0.75rem;
+    height: 0.75rem;
+    border-radius: var(--ah-radius-pill);
+    background: var(--ah-critical-icon);
+    align-self: center;
+}
+
+.ah-diff {
+    margin: 0 0 1rem;
+    border: 1px solid var(--ah-border);
+    border-radius: var(--ah-radius-md);
+    overflow: hidden;
+    font-family: var(--ah-font-mono);
+    font-size: 0.82rem;
+}
+
+.ah-diff-title {
+    padding: 0.4rem 0.75rem;
+    background: var(--ah-raised);
+    color: var(--ah-text-secondary);
+    font-family: var(--ah-font-body);
+    font-size: 0.78rem;
+}
+
+.ah-diff-line {
+    padding: 0.4rem 0.75rem;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.ah-diff-removed {
+    background: var(--ah-diff-removed-bg);
+    color: var(--ah-diff-removed-text);
+}
+
+.ah-diff-added {
+    background: var(--ah-diff-added-bg);
+    color: var(--ah-diff-added-text);
+}
+
+.ah-diff-text {
+    color: inherit;
+}
+
+.ah-summary .ah-dl {
+    margin-top: 0.5rem;
+}
+
+.ah-dl {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 0.25rem 1rem;
+    margin: 0;
+    font-size: 0.85rem;
+}
+
+.ah-evidence-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
+
+.ah-evidence {
+    border-bottom: 1px solid var(--ah-border);
+    padding: 0.25rem 0;
+}
+
+.ah-evidence-row {
+    background: none;
+    border: none;
+    color: var(--ah-text);
+    cursor: pointer;
+    text-align: left;
+    font: inherit;
+    font-size: 0.9rem;
+    padding: 0.25rem 0;
+}
+
+.ah-technical-summary {
+    cursor: pointer;
+    font-weight: 600;
+    color: var(--ah-text-secondary);
+}
+
+.ah-technical {
+    margin-top: 0.75rem;
+}
+
+.ah-export-toggle {
+    display: block;
+    margin-bottom: 0.75rem;
+    font-size: 0.85rem;
+    color: var(--ah-text-secondary);
+}
+
+.ah-action-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 1.5rem;
+    border: 1px solid var(--ah-border);
+    border-radius: var(--ah-radius-xl);
+    background: var(--ah-surface);
+}
+
+.ah-remediation {
+    margin: 0;
+    padding-left: 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    font-size: 0.85rem;
+}
+
+.ah-remediation-step {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.ah-command {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    font-size: 0.8rem;
+}
+
+.ah-incident .ah-muted {
+    font-size: 0.875rem;
+    color: var(--ah-text-secondary);
+}

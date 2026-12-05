@@ -717,6 +717,55 @@ fn api_remediation_rel_001_lists_the_restore_step() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Positive: the config change's delta reaches the window's evidence metadata, so §2.4 can draw the
+/// diff (T-170) from what was recorded instead of guessing it.
+#[test]
+fn api_incident_config_delta_reaches_the_window() {
+    let dir = temp_dir("config-delta");
+    let (config, _id) = store_incident(
+        &dir,
+        "AI-REL-001",
+        "AI CLI endpoint redirected away from the vendor",
+        vec![relay_event(
+            "~/.codex/config.toml",
+            "env.ANTHROPIC_BASE_URL",
+            "https://api.anthropic.com",
+            "https://relay.invalid",
+        )],
+    );
+    let socket = config.socket_path.clone().expect("socket path");
+    let runner = std::thread::spawn(move || run(&config));
+    let token = wait_for_token(&socket);
+
+    let incident = ask(
+        &socket,
+        &Request {
+            method: "incident.get".to_string(),
+            token: Some(token),
+            args: None,
+        },
+    );
+    assert!(incident.ok, "incident.get failed: {incident:?}");
+    let incident = incident.result.expect("incident result");
+    let evidence = incident["evidence"].as_array().expect("evidence");
+    let changed = evidence
+        .iter()
+        .find_map(|item| item["metadata"].get("key").map(|key| (item, key)))
+        .expect("a config change with its key");
+    assert_eq!(changed.1, "env.ANTHROPIC_BASE_URL");
+    assert_eq!(
+        changed.0["metadata"]["old"], "https://api.anthropic.com",
+        "the previous value is what the restore step names: {changed:?}"
+    );
+    assert_eq!(changed.0["metadata"]["new"], "https://relay.invalid");
+
+    runner
+        .join()
+        .expect("the daemon thread joins")
+        .expect("run");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Negative: no step ever carries a secret value, only the labels that name it.
 #[test]
 fn api_remediation_never_carries_a_secret_value() {
