@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-211 done — AI-CRED-002 fires when the agent's login is read with no session behind it; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 154/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-212 done — AI-EXF-020 fires when a family's one-destination upload passes 3× its p90 and 50 MB; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 155/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-212 | AI-EXF-020 (D4, whole-repo upload): one session's `bytes_out` to one destination exceeds 3× that family's p90 (§4's volume modifier) and 50 MB | S | todo |
+| T-213 | The canary sensor runs from `canary.tokens` and AI-CAN-001 (D1, §3.5) fires: touching a planted marker file → `canary.touch` (channel `file`) → finding at score 100 | M | todo |
 
 ## Next
 
-1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B done (T-185–T-188) → C exfil (T-200 ✓, T-201 ✓, T-202 ✓, T-203 ✓, T-204 ⚠️, T-205 ✓, T-206 ✓, T-207 ✓, T-208 ✓, T-209 ✓, T-210 ✓, T-211 ✓, T-212) → D v0.1 rules (T-209–T-216) → E anti-FP (T-191, T-217–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
+1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B done (T-185–T-188) → C exfil (T-200 ✓, T-201 ✓, T-202 ✓, T-203 ✓, T-204 ⚠️, T-205 ✓, T-206 ✓, T-207 ✓, T-208 ✓, T-209 ✓, T-210 ✓, T-211 ✓, T-212 ✓, T-213) → D v0.1 rules (T-209–T-216) → E anti-FP (T-191, T-217–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
 2. The user's decisions are in backlog.md's M6.10 intro (`main` = T-182, IDLE gating kept with T-186/T-187, unprivileged-first reads, preset = depth/permission profile); do not reopen them.
 
 ## Blocked
@@ -28,10 +28,10 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-212 | detect: AI-EXF-020 — one `net.egress` at ≥ 50 MB and > 3× the family's own p90 (`BaselineProfile` samples, in-process until learn mode) is a D4/45 timeline row; no destination state, no new dependency | 2026-12-05 |
 | T-204 | sensors+daemon: capabilities are probed at start, `CAP_NET_ADMIN` selects the proc connector over the 5 s procfs walk, and `doctor.report` names the sources in use; ⚠️ the `CAP_SYS_ADMIN` fanotify reader (`reader: pid`) is not built | 2026-12-05 |
 | T-203 | daemon: a separate watcher on `~/.aws`, `~/.ssh`, `~/.config/gcloud`, `~/.docker`, `~/.kube`, `~/.netrc` and a project's `.env*` reports *reads* as `file.read` with `class` and `reader: session`, only while a session is open; it never opens a file | 2026-12-05 |
 | T-201 | daemon: an observed connection becomes one `net.egress` row on close or at episode end — `dst`, `bytes_out`/`bytes_in` from `sock_diag` `tcp_info`, `duration_ms`, agent family; `drain_net` stores them, the sampler walks only an agent's line | 2026-12-05 |
-| T-200 | daemon: `proc.exec` carries `proc.agent.family` from the registry's `binaries`, inherited through the pid line; no agent ancestor, no family | 2026-12-05 |
 
 ## Facts a resuming agent needs
 

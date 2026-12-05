@@ -1,0 +1,20 @@
+# AI-EXF-020 — an agent uploaded a whole repository (ADR-0008: detector + data).
+#
+# ARCHITECTURE §9.1's whole-repo upload: an agent's ordinary request is kilobytes, so one
+# destination taking tens of megabytes in one session is a different act. The rule needs the
+# family's own scale, and the profile it reads is `detect::baseline`'s — the learn-mode profile
+# T-221 will persist; until then the detector accumulates the family's samples in-process.
+min_bytes_out = 50000000
+# §4's volume modifier: "egress > 3× the session's p90 for that agent".
+baseline_multiple = 3
+# Enough samples for a p90 to mean something, and no more: the detector runs for the life of
+# the process.
+max_samples = 4096
+
+[meta]
+id = "AI-EXF-020"
+title = "An agent uploaded far more than its own traffic to one destination"
+tier = "D4"
+severity = "info"
+score = 45
+why = "A coding session sends kilobytes; tens of megabytes to one destination is a repository going out, and the user never sees it in the transcript."

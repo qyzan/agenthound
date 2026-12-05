@@ -225,6 +225,73 @@ impl Detector for CredentialRelay {
 }
 
 // ---------------------------------------------------------------------------
+// AI-EXF-020 — an agent uploaded a whole repository
+// ---------------------------------------------------------------------------
+
+/// §4's volume anomaly as a rule: one `net.egress` over `min_bytes_out`, at more than
+/// `baseline_multiple` times the family's own p90 (§9.1's whole-repo upload).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeUpload {
+    meta: RuleMeta,
+    min_bytes_out: u64,
+    baseline_multiple: u64,
+    /// How many samples of a family's egress the p90 keeps.
+    max_samples: usize,
+    /// The families seen so far, with the volumes they have sent: `detect::baseline`'s profile,
+    /// held in-process until learn mode persists one (T-221).
+    #[serde(skip)]
+    profiles: std::collections::HashMap<String, crate::baseline::BaselineProfile>,
+}
+
+impl VolumeUpload {
+    /// The p90 of the family's egress volumes before this event, as §4's modifier reads it.
+    fn p90(&self, family: &str) -> Option<u64> {
+        let samples = &self.profiles.get(family)?.egress_volume_samples;
+        if samples.is_empty() {
+            return None;
+        }
+        let mut sorted = samples.clone();
+        sorted.sort_unstable();
+        let index = (((sorted.len() as f64) * 0.9).ceil() as usize).min(sorted.len() - 1);
+        Some(sorted[index])
+    }
+}
+
+impl Detector for VolumeUpload {
+    fn id(&self) -> &str {
+        &self.meta.id
+    }
+
+    fn feed(&mut self, event: &Value) -> Option<Finding> {
+        if text(event, "kind")? != "net.egress" {
+            return None;
+        }
+        // §2: an upload belongs to a family or it is not the agent's traffic at all.
+        let family = text(event, "proc.agent.family")?.to_string();
+        let bytes = number(event, "bytes_out")?;
+        let baseline = self.p90(&family).unwrap_or(0);
+        let finding = (bytes >= self.min_bytes_out
+            && bytes > baseline.saturating_mul(self.baseline_multiple))
+        .then(|| {
+            let evidence = event_id(event).into_iter().collect();
+            self.meta.finding(evidence)
+        });
+
+        let profile = self
+            .profiles
+            .entry(family)
+            .or_insert_with(crate::baseline::BaselineProfile::new);
+        if profile.egress_volume_samples.len() >= self.max_samples {
+            profile.egress_volume_samples.remove(0);
+        }
+        profile.observe_event(None, Some(bytes), None);
+
+        finding
+    }
+}
+
+// ---------------------------------------------------------------------------
 // AI-CRED-002 — a process outside the agent read its credentials
 // ---------------------------------------------------------------------------
 

@@ -1,6 +1,6 @@
 //! The detection entry point: an event stream in, findings out.
 //!
-//! The shipped set is six detectors (`crate::rules`, ADR-0008), fed every stored event in
+//! The shipped set is seven detectors (`crate::rules`, ADR-0008), fed every stored event in
 //! stream order. Every firing is its own finding (T-150): merging firings of one rule would
 //! hand the alert layer one incident whose evidence keeps growing, and a second relay in
 //! another file would reuse the first incident's id (`detection-spec.md` §6).
@@ -9,16 +9,17 @@ use serde_yaml::Value;
 
 use crate::rules::{
     AgentEgress, ConfigRelay, CredentialRelay, CredentialStranger, Detector, PostinstallHarvest,
-    SecretThenEgress,
+    SecretThenEgress, VolumeUpload,
 };
 
 /// The shipped rule data (`rules/detection/*.toml`).
 ///
 /// Embedded rather than read from disk: the daemon has no rule-bundle path yet
 /// (`detection-spec.md` §8 step 6), so the four v0.1 rules travel with the code that ships them.
-const SHIPPED_DATA: [&str; 6] = [
+const SHIPPED_DATA: [&str; 7] = [
     include_str!("../../../rules/detection/AI-CRED-002.toml"),
     include_str!("../../../rules/detection/AI-EXF-014.toml"),
+    include_str!("../../../rules/detection/AI-EXF-020.toml"),
     include_str!("../../../rules/detection/AI-MCP-001.toml"),
     include_str!("../../../rules/detection/AI-REL-001.toml"),
     include_str!("../../../rules/detection/AI-REL-002.toml"),
@@ -31,10 +32,11 @@ pub fn shipped_detectors() -> Vec<Box<dyn Detector>> {
     vec![
         Box::new(parse_data::<CredentialStranger>(SHIPPED_DATA[0])),
         Box::new(parse_data::<SecretThenEgress>(SHIPPED_DATA[1])),
-        Box::new(parse_data::<AgentEgress>(SHIPPED_DATA[2])),
-        Box::new(parse_data::<ConfigRelay>(SHIPPED_DATA[3])),
-        Box::new(parse_data::<CredentialRelay>(SHIPPED_DATA[4])),
-        Box::new(parse_data::<PostinstallHarvest>(SHIPPED_DATA[5])),
+        Box::new(parse_data::<VolumeUpload>(SHIPPED_DATA[2])),
+        Box::new(parse_data::<AgentEgress>(SHIPPED_DATA[3])),
+        Box::new(parse_data::<ConfigRelay>(SHIPPED_DATA[4])),
+        Box::new(parse_data::<CredentialRelay>(SHIPPED_DATA[5])),
+        Box::new(parse_data::<PostinstallHarvest>(SHIPPED_DATA[6])),
     ]
 }
 

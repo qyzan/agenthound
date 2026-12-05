@@ -55,6 +55,7 @@ struct Daemon {
     child: Child,
     home: PathBuf,
     alert_path: PathBuf,
+    socket: PathBuf,
 }
 
 impl Daemon {
@@ -116,6 +117,7 @@ impl Daemon {
             child,
             home,
             alert_path: data.join("agenthound").join("alerts.jsonl"),
+            socket,
         }
     }
 
@@ -131,6 +133,22 @@ impl Daemon {
 
     fn alerts(&self) -> String {
         fs::read_to_string(&self.alert_path).unwrap_or_default()
+    }
+
+    /// The timeline, over the socket the daemon published (T-212: §4 keeps an info finding out
+    /// of the toast path, so the timeline is where it is).
+    fn episodes(&self) -> Vec<serde_json::Value> {
+        let request = agenthound_core::ipc::Request::new(
+            "timeline.query",
+            agenthound_core::ipc::read_token(&self.socket),
+        );
+        let response = agenthound_core::ipc::request(&self.socket, &request)
+            .expect("ask the daemon for its timeline");
+        assert!(response.ok, "timeline.query failed: {response:?}");
+        response
+            .result
+            .and_then(|result| result.as_array().cloned())
+            .unwrap_or_default()
     }
 }
 
@@ -1014,4 +1032,142 @@ fn e2e_cred_the_agents_own_read_in_its_session_is_not_an_alert() {
 
     let _ = child.kill();
     let _ = child.wait();
+}
+
+// ---------------------------------------------------------------------------
+// T-212 — AI-EXF-020 end to end: a whole repository on the wire (§4's volume anomaly)
+// ---------------------------------------------------------------------------
+
+/// `bytes` to the listener from a session, then a hold long enough for a 250 ms sampler.
+fn volume_script(port: u16, bytes: u64) -> String {
+    format!(
+        "python3 -c 'import socket,time;s=socket.create_connection((\"127.0.0.1\",{port}));s.sendall(b\"x\"*{bytes});time.sleep(2);s.close()'"
+    )
+}
+
+/// The timeline's episodes for one rule: an info-level finding is a timeline row (§4), not a
+/// toast, so `alerts.jsonl` is the wrong place to look for it.
+fn episodes_of(daemon: &Daemon, rule: &str) -> Vec<serde_json::Value> {
+    let prefix = format!("{rule}:");
+    daemon
+        .episodes()
+        .into_iter()
+        .filter(|row| {
+            row["episode"]["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with(&prefix))
+        })
+        .collect()
+}
+
+/// Positive: a session sends 60 MB to one destination — one AI-EXF-020 episode, D4/45, and the
+/// listener counted the bytes.
+#[test]
+fn e2e_exf_020_a_whole_repository_upload_is_one_alert() {
+    let _serial = UPLOAD_TESTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = temp_dir("exf-020");
+    let (port, received, listener) = listener();
+    let daemon = Daemon::start_with(&dir, 34_000, secret_home);
+    let agent = shell(&dir, "claude");
+    // §6.7's dwell first, then the upload a coding session never makes.
+    let script = format!(
+        "sleep 7; {}; sleep 24; true",
+        volume_script(port, 60_000_000)
+    );
+    let mut child = spawn_retrying(
+        Command::new(&agent)
+            .args(["-c", &script])
+            .env("HOME", &daemon.home)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(26);
+    while episodes_of(&daemon, "AI-EXF-020").is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "no AI-EXF-020 episode on the timeline: {:?}",
+            daemon.episodes()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+
+    let episodes = episodes_of(&daemon, "AI-EXF-020");
+    assert_eq!(episodes.len(), 1, "one upload is one episode: {episodes:?}");
+    let episode = &episodes[0]["episode"];
+    assert_eq!(episode["tier"].as_str(), Some("D4"));
+    assert_eq!(episode["score"].as_u64(), Some(45));
+    assert_eq!(episode["severity"].as_str(), Some("info"));
+    assert_eq!(
+        episode["agent"].as_str(),
+        Some("claude-code"),
+        "the row is the family's own egress: {episode:?}"
+    );
+    assert_ne!(
+        episode["join"]["read"].as_str(),
+        Some("-"),
+        "the episode points at the egress row it cites: {episode:?}"
+    );
+    assert!(
+        episode["title"]
+            .as_str()
+            .is_some_and(|title| !title.is_empty()),
+        "a timeline row carries the rule's title: {episode:?}"
+    );
+    assert_eq!(
+        received.load(std::sync::atomic::Ordering::SeqCst),
+        60_000_000,
+        "the bytes really reached the listener"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = listener.join();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Negative: the same session sends 4 KB — the egress is recorded, and no AI-EXF-020 fires.
+#[test]
+fn e2e_exf_020_a_normal_upload_is_not_an_alert() {
+    let _serial = UPLOAD_TESTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = temp_dir("exf-020-quiet");
+    let (port, received, listener) = listener();
+    let daemon = Daemon::start_with(&dir, 26_000, secret_home);
+    let agent = shell(&dir, "claude");
+    let script = format!("sleep 7; {}; sleep 16; true", volume_script(port, 4_096));
+    let mut child = spawn_retrying(
+        Command::new(&agent)
+            .args(["-c", &script])
+            .env("HOME", &daemon.home)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+
+    std::thread::sleep(Duration::from_secs(14));
+
+    assert_eq!(
+        received.load(std::sync::atomic::Ordering::SeqCst),
+        4_096,
+        "the upload really happened"
+    );
+    let egress = rows_of(&dir, agenthound_core::event::EventKind::NetEgress);
+    assert!(
+        !egress.is_empty(),
+        "the sampler saw the socket, so the silence below is the rule's"
+    );
+    let episodes = episodes_of(&daemon, "AI-EXF-020");
+    assert!(
+        episodes.is_empty(),
+        "kilobytes are not a whole-repo upload: {episodes:?}"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = listener.join();
+    let _ = fs::remove_dir_all(&dir);
 }

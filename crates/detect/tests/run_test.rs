@@ -394,3 +394,56 @@ fn run_cred_002_ignores_an_agent_read_and_another_class() {
         "the agent's own read, and a cloud key, are not the infostealer"
     );
 }
+
+// ---------------------------------------------------------------------------
+// AI-EXF-020 — an agent uploaded a whole repository (T-212, §4's volume anomaly)
+// ---------------------------------------------------------------------------
+
+/// One `net.egress` from a family, as the net sensor stores it.
+fn family_egress(id: &str, mono: u64, bytes_out: u64) -> serde_yaml::Value {
+    serde_yaml::from_str(&format!(
+        "kind: net.egress\nid: {id}\nmono: {mono}\nproc:\n  pid: 4242\n  agent:\n    family: claude-code\ndst: 203.0.113.9:443\nbytes_out: {bytes_out}\nbytes_in: 512\ndst_first_seen: true\n"
+    ))
+    .expect("a net.egress event")
+}
+
+fn exf_020_findings(events: &[serde_yaml::Value]) -> Vec<detect::Finding> {
+    run(events)
+        .into_iter()
+        .filter(|finding| finding.rule == "AI-EXF-020")
+        .collect()
+}
+
+/// Positive: 60 MB to one destination, with no history to call it typical — one AI-EXF-020 at
+/// D4/45.
+#[test]
+fn run_exf_020_fires_on_a_whole_repository_upload() {
+    let events = [family_egress("evt-1", 1_000, 60_000_000)];
+
+    let findings = exf_020_findings(&events);
+
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].evidence, vec!["evt-1".to_string()]);
+    assert_eq!((findings[0].tier.as_str(), findings[0].score), ("D4", 45));
+}
+
+/// Negative: a normal session's kilobytes, and the 3× term — a family whose own p90 is 30 MB
+/// (under the 50 MB floor, so those uploads are not findings) can send 60 MB without tripping
+/// the rule, because that is not three times its usual traffic.
+#[test]
+fn run_exf_020_ignores_normal_traffic_and_a_typical_large_upload() {
+    let mut events = vec![family_egress("evt-1", 1_000, 4_096)];
+    for index in 0..9u64 {
+        events.push(family_egress(
+            &format!("evt-a{index}"),
+            2_000 + index,
+            30_000_000,
+        ));
+    }
+    events.push(family_egress("evt-last", 9_000, 60_000_000));
+
+    assert!(
+        exf_020_findings(&events).is_empty(),
+        "the family's usual volume is not a whole-repo upload"
+    );
+}

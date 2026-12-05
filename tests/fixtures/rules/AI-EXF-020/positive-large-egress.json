@@ -19,7 +19,7 @@
         "agent": { "family": "claude-code", "version": "2.1.292", "surface": "cli" }
       },
       "dst": { "ip": "203.0.113.9", "port": 443, "sni": "api.relay.example" },
-      "bytes_out": 5000000,
+      "bytes_out": 60000000,
       "bytes_in": 512,
       "dst_first_seen": true
     }
