@@ -25,8 +25,8 @@ use agenthound_core::ipc::{IpcConnection, Request, Response, handle_request_with
 
 use agenthound_core::settings::{Document, Settings, Sink, config_path};
 use agenthound_core::{
-    Event, EventKind, Fidelity, Incident, IpcServer, Proc, Sensor, Status, Store, StoreError,
-    Triage,
+    Event, EventKind, Fidelity, Incident, IpcServer, Proc, ProcAgent, Sensor, Status, Store,
+    StoreError, Triage,
 };
 use alert::{
     AgentInfo, AlertEnvelope, AlertSink, BoundedSpool, Confidence, DeliveryLoop, DeliveryStatus,
@@ -320,7 +320,9 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     let mut stored_execs: VecDeque<(u32, u64)> = VecDeque::new();
     // The sampler is told only when its set actually changes: every call pings the sensor awake.
     let mut sampled: Vec<u32> = Vec::new();
-    let agent_binaries = agent_binaries();
+    // T-200: the registry's `comm` → family map also gives the binary set the session uses.
+    let agent_families = agent_families();
+    let agent_binaries: HashSet<String> = agent_families.keys().cloned().collect();
     // T-187: an agent that was already running is past its dwell, not invisible.
     note_baseline_agents(&mut session, &agent_binaries);
     // An overrunning sample is a coverage gap, not a quiet success (ARCHITECTURE §6.4).
@@ -360,6 +362,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             &mut session_pids,
             &mut session,
             &agent_binaries,
+            &agent_families,
             &mut stored_execs,
         )?;
         appended += drain_configs(&config_rx, &store, &mut tick_rows, ipc.as_ref())?;
@@ -461,12 +464,18 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     Ok(RunReport { appended })
 }
 
-/// Which `comm` values start an agent session, from the shipped `rules/agents/*.toml` signatures.
-fn agent_binaries() -> HashSet<String> {
-    inventory::signature::default_signatures()
-        .into_iter()
-        .flat_map(|signature| signature.binaries)
-        .collect()
+/// `comm` → family for every shipped `rules/agents/*.toml` binary (T-200): the registry that
+/// also decides which values start a session.
+fn agent_families() -> BTreeMap<String, String> {
+    let mut families = BTreeMap::new();
+    for signature in inventory::signature::default_signatures() {
+        for binary in signature.binaries {
+            families
+                .entry(binary)
+                .or_insert_with(|| signature.family.clone());
+        }
+    }
+    families
 }
 
 /// T-187: an agent already running when the daemon starts has outlived §6.7's dwell — it
@@ -493,6 +502,15 @@ struct HeldExec {
     /// The pending agent at the top of its line: if that agent exits inside the dwell, the exec
     /// is dropped with it.
     agent: u32,
+    /// The family the line resolved to when it happened (T-200), kept so a held row still says
+    /// which agent it belongs to when it is finally stored.
+    family: Option<String>,
+}
+
+/// One row to append: the event and the agent family its lineage resolves to (T-200).
+struct QueuedRow {
+    event: ProcessEvent,
+    family: Option<String>,
 }
 
 /// Execs held during a dwell (T-187), and the pid graph that attributes one to an agent. Both
@@ -516,6 +534,9 @@ struct Session {
     parents: BTreeMap<u32, u32>,
     /// Insertion order of `parents`, so the map stays bounded.
     parent_order: VecDeque<u32>,
+    /// `pid → family` for the processes whose line resolves to an agent (T-200): the rule's
+    /// registry names the agent's own exec, and everything it starts inherits it.
+    families: BTreeMap<u32, String>,
 }
 
 impl Session {
@@ -538,8 +559,28 @@ impl Session {
             && let Some(oldest) = self.parent_order.pop_front()
         {
             self.parents.remove(&oldest);
+            self.families.remove(&oldest);
         }
         self.parent_order.push_back(pid);
+    }
+
+    /// T-200: the family `pid` belongs to, from its own exec or an ancestor's.
+    fn note_family(&mut self, pid: u32, family: String) {
+        self.families.insert(pid, family);
+    }
+
+    /// The family the process behind `ppid` carries, walking up at most `LINEAGE_HOPS` edges —
+    /// a descendant of an agent carries its family, a stranger's carries none.
+    fn family_of(&self, ppid: u32) -> Option<String> {
+        let mut cursor = Some(ppid);
+        for _ in 0..LINEAGE_HOPS {
+            let pid = cursor?;
+            if let Some(family) = self.families.get(&pid) {
+                return Some(family.clone());
+            }
+            cursor = self.parents.get(&pid).copied();
+        }
+        None
     }
 
     /// The pending agent `ppid` descends from, if any: walks up at most `LINEAGE_HOPS` edges.
@@ -555,18 +596,19 @@ impl Session {
         None
     }
 
-    fn hold(&mut self, event: ProcessEvent, agent: u32) {
+    fn hold(&mut self, event: ProcessEvent, agent: u32, family: Option<String>) {
         if self.held.len() >= HELD_EXEC_MAX {
             self.held.remove(0);
         }
-        self.held.push(HeldExec { event, agent });
+        self.held.push(HeldExec {
+            event,
+            agent,
+            family,
+        });
     }
 
-    fn take_held(&mut self) -> Vec<ProcessEvent> {
+    fn take_held(&mut self) -> Vec<HeldExec> {
         std::mem::take(&mut self.held)
-            .into_iter()
-            .map(|held| held.event)
-            .collect()
     }
 
     /// `true` once an agent has outlived §6.7's dwell, and for 90 s after the last agent went
@@ -676,6 +718,7 @@ mod idle_gating_tests {
             &mut pids,
             &mut session,
             &agents,
+            &agent_families(),
             &mut execs,
         )
         .unwrap();
@@ -725,6 +768,7 @@ mod idle_gating_tests {
             &mut pids,
             &mut session,
             &agents,
+            &agent_families(),
             &mut execs,
         )
         .unwrap();
@@ -776,6 +820,7 @@ mod idle_gating_tests {
             &mut pids,
             &mut session,
             &agents,
+            &agent_families(),
             &mut execs,
         )
         .unwrap();
@@ -796,6 +841,7 @@ mod idle_gating_tests {
             &mut pids,
             &mut session,
             &agents,
+            &agent_families(),
             &mut execs,
         )
         .unwrap();
@@ -857,7 +903,11 @@ mod idle_gating_tests {
         rows: &mut Vec<Value>,
         agents: &HashSet<String>,
     ) -> usize {
-        drain_processes(rx, store, rows, None, pids, session, agents, execs).unwrap()
+        let families = agent_families();
+        drain_processes(
+            rx, store, rows, None, pids, session, agents, &families, execs,
+        )
+        .unwrap()
     }
 
     /// The `proc.exec` rows for `ppid`'s children: the host starts processes of its own during a
@@ -1025,6 +1075,220 @@ mod idle_gating_tests {
         );
         let _ = child.kill();
         let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The host's shell under `name`, so a test can build a real process tree whose `comm`
+    /// values are the ones it wants to assert on (T-200).
+    fn shell_as(dir: &Path, name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::copy("/bin/bash", &path).expect("copy /bin/bash as a helper");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// Every pid reachable from `root` through the stored rows' `ppid` edges.
+    fn tree_of(store: &Store, root: u32) -> Vec<u32> {
+        let rows = store.read_all().unwrap();
+        let mut tree = vec![root];
+        let mut index = 0;
+        while index < tree.len() {
+            for event in &rows {
+                if let Some(proc) = &event.proc
+                    && proc.ppid == tree[index]
+                    && !tree.contains(&proc.pid)
+                {
+                    tree.push(proc.pid);
+                }
+            }
+            index += 1;
+        }
+        tree
+    }
+
+    /// T-200 (positive): the exec of a registry binary names its family, and the whole line it
+    /// starts inherits it — `claude` → `bashx` → `nodex` → `sleep` all carry `claude-code`.
+    #[test]
+    fn agent_family_descendants_of_an_agent_carry_its_family() {
+        let dir = temp_dir("family");
+        let home = fake_home(&dir);
+        let claude = shell_as(&dir, "claude");
+        let bash = shell_as(&dir, "bashx");
+        let node = shell_as(&dir, "nodex");
+        let store = Store::open(dir.join("events.db")).unwrap();
+        let agents = agent_set(&["claude"]);
+        let (tx, rx) = mpsc::channel();
+        let sensor = sensors::SensorProcess::new(tx);
+        sensor.observe(&sensors::read_proc_table());
+        let mut session = Session::default();
+        let mut pids: Vec<u32> = Vec::new();
+        let mut execs: VecDeque<(u32, u64)> = VecDeque::new();
+        let mut rows: Vec<Value> = Vec::new();
+
+        let middle = format!("{} -c 'sleep 8; true'; true", node.display());
+        let top = format!("{} -c \"{middle}\"; true", bash.display());
+        let mut child = std::process::Command::new(&claude)
+            .args(["-c", &top])
+            .env("HOME", &home)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn the fake agent");
+        let agent_pid = child.id();
+
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline && tree_of(&store, agent_pid).len() < 4 {
+            sensor.observe(&sensors::read_proc_table());
+            drain(
+                &rx,
+                &store,
+                &mut pids,
+                &mut session,
+                &mut execs,
+                &mut rows,
+                &agents,
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let stored = store.read_all().unwrap();
+        let tree = tree_of(&store, agent_pid);
+        let comms: Vec<String> = tree
+            .iter()
+            .filter_map(|pid| {
+                stored
+                    .iter()
+                    .find(|event| {
+                        event.kind == EventKind::ProcExec
+                            && event.proc.as_ref().is_some_and(|proc| proc.pid == *pid)
+                    })
+                    .and_then(|event| event.proc.as_ref())
+                    .map(|proc| proc.cmdline.join(" "))
+            })
+            .collect();
+        assert!(
+            comms.iter().any(|comm| comm == "claude")
+                && comms.iter().any(|comm| comm == "bashx")
+                && comms.iter().any(|comm| comm == "nodex")
+                && comms.iter().any(|comm| comm == "sleep"),
+            "the whole line is stored: {comms:?} ({} rows in the store, tree {tree:?})",
+            stored.len()
+        );
+        for pid in &tree {
+            let row = stored
+                .iter()
+                .find(|event| {
+                    event.kind == EventKind::ProcExec
+                        && event.proc.as_ref().is_some_and(|proc| proc.pid == *pid)
+                })
+                .expect("every process in the line has its exec row");
+            assert_eq!(
+                row.proc
+                    .as_ref()
+                    .unwrap()
+                    .agent
+                    .as_ref()
+                    .map(|a| a.family.as_str()),
+                Some("claude-code"),
+                "pid {pid} descends from the agent, so it carries the family"
+            );
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T-200 (negative): a process with no agent ancestor carries no family, even while the
+    /// session is open and its exec is recorded.
+    #[test]
+    fn agent_family_a_stranger_carries_none() {
+        let dir = temp_dir("family-stranger");
+        let home = fake_home(&dir);
+        let claude = shell_as(&dir, "claude");
+        let stranger = shell_as(&dir, "strangerx");
+        let store = Store::open(dir.join("events.db")).unwrap();
+        let agents = agent_set(&["claude"]);
+        let (tx, rx) = mpsc::channel();
+        let sensor = sensors::SensorProcess::new(tx);
+        sensor.observe(&sensors::read_proc_table());
+        let mut session = Session::default();
+        let mut pids: Vec<u32> = Vec::new();
+        let mut execs: VecDeque<(u32, u64)> = VecDeque::new();
+        let mut rows: Vec<Value> = Vec::new();
+
+        let mut agent = std::process::Command::new(&claude)
+            .args(["-c", "sleep 10; true"])
+            .env("HOME", &home)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn the fake agent");
+
+        // Wait for the dwell to open the session, so the stranger's exec is recorded at all.
+        let deadline = Instant::now() + Duration::from_secs(7);
+        while Instant::now() < deadline && !session.is_warm(Instant::now()) {
+            sensor.observe(&sensors::read_proc_table());
+            drain(
+                &rx,
+                &store,
+                &mut pids,
+                &mut session,
+                &mut execs,
+                &mut rows,
+                &agents,
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let mut other = std::process::Command::new(&stranger)
+            .args(["-c", "sleep 6; true"])
+            .env("HOME", &home)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn the stranger");
+        let stranger_pid = other.id();
+
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < deadline && tree_of(&store, stranger_pid).len() < 2 {
+            sensor.observe(&sensors::read_proc_table());
+            drain(
+                &rx,
+                &store,
+                &mut pids,
+                &mut session,
+                &mut execs,
+                &mut rows,
+                &agents,
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let stored = store.read_all().unwrap();
+        let tree = tree_of(&store, stranger_pid);
+        assert!(
+            tree.len() >= 2,
+            "the stranger and its child are recorded while the session is open: {tree:?}"
+        );
+        for pid in &tree {
+            let row = stored
+                .iter()
+                .find(|event| {
+                    event.kind == EventKind::ProcExec
+                        && event.proc.as_ref().is_some_and(|proc| proc.pid == *pid)
+                })
+                .expect("the stranger's line has its exec rows");
+            assert_eq!(
+                row.proc.as_ref().unwrap().agent,
+                None,
+                "pid {pid} has no agent ancestor, so it carries no family"
+            );
+        }
+        let _ = agent.kill();
+        let _ = agent.wait();
+        let _ = other.kill();
+        let _ = other.wait();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1233,80 +1497,98 @@ fn drain_processes(
     session_pids: &mut Vec<u32>,
     session: &mut Session,
     agent_binaries: &HashSet<String>,
+    agent_families: &BTreeMap<String, String>,
     stored_execs: &mut VecDeque<(u32, u64)>,
 ) -> Result<usize, RuntimeError> {
-    let mut queued: Vec<ProcessEvent> = Vec::new();
+    let mut queued: Vec<QueuedRow> = Vec::new();
     while let Ok(event) = rx.try_recv() {
         let now = Instant::now();
-        match event.event_type {
-            ProcessEventType::Exited | ProcessEventType::Signaled => {
-                session_pids.retain(|pid| *pid != event.pid);
-                session.note_exit(event.pid);
-                // T-186: an exit is a row only for a process this run recorded an exec for. A
-                // stranger's exit at IDLE used to be stored on every 5 s tick, which is the
-                // 20–46 MB/h disk term the audit found.
-                let Some(index) = stored_execs
-                    .iter()
-                    .position(|(pid, start)| *pid == event.pid && *start == event.start_time)
-                else {
-                    continue;
-                };
-                stored_execs.remove(index);
-            }
-            _ => {
-                // §6.4: an agent binary opens the session. Outside one, a non-agent exec is not
-                // recorded at all — the user's IDLE agreement (T-183); it neither reaches the store
-                // nor the sampler.
-                session.note_parent(event.pid, event.ppid);
-                let agent = agent_binaries.contains(&event.comm);
-                if agent {
-                    session.note_agent(event.pid, now);
-                }
-                if !agent && !session.is_warm(now) {
-                    // T-187: the dwell gates network sampling, not the record. An exec inside a
-                    // pending agent's line is held until the session opens; a stranger's is
-                    // still dropped (§6.4's IDLE agreement).
-                    if let Some(root) = session.ancestor_agent(event.ppid) {
-                        session.hold(event, root);
-                    }
-                    continue;
-                }
-                if !session_pids.contains(&event.pid) {
-                    // Bounded: the set the sampler walks every 250 ms must stay the size of a
-                    // session, not the size of the process table.
-                    if session_pids.len() >= NET_SESSION_MAX {
-                        session_pids.remove(0);
-                    }
-                    session_pids.push(event.pid);
-                }
-                // T-186: one exec is one row. The sensor reports a fork as `Created` and then
-                // the `Exec` that replaces the child's image, both for the same (pid, start
-                // time); the later event supersedes the held one, and a repeat in a later tick
-                // is dropped.
-                let key = (event.pid, event.start_time);
-                if let Some(held) = queued.iter_mut().find(|held| {
-                    is_exec(&held.event_type) && held.pid == key.0 && held.start_time == key.1
-                }) {
-                    *held = event;
-                    continue;
-                }
-                if stored_execs.contains(&key) {
-                    continue;
-                }
-                if stored_execs.len() >= STORED_EXECS_MAX {
-                    stored_execs.pop_front();
-                }
-                stored_execs.push_back(key);
-            }
+        let exit = matches!(
+            event.event_type,
+            ProcessEventType::Exited | ProcessEventType::Signaled
+        );
+        if exit {
+            session_pids.retain(|pid| *pid != event.pid);
+            session.note_exit(event.pid);
+            // T-186: an exit is a row only for a process this run recorded an exec for. A
+            // stranger's exit at IDLE used to be stored on every 5 s tick, which is the
+            // 20–46 MB/h disk term the audit found.
+            let Some(index) = stored_execs
+                .iter()
+                .position(|(pid, start)| *pid == event.pid && *start == event.start_time)
+            else {
+                continue;
+            };
+            stored_execs.remove(index);
+            queued.push(QueuedRow {
+                event,
+                family: None,
+            });
+            continue;
         }
-        queued.push(event);
+
+        // §6.4: an agent binary opens the session. Outside one, a non-agent exec is not
+        // recorded at all — the user's IDLE agreement (T-183); it neither reaches the store
+        // nor the sampler.
+        session.note_parent(event.pid, event.ppid);
+        // T-200: the exec of a registry binary names its family; everything a family member
+        // starts inherits it, and a process with no agent ancestor carries none.
+        let family = agent_families
+            .get(&event.comm)
+            .cloned()
+            .or_else(|| session.family_of(event.ppid));
+        if let Some(family) = family.as_ref() {
+            session.note_family(event.pid, family.clone());
+        }
+        let agent = agent_binaries.contains(&event.comm);
+        if agent {
+            session.note_agent(event.pid, now);
+        }
+        if !agent && !session.is_warm(now) {
+            // T-187: the dwell gates network sampling, not the record. An exec inside a
+            // pending agent's line is held until the session opens; a stranger's is still
+            // dropped (§6.4's IDLE agreement).
+            if let Some(root) = session.ancestor_agent(event.ppid) {
+                session.hold(event, root, family);
+            }
+            continue;
+        }
+        if !session_pids.contains(&event.pid) {
+            // Bounded: the set the sampler walks every 250 ms must stay the size of a
+            // session, not the size of the process table.
+            if session_pids.len() >= NET_SESSION_MAX {
+                session_pids.remove(0);
+            }
+            session_pids.push(event.pid);
+        }
+        // T-186: one exec is one row. The sensor reports a fork as `Created` and then the
+        // `Exec` that replaces the child's image, both for the same (pid, start time); the
+        // later event supersedes the held one, and a repeat in a later tick is dropped.
+        let key = (event.pid, event.start_time);
+        if let Some(held) = queued.iter_mut().find(|held| {
+            is_exec(&held.event.event_type)
+                && held.event.pid == key.0
+                && held.event.start_time == key.1
+        }) {
+            *held = QueuedRow { event, family };
+            continue;
+        }
+        if stored_execs.contains(&key) {
+            continue;
+        }
+        if stored_execs.len() >= STORED_EXECS_MAX {
+            stored_execs.pop_front();
+        }
+        stored_execs.push_back(key);
+        queued.push(QueuedRow { event, family });
     }
 
     // T-187: once the dwell has passed, the execs held from the agent's first seconds are rows
     // too — in the order they happened, ahead of this tick's own.
     if session.is_warm(Instant::now()) {
-        let mut flushed: Vec<ProcessEvent> = Vec::new();
-        for event in session.take_held() {
+        let mut flushed: Vec<QueuedRow> = Vec::new();
+        for held in session.take_held() {
+            let HeldExec { event, family, .. } = held;
             let key = (event.pid, event.start_time);
             if stored_execs.contains(&key) {
                 continue;
@@ -1315,15 +1597,17 @@ fn drain_processes(
             // are one row, and the later event wins.
             if let Some(held) = flushed
                 .iter_mut()
-                .find(|held| held.pid == key.0 && held.start_time == key.1)
+                .find(|held| held.event.pid == key.0 && held.event.start_time == key.1)
             {
-                *held = event;
+                *held = QueuedRow { event, family };
                 continue;
             }
             // This tick's own events are later than anything held, so one of them already
             // supersedes the held row.
             if queued.iter().any(|queued| {
-                is_exec(&queued.event_type) && queued.pid == key.0 && queued.start_time == key.1
+                is_exec(&queued.event.event_type)
+                    && queued.event.pid == key.0
+                    && queued.event.start_time == key.1
             }) {
                 continue;
             }
@@ -1331,15 +1615,15 @@ fn drain_processes(
                 stored_execs.pop_front();
             }
             stored_execs.push_back(key);
-            flushed.push(event);
+            flushed.push(QueuedRow { event, family });
         }
         queued.splice(0..0, flushed);
     }
 
     let mut appended = 0;
-    for event in queued {
+    for row in queued {
         let id = store
-            .append(&process_event(&event))
+            .append(&process_event(&row.event, row.family.as_deref()))
             .map_err(|error| RuntimeError::Append { error })?;
         record_stored(store, ipc, &id, observed)?;
         appended += 1;
@@ -1955,7 +2239,7 @@ fn class_name(class: &SecretClass) -> &'static str {
 
 /// An exec or an exit. `comm` is the kernel's name for the image (a truncated `argv[0]`); it
 /// stands in for `cmdline[0]` until the exec reader carries argv.
-fn process_event(event: &ProcessEvent) -> Event {
+fn process_event(event: &ProcessEvent, family: Option<&str>) -> Event {
     let kind = match event.event_type {
         ProcessEventType::Created | ProcessEventType::Exec | ProcessEventType::Loaded => {
             EventKind::ProcExec
@@ -1971,7 +2255,13 @@ fn process_event(event: &ProcessEvent) -> Event {
         cmdline: vec![event.comm.clone()],
         cwd: None,
         lineage: Vec::new(),
-        agent: None,
+        // T-200: detection-spec §1.1's `proc.agent.family`; a process with no agent in its
+        // line carries none. Version and surface are the inventory's to fill, not this run's.
+        agent: family.map(|family| ProcAgent {
+            family: family.to_string(),
+            version: None,
+            surface: None,
+        }),
     });
     out
 }
