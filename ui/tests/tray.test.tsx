@@ -2,9 +2,12 @@
 // `agenthound://` deep links. The native icon is Tauri's; the behaviour lives here.
 
 import React from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { App } from "../src/app/App";
+import type { IncidentBackend } from "../src/incident/backend";
+import type { DaemonState } from "../src/ipc_client";
 import { Tray } from "../src/tray/Tray";
 import { parseDeepLink } from "../src/tray/deepLink";
 import {
@@ -201,5 +204,80 @@ describe("tray", () => {
         expect(parseDeepLink("agenthound://incident/not-an-id").ok).toBe(false);
         expect(parseDeepLink("agenthound://run?cmd=rm").ok).toBe(false);
         expect(parseDeepLink("agenthound://").ok).toBe(false);
+    });
+});
+
+// T-155: the menu ids the shell forwards mean what §4 says, and the icon follows the model.
+const LIVE: DaemonState = {
+    state: "live",
+    verdict: "Watching, nothing suspicious",
+    posture: "ok 0",
+    sensors: ["net", "file", "process"],
+    gaps: [],
+};
+
+function emptyBackend(): IncidentBackend {
+    return {
+        timelineQuery: async () => [],
+        incidentGet: async () => {
+            throw new Error("no incidents in this fixture");
+        },
+        ack: async () => {},
+        snooze: async () => {},
+        exportBundle: async () => ({ path: "/tmp/bundle.json" }),
+    };
+}
+
+const text = () => document.body.textContent ?? "";
+
+function renderAppWithTray() {
+    let push: (menuId: string) => void = () => {};
+    const view = render(
+        <App
+            loadStatus={async () => LIVE}
+            backend={emptyBackend()}
+            subscribeDeepLink={() => () => {}}
+            subscribeTray={handler => {
+                push = handler;
+                return () => {};
+            }}
+        />,
+    );
+    return { ...view, push: (menuId: string) => push(menuId) };
+}
+
+describe("tray menu dispatch", () => {
+    it("tray_pause_from_the_menu_sets_one_hour_and_amber", async () => {
+        const { container, push } = renderAppWithTray();
+        await waitFor(() => expect(text()).toContain("Watching, nothing suspicious"));
+        expect(container.querySelector('[aria-label="tray: calm"]')).toBeTruthy();
+
+        act(() => push("pause"));
+
+        await waitFor(() => expect(container.querySelector('[data-tone="amber"]')).toBeTruthy());
+        expect(text()).toContain("Paused — 60 min left");
+    });
+
+    it("tray_unknown_menu_id_changes_nothing", async () => {
+        const { container, push } = renderAppWithTray();
+        await waitFor(() => expect(text()).toContain("Watching, nothing suspicious"));
+
+        act(() => push("not-a-menu-item"));
+
+        expect(container.querySelector('[data-tone="calm"]')).toBeTruthy();
+        expect(text()).not.toContain("Paused");
+        expect(text()).not.toContain("Snoozed");
+    });
+
+    it("tray_snooze_sets_its_own_hour_and_quit_keeps_the_daemon_quote", async () => {
+        const { push } = renderAppWithTray();
+        await waitFor(() => expect(text()).toContain("Watching, nothing suspicious"));
+
+        act(() => push("snooze"));
+        await waitFor(() => expect(text()).toContain("Snoozed — 60 min left"));
+
+        act(() => push("quit"));
+        await waitFor(() => expect(text()).toContain(quitConfirmation()));
+        expect(text()).toContain("The daemon keeps running and keeps watching this machine.");
     });
 });

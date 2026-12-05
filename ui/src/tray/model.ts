@@ -62,3 +62,54 @@ export const TRAY_MENU: { id: TrayMenuItem; label: string }[] = [
 export function quitConfirmation(): string {
     return "Quit stops the app only. The daemon keeps running and keeps watching this machine.";
 }
+
+/* ------------------------------------------------------------------ menu dispatch */
+
+export type TrayAction =
+    | { kind: "open" }
+    | { kind: "snooze"; minutes: 60 }
+    | { kind: "pause"; minutes: PauseMinutes }
+    | { kind: "cut"; key: "alerts.no_egress"; value: true }
+    | { kind: "quit"; confirmation: string };
+
+/**
+ * What one menu id means. The shell forwards the id unchanged (`ui/src/main.rs`), so this is the
+ * only place the menu and its behaviour can disagree — and an id that is not in `TRAY_MENU` means
+ * nothing at all rather than a guess.
+ *
+ * *Cut the cord* is §3's `alerts.no_egress` setting (`--no-egress`), not a block of its own
+ * (ADR-0004: prevention stays opt-in).
+ */
+export function trayAction(menuId: string): TrayAction | null {
+    switch (menuId) {
+        case "open":
+            return { kind: "open" };
+        case "snooze":
+            return { kind: "snooze", minutes: 60 };
+        case "pause":
+            return { kind: "pause", minutes: 60 };
+        case "cut":
+            return { kind: "cut", key: "alerts.no_egress", value: true };
+        case "quit":
+            return { kind: "quit", confirmation: quitConfirmation() };
+        default:
+            return null;
+    }
+}
+
+/** What the native icon says when hovered: the tone word, and the badge when there is one. */
+export function trayTooltip(tone: TrayTone, badge: number): string {
+    return badge > 0 ? `agenthound — ${tone}, ${badge} open incidents` : `agenthound — ${tone}`;
+}
+
+/**
+ * The timeline's episodes carry a tier, not a severity; D1 is critical and D2 high
+ * (`docs/alerting.md` §2). Nothing here is acknowledged — the timeline does not carry it — so the
+ * badge is the conservative count.
+ */
+export function incidentsFromTiers(tiers: string[]): OpenIncident[] {
+    return tiers.map(tier => ({
+        severity: tier === "D1" ? "critical" : tier === "D2" ? "high" : "medium",
+        acknowledged: false,
+    }));
+}

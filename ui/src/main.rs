@@ -40,6 +40,71 @@ fn daemon_request(
     .map_err(|error| error.to_string())
 }
 
+/// Tray *Open*: the window comes forward, un-minimised (§4).
+#[tauri::command]
+fn focus_window(app: tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// Tray *Quit*: the app exits and `agenthoundd` keeps running (§4). The confirmation the window
+/// shows says exactly that.
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+/// A 32 px disc in the tone's colour: the icon itself says calm / amber / red, without shipping
+/// four PNGs that could drift from `trayTone` (T-155).
+fn tone_icon(tone: &str) -> tauri::image::Image<'static> {
+    const SIZE: u32 = 32;
+    let (red, green, blue) = match tone {
+        "red" => (0xdcu8, 0x26, 0x26),
+        "amber" => (0xd9, 0x77, 0x06),
+        _ => (0x6b, 0x72, 0x80),
+    };
+    let centre = (SIZE as f32 - 1.0) / 2.0;
+    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let dx = x as f32 - centre;
+            let dy = y as f32 - centre;
+            if (dx * dx + dy * dy).sqrt() <= centre {
+                rgba.extend_from_slice(&[red, green, blue, 255]);
+            } else {
+                rgba.extend_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    }
+    tauri::image::Image::new_owned(rgba, SIZE, SIZE)
+}
+
+/// The window computes the tone and badge (`trayTone`/`badgeCount`) and sends them here; the shell
+/// only paints them, so the model stays the single source of truth (T-155).
+#[tauri::command]
+fn set_tray_state(
+    app: tauri::AppHandle,
+    tone: String,
+    badge: u32,
+    tooltip: String,
+) -> Result<(), String> {
+    let tray = app
+        .tray_by_id("tray")
+        .ok_or_else(|| "this build has no tray icon".to_string())?;
+    tray.set_icon(Some(tone_icon(&tone)))
+        .map_err(|error| error.to_string())?;
+    let text = if tooltip.is_empty() {
+        format!("agenthound — {tone}, {badge} open incidents")
+    } else {
+        tooltip
+    };
+    tray.set_tooltip(Some(text))
+        .map_err(|error| error.to_string())
+}
+
 fn main() {
     // WebKit's DMA-BUF renderer costs ~26 MB on this stack and put the open window over the
     // `docs/desktop.md` §7 budget (151.7 MB measured, 125.1 MB without it; T-056). Must be set
@@ -105,6 +170,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             daemon_status,
             daemon_request,
+            focus_window,
+            quit_app,
+            set_tray_state,
             start_monitoring
         ])
         .run(tauri::generate_context!())
