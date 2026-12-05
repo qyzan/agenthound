@@ -106,7 +106,7 @@ requires scrolling past advanced options.
 |---|---|---|
 | General | Start at login | `app.autostart` |
 | | Language (EN / ID) | `app.locale` |
-| | Theme (system / light / dark) | `app.theme` |
+| | Theme (dark / light / system; default dark) | `app.theme` |
 | | Tray resident, or launch on demand | `app.tray` |
 | Monitoring | Watch home directory | `scope.home` |
 | | Watch project roots | `scope.projects[]` |

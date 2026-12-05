@@ -3,17 +3,18 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-05 (T-149 done; board 103/103, nothing open)
+**Milestone:** M6.7 audit findings + M8 redesign open · **Updated:** 2026-12-05 (filed T-150–T-174; board 103/128)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| — | Every filed card is done; file the next one from a finding before starting | — | — |
+| T-150 | detect/daemon: one finding per firing, dedupe by incident — today a rule alerts once per daemon lifetime | M | todo |
 
 ## Next
 
-1. Nothing queued. Open gaps worth a card: snooze is stored but nothing filters on it (T-148 note), and §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
+1. T-151 (AI-REL-001 nested keys + removal false positive) → T-154 (Incident screen reachable) → T-153 (`minimal` leaks paths) → T-163 (stored incidents); then T-152, T-155–T-162, T-164, T-165. Findings and evidence: `docs/plan/audit-2026-12-05.md`. M8 redesign (Calm, dark first; T-166–T-174): T-166/T-167 can run beside the audit cards, the screen cards wait for T-154/T-156.
+2. Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names, full §6.4 session gating. §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
 
 ## Blocked
 
@@ -28,7 +29,6 @@
 | T-147 | ui: `daemon_request` forwards arguments, so each screen's write reaches the daemon | 2026-12-05 |
 | T-146 | ipc: the remaining thirteen §5 methods answer on the daemon socket | 2026-12-05 |
 | T-145 | daemon: `mono` continues above the stored head, so a restart appends | 2026-12-04 |
-| T-142 | inventory: §7 config collector (posture beyond `ok 0`) | 2026-12-04 |
 
 ## Facts a resuming agent needs
 
@@ -42,7 +42,7 @@
 - Cap eviction records evicted ids (`evicted_events`, only those a survivor still names), so `verify()` counts a gap as `Replay.trims`; a genuine `PrevMismatch` still reports.
 - Rules (T-133): four Rust detectors in `detect::rules` + `rules/detection/*.toml` (ADR-0008); the YAML parser, matcher and sequence engine are gone; `Tier` lives in `rules`.
 - `handle_request` refuses `token: None` (`missing token`) and a wrong token (`invalid token`); nothing is exempt.
-- §5 surface (T-146): `handle_request_with(server, request, Some(&dyn Methods))` keeps the token check in `core`; `daemon::api::Api` answers the other thirteen methods over `Store` + `Document` + `inventory`, rebuilt per request. `Request.args` is optional JSON. Ack/snooze are `ApiState` memory (T-148); `settings.reset` deletes only the config document. Triage lives in the store's `triage` table (`Store::acknowledge`/`snooze`/`triage`), not in `ApiState`, so a restart reads it back; `incident.get` answers `snoozed_until` too (T-148). `daemon_request` forwards `args` (T-147), and `settings.set` renders nested values as TOML inline tables, not JSON.
+- §5 surface (T-146): `handle_request_with(server, request, Some(&dyn Methods))` keeps the token check in `core`; `daemon::api::Api` answers the other thirteen methods over `Store` + `Document` + `inventory`, rebuilt per request. `Request.args` is optional JSON. `settings.reset` deletes only the config document. Triage lives in the store's `triage` table (`Store::acknowledge`/`snooze`/`triage`), not in `ApiState`, so a restart reads it back; `incident.get` answers `snoozed_until` too (T-148). `daemon_request` forwards `args` (T-147), and `settings.set` renders nested values as TOML inline tables, not JSON.
 - `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`); `publish` holds ≤ 8192, drops the oldest.
 - Fake homes: `tests/fixtures/homes/<family>/` (17); `agenthound agents` scans `$HOME`/`--home`, sorted, `version` `-` (T-013).
 - Families (T-139/T-141): seventeen signatures in `rules/agents/` (incl. `freebuff` at `~/.config/manicode`); Cursor is cli+ide (`agent`, `~/.cursor/cli-config.json`),
