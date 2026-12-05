@@ -120,6 +120,9 @@ pub struct SensorProcess {
     warm: Arc<AtomicBool>,
     /// Told whenever events are sent, so the daemon's loop can sleep until one arrives (T-183b).
     notify: Option<mpsc::Sender<()>>,
+    /// T-204: with `CAP_NET_ADMIN` the connector is the source, so the loop drains it and does
+    /// not walk `/proc` at all. Without the capability the poll is the source, as before.
+    connector_source: bool,
 }
 
 impl SensorProcess {
@@ -131,6 +134,7 @@ impl SensorProcess {
             tracker: Arc::new(Mutex::new(Tracker::default())),
             warm: Arc::new(AtomicBool::new(false)),
             notify: None,
+            connector_source: false,
         }
     }
 
@@ -149,6 +153,12 @@ impl SensorProcess {
         self.warm.store(warm, Ordering::SeqCst);
     }
 
+    /// Choose the connector as the source (T-204). If the kernel still refuses the socket, the
+    /// loop falls back to the poll rather than reporting no process events at all.
+    pub fn set_connector_source(&mut self, connector_source: bool) {
+        self.connector_source = connector_source;
+    }
+
     /// Whether the loop is in its warm (1 s) mode.
     pub fn is_warm(&self) -> bool {
         self.warm.load(Ordering::SeqCst)
@@ -164,10 +174,14 @@ impl SensorProcess {
         let tx = self.tx.clone();
         let warm = self.warm.clone();
         let notify = self.notify.clone();
+        let connector_source = self.connector_source;
 
         thread::spawn(move || {
             // Best effort: an unprivileged daemon gets EPERM and polls procfs instead.
             let mut connector = ProcConnector::open().ok();
+            // T-204: a probe that said `CAP_NET_ADMIN` but a kernel that still refuses the
+            // socket must not leave the run blind, so the poll stays as the fallback.
+            let poll = !connector_source || connector.is_none();
 
             while running.load(Ordering::SeqCst) {
                 if let Some(connector) = connector.as_mut() {
@@ -175,7 +189,11 @@ impl SensorProcess {
                         apply_notification(&tracker, &tx, notification);
                     }
                 }
-                let events = observe(&tracker, &tx, &read_proc_table());
+                let events = if poll {
+                    observe(&tracker, &tx, &read_proc_table())
+                } else {
+                    Vec::new()
+                };
                 if !events.is_empty()
                     && let Some(notify) = notify.as_ref()
                 {

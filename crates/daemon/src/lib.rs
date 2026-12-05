@@ -304,7 +304,12 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         sensor.set_notify(wake_tx.clone());
         sensor.start();
     }
+    // T-204: probe once at start, so the run uses — and `doctor.report` says — the sources it
+    // actually holds. With `CAP_NET_ADMIN` the proc connector replaces the procfs walk.
+    let capabilities = sensors::Capabilities::probe();
     let mut process = SensorProcess::new(process_tx);
+    process
+        .set_connector_source(capabilities.sources().process == sensors::ProcessSource::Connector);
     process.set_notify(wake_tx.clone());
     process.start();
     let mut configs = SensorConfig::new(config.config_files.clone(), config_tx);

@@ -2153,3 +2153,66 @@ fn runtime_secret_read_nothing_touches_the_secrets_is_no_row() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// T-204: over the real socket, `doctor.report` names the sources this run holds — on this
+/// machine the unprivileged ones, because the daemon holds neither capability.
+#[test]
+fn runtime_capability_doctor_reports_the_source_in_use() {
+    let dir = temp_dir("capability");
+    let mut config = config(&dir, Vec::new());
+    let socket = dir.join("daemon.sock");
+    config.socket_path = Some(socket.clone());
+    config.run_for = Some(Duration::from_millis(2_000));
+
+    let runner = std::thread::spawn(move || run(&config));
+    let token = wait_for_token(&socket);
+    let answer = ask(
+        &socket,
+        &Request {
+            method: "doctor.report".to_string(),
+            token: Some(token),
+            args: None,
+        },
+    );
+    assert!(answer.ok, "doctor.report failed: {answer:?}");
+    let result = answer.result.expect("doctor result");
+    let row = result["capabilities"]
+        .as_array()
+        .expect("capabilities")
+        .iter()
+        .find(|row| row["id"] == "privileged-sources")
+        .expect("the report names the sources");
+    let reason = row["reason"].as_str().expect("reason");
+
+    // The daemon runs in this process, so the capabilities the report could see are ours.
+    let capabilities = capabilities_now();
+    if capabilities.net_admin {
+        assert!(
+            reason.contains("proc connector"),
+            "the daemon holds CAP_NET_ADMIN, so the connector is the source: {reason}"
+        );
+    } else {
+        assert!(
+            reason.contains("procfs poll"),
+            "without CAP_NET_ADMIN the poll is the source: {reason}"
+        );
+    }
+    assert!(
+        reason.contains("path only"),
+        "the reader says it cannot name the process: {reason}"
+    );
+
+    runner.join().expect("the loop thread joins").expect("run");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// This process's effective capabilities, decoded the way the daemon's probe decodes them.
+fn capabilities_now() -> sensors::Capabilities {
+    let status = fs::read_to_string("/proc/self/status").expect("/proc/self/status");
+    let mask = status
+        .lines()
+        .find_map(|line| line.strip_prefix("CapEff:"))
+        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+        .unwrap_or(0);
+    sensors::Capabilities::from_mask(mask)
+}

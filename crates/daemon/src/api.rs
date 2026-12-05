@@ -203,6 +203,27 @@ pub struct Api<'a> {
     state: &'a ApiState,
 }
 
+/// T-204's doctor row: the process-event source in use and what the secret reader can name.
+pub(crate) fn source_report(capabilities: sensors::Capabilities) -> Value {
+    let process = capabilities.sources().process;
+    // The pid-naming reader needs `CAP_SYS_ADMIN` and is not built yet: say what is true, so a
+    // reader of the report is not told a privilege it lacks would name the process.
+    let reads = if capabilities.sys_admin {
+        "secret reads: inotify, path only (CAP_SYS_ADMIN is held, but fanotify is not built yet)"
+    } else {
+        "secret reads: inotify, path only (no CAP_SYS_ADMIN)"
+    };
+    json!({
+        "id": "privileged-sources",
+        "fidelity": if process == sensors::ProcessSource::Connector {
+            "full"
+        } else {
+            "medium"
+        },
+        "reason": format!("process events: {}; {reads}", process.describe()),
+    })
+}
+
 impl<'a> Api<'a> {
     pub fn load(
         store: &'a Store,
@@ -1102,6 +1123,9 @@ impl Api<'_> {
                     "polling only; no kernel helper is attached"
                 },
             ),
+            // T-204: which source each sensor is using, from the capabilities this process
+            // holds — a run never claims a privilege it does not have.
+            source_report(sensors::Capabilities::probe()),
             capability(
                 "default-mode",
                 if self.status.verdict.is_empty() {
@@ -1240,6 +1264,38 @@ pub(crate) fn unix_now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T-204: the report names the source the capabilities select — the connector when the
+    /// privilege is held, the poll when it is not — and never claims the pid-naming reader.
+    #[test]
+    fn capability_source_report_names_the_source_in_use() {
+        let privileged = source_report(sensors::Capabilities {
+            net_admin: true,
+            sys_admin: true,
+        });
+        let reason = privileged["reason"].as_str().expect("reason");
+        assert_eq!(privileged["fidelity"].as_str(), Some("full"));
+        assert!(
+            reason.contains("proc connector"),
+            "with CAP_NET_ADMIN the connector is the source: {reason}"
+        );
+        assert!(
+            reason.contains("not built yet"),
+            "the pid-naming reader is not claimed even when the capability is held: {reason}"
+        );
+
+        let unprivileged = source_report(sensors::Capabilities::default());
+        let reason = unprivileged["reason"].as_str().expect("reason");
+        assert_eq!(unprivileged["fidelity"].as_str(), Some("medium"));
+        assert!(
+            reason.contains("procfs poll"),
+            "without the capability the poll is the source: {reason}"
+        );
+        assert!(
+            reason.contains("no CAP_SYS_ADMIN"),
+            "and the reader says why it cannot name the process: {reason}"
+        );
+    }
 
     #[test]
     fn api_threshold_is_the_band_floor() {
