@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.8 re-audit findings open · **Updated:** 2026-12-05 (T-179 landed: an Activity row says what happened; board 131/137)
+**Milestone:** M6.8 re-audit findings open · **Updated:** 2026-12-05 (T-180 landed: `incident.get` agrees with itself; board 132/137)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-180 | daemon: `incident.get` stops contradicting itself — `do_next` names the first remediation step, `where`/`path` use the folded `~/…` form | S | todo |
+| T-181 | ui: *What happened* reads as a story — step time + description on one line, evidence ids under *Technical details*, a snoozed *Remind me in an hour* | S | todo |
 
 ## Next
 
-1. M6.8 from the re-audit (`docs/plan/audit-2026-12-05-ulang.md`): T-180 → T-181 → T-182. T-183 (§6.4 IDLE gating) is `L` and waits for the user to agree that non-agent processes stop being recorded; split it first.
+1. M6.8 from the re-audit (`docs/plan/audit-2026-12-05-ulang.md`): T-181 → T-182 → T-183. T-183 (§6.4 IDLE gating) is `L` and waits for the user to agree that non-agent processes stop being recorded; split it first.
 2. Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names; the §7 window budget (T-173). §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
 
 ## Blocked
@@ -25,10 +25,10 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-180 | daemon: `do_next` is the first remediation step; `where` and `metadata.path` are `~/…` folded (events.db unchanged) | 2026-12-05 |
 | T-179 | daemon+ui: episodes carry `title`/`subject`/`ts`; a config row names them, time is local, screen is *Activity* | 2026-12-05 |
 | T-178 | daemon+ui: severity is the incident's own word; `open` drives badge, tray and hero | 2026-12-05 |
 | T-177 | daemon: `Needs attention` while an incident is open — one `is_open` rule, in-memory set | 2026-12-05 |
-| T-176 | ui: a batch refreshes the open screen in place — Settings keeps a draft and its focus | 2026-12-05 |
 
 ## Facts a resuming agent needs
 

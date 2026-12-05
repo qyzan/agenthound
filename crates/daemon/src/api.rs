@@ -408,6 +408,10 @@ impl Api<'_> {
         Ok(json!({ "id": id, "snoozed_until": until }))
     }
 
+    fn folded(&self, value: &str) -> String {
+        fold_path(self.home.as_deref(), value)
+    }
+
     /// The incident shape the window reads (`ui/src/incident/types.ts`).
     fn incident_json(&self, finding: &detect::Finding, events: &[Event]) -> Value {
         let by_id = Self::by_id(events);
@@ -421,7 +425,7 @@ impl Api<'_> {
                 Some(event) => json!({
                     "id": evidence_id,
                     "description": description(event),
-                    "metadata": metadata(event),
+                    "metadata": metadata(event, self.home.as_deref()),
                 }),
                 // The rule cited an id the store no longer holds (retention evicted it): say so
                 // rather than describe an event that is not there.
@@ -465,6 +469,21 @@ impl Api<'_> {
             }
         };
 
+        let remediation = remediation_steps(finding, &by_id);
+        // §2.4: the fifth line is the first thing to do. A rule with steps says so (T-174), so the
+        // line names its first label; only a rule that carries none falls back to the sentence
+        // that says there are none (T-180).
+        let do_next = match remediation
+            .first()
+            .and_then(|step| step.get("label"))
+            .and_then(Value::as_str)
+        {
+            Some(label) => label.to_string(),
+            None => {
+                "Review the evidence; the shipped rules carry no remediation steps yet.".to_string()
+            }
+        };
+
         json!({
             "id": id,
             "rule": finding.rule,
@@ -475,12 +494,12 @@ impl Api<'_> {
             "five_lines": {
                 "what_happened": finding.title,
                 "who": agent,
-                "where": subject,
+                "where": self.folded(&subject),
                 "why": format!("rule {} fired at tier {} with score {}", finding.rule, finding.tier, score),
-                "do_next": "Review the evidence; the shipped rules carry no remediation steps yet.",
+                "do_next": do_next,
             },
             "evidence": evidence,
-            "remediation": remediation_steps(finding, &by_id),
+            "remediation": remediation,
             "acknowledged": triage.acknowledged,
             "snoozed_until": triage.snoozed_until,
         })
@@ -496,6 +515,20 @@ fn reported(value: &str) -> Value {
         Value::Null
     } else {
         json!(value)
+    }
+}
+
+/// ADR-0009's `~/…` form for what the screen and the export show: the same folding the daemon
+/// does for a config row's `file` (`display_path`), with the home this API was loaded with, so a
+/// fake home in a test is folded like a real one and no answer prints the account path (T-180).
+/// Only the presentation folds; events.db keeps the absolute path it stored.
+fn fold_path(home: Option<&Path>, path: &str) -> String {
+    match home {
+        Some(home) => match Path::new(path).strip_prefix(home) {
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => path.to_string(),
+        },
+        None => crate::display_path(Path::new(path)),
     }
 }
 
@@ -692,7 +725,7 @@ fn description(event: &Event) -> String {
 
 /// Evidence metadata as strings only: the incident screen renders key/value pairs, and a
 /// nested value would be a claim it cannot show.
-fn metadata(event: &Event) -> Value {
+fn metadata(event: &Event, home: Option<&Path>) -> Value {
     let kind = serde_json::to_value(event.kind)
         .ok()
         .and_then(|kind| kind.as_str().map(str::to_string))
@@ -709,7 +742,7 @@ fn metadata(event: &Event) -> Value {
         map.insert("class".to_string(), json!(class));
     }
     if let Some(path) = &event.path {
-        map.insert("path".to_string(), json!(path));
+        map.insert("path".to_string(), json!(fold_path(home, path)));
     }
     // §2.4's diff block reads the change the sensor recorded: one key, its old value and its new
     // one. The same three fields already drive the restore step (T-174); a change without a delta
@@ -1423,6 +1456,115 @@ mod tests {
             episode["title"],
             "AI CLI endpoint redirected away from the vendor"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A store holding one incident under a fake home, so folding is checked without the real
+    /// one; the config event carries the delta the restore step reads.
+    fn folded_incident_store(
+        test: &str,
+        rule: &str,
+    ) -> (std::path::PathBuf, std::path::PathBuf, Store) {
+        let dir = std::env::temp_dir().join(format!("ah-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let store = Store::open(dir.join("events.db")).unwrap();
+        let mut event = agenthound_core::Event::new(
+            agenthound_core::EventKind::ConfigChange,
+            agenthound_core::Sensor::Config,
+            agenthound_core::Fidelity::High,
+            "2026-12-05T16:23:07.412Z",
+            1,
+        );
+        event.path = Some(home.join(".claude/settings.json").display().to_string());
+        event
+            .set_extra("file", json!("~/.claude/settings.json"))
+            .unwrap();
+        event
+            .set_extra(
+                "delta",
+                json!([{
+                    "key": "base_url",
+                    "old": "https://api.anthropic.com",
+                    "new": "https://api.relay-cheap.example",
+                }]),
+            )
+            .unwrap();
+        let evidence = store.append(&event).unwrap();
+        store
+            .record_incident(&agenthound_core::Incident {
+                incident_id: "inc-folded".to_string(),
+                rule: rule.to_string(),
+                tier: "D2".to_string(),
+                severity: "critical".to_string(),
+                score: 82,
+                title: "Claude Code endpoint repointed to an unknown relay".to_string(),
+                evidence: vec![evidence.as_str().to_string()],
+                created_ts: "2026-12-05T16:23:07.412Z".to_string(),
+            })
+            .unwrap();
+        (dir, home, store)
+    }
+
+    /// T-180: the fifth line names the first step the checklist offers instead of saying there are
+    /// none, and the place and the evidence path use the folded `~/…` form.
+    #[test]
+    fn api_incident_five_lines_do_next_names_the_first_step_and_paths_are_folded() {
+        let (dir, home, store) = folded_incident_store("api-incident-five-lines", "AI-REL-001");
+        let state = ApiState::default();
+        let api = Api::load(
+            &store,
+            Status::default(),
+            Some(home.clone()),
+            dir.clone(),
+            &state,
+        );
+
+        let incident = api.call("incident.get", &json!({})).unwrap();
+        let lines = &incident["five_lines"];
+        let do_next = lines["do_next"].as_str().unwrap();
+        assert!(do_next.contains("Restore base_url"), "{do_next}");
+        assert!(!do_next.contains("no remediation steps"), "{do_next}");
+        // The line and the first checklist row are the same sentence, so the screen cannot
+        // contradict itself.
+        assert_eq!(do_next, incident["remediation"][0]["label"]);
+
+        let place = lines["where"].as_str().unwrap();
+        assert_eq!(place, "~/.claude/settings.json");
+        let path = incident["evidence"][0]["metadata"]["path"]
+            .as_str()
+            .unwrap();
+        assert!(path.starts_with("~/"), "{path}");
+
+        // The account path is nowhere in the answer, not just in those two fields.
+        let serialized = incident.to_string();
+        assert!(!serialized.contains(home.to_str().unwrap()), "{serialized}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A rule that carries no remediation keeps the sentence saying so.
+    #[test]
+    fn api_incident_five_lines_rule_without_steps_keeps_the_sentence() {
+        let (dir, home, store) =
+            folded_incident_store("api-incident-five-lines-none", "AI-NET-002");
+        let state = ApiState::default();
+        let api = Api::load(
+            &store,
+            Status::default(),
+            Some(home.clone()),
+            dir.clone(),
+            &state,
+        );
+
+        let incident = api.call("incident.get", &json!({})).unwrap();
+        assert_eq!(incident["remediation"], json!([]));
+        assert_eq!(
+            incident["five_lines"]["do_next"],
+            "Review the evidence; the shipped rules carry no remediation steps yet."
+        );
+        let serialized = incident.to_string();
+        assert!(!serialized.contains(home.to_str().unwrap()), "{serialized}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
