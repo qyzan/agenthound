@@ -13,10 +13,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
 use agenthound_core::ipc::Methods;
 use agenthound_core::settings::{Document, Settings, Sink, config_path};
-use agenthound_core::{Event, Status, Store, Triage};
+use agenthound_core::{Event, EventKind, Fidelity, Sensor, Status, Store, Triage};
 use alert::{
     AgentInfo, AlertEnvelope, AlertSink, Confidence, DeliveryStatus, FileSink, MachineInfo,
     PrivacyLevel, RuleRef, Severity, SlackSink, SubjectInfo, TelegramSink, WebhookSink,
@@ -157,6 +158,9 @@ pub struct ApiState {
     /// `alerts.no_egress`, shared with the run loop's sink gate so the tray's *Cut the cord*
     /// takes effect on the next delivery instead of the next start (T-194).
     no_egress: Arc<AtomicBool>,
+    /// When the last `hook.tool_use` arrived (T-206). The run loop drains it and opens §6.4's
+    /// session with it, so the hook reaches the loop without the API holding the loop's state.
+    hook_open: Mutex<Option<Instant>>,
 }
 
 impl ApiState {
@@ -177,6 +181,23 @@ impl ApiState {
 
     pub fn no_egress_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.no_egress)
+    }
+
+    /// Remember that a tool call was reported; the next tick opens §6.4's session with it.
+    pub fn note_hook(&self, at: Instant) {
+        let mut slot = self
+            .hook_open
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *slot = Some(slot.map_or(at, |seen| seen.max(at)));
+    }
+
+    /// Take the pending hook time, if a tool call arrived since the last tick.
+    pub fn take_hook(&self) -> Option<Instant> {
+        self.hook_open
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
     }
 
     pub fn open_count(&self, now: i64) -> usize {
@@ -303,11 +324,67 @@ impl Methods for Api<'_> {
             "sinks.test" => self.sinks_test(args),
             "doctor.report" => self.doctor_report(),
             "export.bundle" => self.export_bundle(args),
+            "hook.event" => self.hook_event(args),
             // `core` reports the same refusal for a method it does not delegate; keeping the text
             // identical means the window's `unknown method` branch does not need to know which
             // side answered.
             _ => Err("unknown method".to_string()),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// hook.event
+// ---------------------------------------------------------------------------
+
+impl Api<'_> {
+    /// §6.4's second opener, as the installed hook reports it: the `PreToolUse` payload the agent
+    /// just handed us becomes one `hook.tool_use` row, and the run loop opens a session from it.
+    ///
+    /// A payload that is not one we understand stores nothing and answers `stored: false` with
+    /// `ok: true`: the hook's job is to observe, never to stand between the agent and its tool,
+    /// so a schema drift is a missing signal and not a blocked call (§3.6).
+    fn hook_event(&self, args: &Value) -> Result<Value, String> {
+        let payload = args
+            .get("payload")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "hook.event needs a `payload` string".to_string())?;
+        let Some(tool_use) = sensors::hooks_sensor::parse_tool_use(payload) else {
+            return Ok(json!({"stored": false}));
+        };
+
+        let mut event = Event::new(
+            EventKind::HookToolUse,
+            Sensor::Hooks,
+            Fidelity::High,
+            crate::now_ts(),
+            crate::mono_now(),
+        );
+        event
+            .set_extra("tool", json!(tool_use.tool))
+            .expect("tool is not an envelope key");
+        event
+            .set_extra("input_digest", json!(tool_use.input_digest))
+            .expect("input_digest is not an envelope key");
+        // Folded like every other stored path, so the row never carries an account path (T-146).
+        let paths: Vec<String> = tool_use
+            .paths
+            .iter()
+            .map(|path| fold_path(self.home.as_deref(), path))
+            .collect();
+        event
+            .set_extra("paths", json!(paths))
+            .expect("paths is not an envelope key");
+        event
+            .set_extra("urls", json!(tool_use.urls))
+            .expect("urls is not an envelope key");
+
+        let id = self
+            .store
+            .append(&event)
+            .map_err(|error| error.to_string())?;
+        self.state.note_hook(Instant::now());
+        Ok(json!({"stored": true, "id": id.as_str()}))
     }
 }
 

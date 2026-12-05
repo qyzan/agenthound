@@ -2216,3 +2216,139 @@ fn capabilities_now() -> sensors::Capabilities {
         .unwrap_or(0);
     sensors::Capabilities::from_mask(mask)
 }
+
+// ---------------------------------------------------------------------------
+// T-206 — the hooks sensor runs (§1.1, §3.6, §6.4's second opener)
+// ---------------------------------------------------------------------------
+
+/// The captured Claude `PreToolUse (Bash)` payload, verbatim from `tests/fixtures/hooks/`.
+const HOOK_BASH: &str =
+    include_str!("../../../tests/fixtures/hooks/claude-code/2.1.278/pre-tool-use-bash.json");
+
+fn hook_rows(dir: &Path) -> Vec<agenthound_core::Event> {
+    let Ok(store) = Store::open(dir.join("events.db")) else {
+        return Vec::new();
+    };
+    store
+        .read_all()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|event| event.kind == EventKind::HookToolUse)
+        .collect()
+}
+
+fn hook_request(token: &str, payload: &str) -> Request {
+    Request {
+        method: "hook.event".to_string(),
+        token: Some(token.to_string()),
+        args: Some(serde_json::json!({"payload": payload})),
+    }
+}
+
+/// T-206 (positive): a real `PreToolUse` payload over the socket is one `hook.tool_use` row —
+/// the tool, a digest, and the host the tool asked for — and the command text is nowhere in it.
+#[test]
+fn runtime_hook_a_pretooluse_payload_is_one_row() {
+    let dir = temp_dir("hook-row");
+    let mut config = config(&dir, Vec::new());
+    let socket = dir.join("daemon.sock");
+    config.socket_path = Some(socket.clone());
+    config.run_for = Some(Duration::from_millis(5_000));
+
+    let runner = std::thread::spawn(move || run(&config));
+    let token = wait_for_token(&socket);
+    let answer = ask(&socket, &hook_request(&token, HOOK_BASH));
+    assert!(answer.ok, "hook.event failed: {answer:?}");
+    let result = answer.result.expect("a result");
+    assert_eq!(result["stored"], serde_json::json!(true), "{result}");
+    assert!(
+        result["id"].as_str().is_some_and(|id| !id.is_empty()),
+        "the row has its sealed id: {result}"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut rows = Vec::new();
+    while Instant::now() < deadline {
+        rows = hook_rows(&dir);
+        if !rows.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    assert_eq!(rows.len(), 1, "one tool call is one row: {rows:?}");
+    let row = &rows[0];
+    assert_eq!(
+        row.extras.get("tool").and_then(|tool| tool.as_str()),
+        Some("Bash")
+    );
+    assert!(
+        row.extras
+            .get("input_digest")
+            .and_then(|digest| digest.as_str())
+            .is_some_and(|digest| !digest.is_empty()),
+        "the input is a digest, not the text: {:?}",
+        row.extras
+    );
+    assert_eq!(
+        row.extras.get("urls"),
+        Some(&serde_json::json!(["example.com"])),
+        "§3.6: the host the tool asked for, with no scheme and no path"
+    );
+    let stored = serde_json::to_string(row).unwrap();
+    assert!(
+        !stored.contains("curl -sI") && !stored.contains("head -1"),
+        "the command text never reaches the store: {stored}"
+    );
+
+    // The daemon is still serving after the delivery: the hook never stands in the tool's way.
+    let status = ask(
+        &socket,
+        &Request {
+            method: "status.get".to_string(),
+            token: Some(token.clone()),
+            args: None,
+        },
+    );
+    assert!(status.ok, "the daemon still answers: {status:?}");
+
+    let _ = runner.join();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// T-206 (negative): a payload that is not the schema stores nothing, and the answer is still
+/// `ok` — a dead or drifted hook is a missing signal, never a blocked tool call (§3.6).
+#[test]
+fn runtime_hook_a_malformed_payload_stores_nothing_and_fails_open() {
+    let dir = temp_dir("hook-malformed");
+    let mut config = config(&dir, Vec::new());
+    let socket = dir.join("daemon.sock");
+    config.socket_path = Some(socket.clone());
+    config.run_for = Some(Duration::from_millis(4_000));
+
+    let runner = std::thread::spawn(move || run(&config));
+    let token = wait_for_token(&socket);
+    for payload in [
+        "{\"hook_event_name\": \"PreToolUse\"}",
+        "not json at all",
+        "{\"hook_event_name\": \"SessionStart\"}",
+    ] {
+        let answer = ask(&socket, &hook_request(&token, payload));
+        assert!(answer.ok, "the hook fails open: {answer:?}");
+        assert_eq!(
+            answer.result.expect("a result")["stored"],
+            serde_json::json!(false),
+            "nothing is stored for {payload}"
+        );
+    }
+
+    std::thread::sleep(Duration::from_millis(600));
+    let rows = hook_rows(&dir);
+    assert!(
+        rows.is_empty(),
+        "a payload the sensor cannot read leaves no row: {rows:?}"
+    );
+
+    let _ = runner.join();
+    let _ = fs::remove_dir_all(&dir);
+}

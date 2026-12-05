@@ -249,6 +249,7 @@ for the GUI.
 | `scan.start` / `scan.cancel` | COLD pass, with progress events |
 | `export.bundle` | write a redacted bundle to a chosen path |
 | `events.subscribe` | push stream; replaces polling entirely |
+| `hook.event` | the installed Claude/Codex hook hands the daemon its `PreToolUse` payload; answers `stored: false` rather than failing, so a hook never blocks a tool call |
 
 Push, not poll: one subscription per window, server-side coalescing at 250 ms. A hidden
 window drops its subscription, which is why the tray costs no wakeups.

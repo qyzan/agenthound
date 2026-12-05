@@ -391,6 +391,11 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             &mut session,
             &secret_home,
         )?;
+        // §6.4's second opener: a `hook.tool_use` that arrived over the socket opens a session
+        // without a pid, so a tool call reported by a hook makes the next seconds warm.
+        while let Some(at) = api_state.take_hook() {
+            session.open_from_hook(at);
+        }
         // §6.4: the sampler walks a session's pids, and nothing while the session is closed.
         let warm = session.is_warm(Instant::now());
         process.set_warm(warm);
@@ -650,6 +655,14 @@ impl Session {
         std::mem::take(&mut self.held)
     }
 
+    /// §6.4's second opener: a `hook.tool_use` opens the session without a pid. The hook is the
+    /// only witness of the tool call, so it holds the same 90 s of silence an agent's exit does,
+    /// and never shortens a window another opener already set.
+    fn open_from_hook(&mut self, at: Instant) {
+        let until = at + SESSION_SILENCE;
+        self.warm_until = Some(self.warm_until.map_or(until, |open| open.max(until)));
+    }
+
     /// `true` once an agent has outlived §6.7's dwell, and for 90 s after the last agent went
     /// quiet. Only a live, dwelled agent slides the window, so a one-shot `claude --version` opens
     /// nothing and a closed session still expires.
@@ -731,6 +744,29 @@ mod idle_gating_tests {
         session.note_exit(8);
         assert!(!session.is_warm(base + Duration::from_secs(1)));
         assert!(!session.is_warm(base + Duration::from_secs(30)));
+    }
+
+    /// T-206: §6.4's second opener. A `hook.tool_use` opens the session with no agent process
+    /// in the tree, and it closes on the same 90 s of silence.
+    #[test]
+    fn hook_a_tool_use_opens_a_session_without_a_pid() {
+        let base = Instant::now();
+        let mut session = Session::default();
+        assert!(!session.is_warm(base), "nothing has opened it");
+
+        session.open_from_hook(base);
+        assert!(
+            session.is_warm(base + Duration::from_secs(1)),
+            "the hook opened the session"
+        );
+        assert!(
+            session.is_warm(base + Duration::from_secs(89)),
+            "it holds §6.4's 90 s of silence"
+        );
+        assert!(
+            !session.is_warm(base + Duration::from_secs(200)),
+            "and closes when the silence outlives it"
+        );
     }
 
     /// The user's IDLE agreement: outside a session only an agent binary's exec is recorded.

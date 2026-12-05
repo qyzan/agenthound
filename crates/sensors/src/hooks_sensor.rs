@@ -377,6 +377,100 @@ impl SensorHooks {
     }
 }
 
+/// One parsed `PreToolUse` delivery, in §1.1's `hook.tool_use` shape.
+///
+/// What tool, a digest of its input, the paths it names and the hosts it asks for — never the
+/// command text, the prompt or the response body (T-025, §3.6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookToolUse {
+    pub tool: String,
+    pub input_digest: String,
+    pub paths: Vec<String>,
+    pub urls: Vec<String>,
+}
+
+/// How many paths and hosts one row may carry: a tool call that names thousands of files is a
+/// tool call, not a reason to write a row a reader cannot use.
+const HOOK_ROW_MAX: usize = 32;
+
+/// The hook's stdin as §1.1's `hook.tool_use`.
+///
+/// `None` for anything that is not a `PreToolUse` carrying a tool and its input: a hook that is
+/// dead, uninstalled or has drifted to another schema stores no row, and the caller fails open
+/// — the tool call proceeds either way (§3.6 "The fail-open hole is the real risk").
+pub fn parse_tool_use(payload: &str) -> Option<HookToolUse> {
+    let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+    if value.get("hook_event_name")?.as_str()? != "PreToolUse" {
+        return None;
+    }
+    let tool = value.get("tool_name")?.as_str()?.trim().to_string();
+    if tool.is_empty() {
+        return None;
+    }
+    let input = value.get("tool_input")?;
+    let text = match input {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Object(fields) => serde_json::to_string(fields).ok()?,
+        _ => return None,
+    };
+
+    let mut paths = Vec::new();
+    let mut urls = Vec::new();
+    if let serde_json::Value::Object(fields) = input {
+        // The structured fields both agents use for a file (`file_path` in Claude's Edit/Read,
+        // `path` where a tool takes a directory, `notebook_path` in NotebookEdit).
+        for key in ["file_path", "path", "notebook_path"] {
+            if let Some(path) = fields.get(key).and_then(|value| value.as_str()) {
+                push_path(&mut paths, path);
+            }
+        }
+        if let Some(url) = fields.get("url").and_then(|value| value.as_str()) {
+            push_host(&mut urls, url);
+        }
+    }
+    // A URL inside a command is text, not structure (§3.6), but it is still the host the agent
+    // asked for, which is what AI-CAN-002 reads.
+    for url in SensorHooks::extract_urls(&text) {
+        push_host(&mut urls, &url);
+    }
+
+    Some(HookToolUse {
+        tool,
+        input_digest: compute_input_digest(&text),
+        paths,
+        urls,
+    })
+}
+
+/// Keep a path the tool named, if it is one the store may carry: absolute or `~/`, deduplicated,
+/// and no more than [`HOOK_ROW_MAX`] of them.
+fn push_path(paths: &mut Vec<String>, path: &str) {
+    let path = path.trim();
+    if path.is_empty() || !(path.starts_with('/') || path.starts_with("~/")) {
+        return;
+    }
+    if paths.len() < HOOK_ROW_MAX && !paths.iter().any(|seen| seen == path) {
+        paths.push(path.to_string());
+    }
+}
+
+/// Keep the host of a URL — no scheme, no port, no path, no query (§3.6).
+fn push_host(urls: &mut Vec<String>, url: &str) {
+    let rest = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = host.rsplit_once(':').map_or(host, |(host, _port)| host);
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || !host.contains('.') {
+        return;
+    }
+    if urls.len() < HOOK_ROW_MAX && !urls.iter().any(|seen| seen == &host) {
+        urls.push(host);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,5 +607,81 @@ mod tests {
         let event = event.unwrap();
         assert_eq!(event.event_type, HookEventType::PostToolUseFailure);
         assert!(!event.success);
+    }
+}
+
+#[cfg(test)]
+mod payload_tests {
+    use super::*;
+
+    /// The captured Claude `PreToolUse` (WebFetch) from `tests/fixtures/hooks/`.
+    const CLAUDE_WEBFETCH: &str = include_str!(
+        "../../../tests/fixtures/hooks/claude-code/2.1.278/pre-tool-use-webfetch.json"
+    );
+    const CLAUDE_BASH: &str =
+        include_str!("../../../tests/fixtures/hooks/claude-code/2.1.278/pre-tool-use-bash.json");
+    const CODEX_APPLY_PATCH: &str =
+        include_str!("../../../tests/fixtures/hooks/codex/0.174.0/pre-tool-use-apply_patch.json");
+    const CLAUDE_POST: &str =
+        include_str!("../../../tests/fixtures/hooks/claude-code/2.1.278/post-tool-use-bash.json");
+    const CLAUDE_SESSION_START: &str =
+        include_str!("../../../tests/fixtures/hooks/claude-code/2.1.278/session-start.json");
+
+    /// Positive: a captured `PreToolUse` becomes one row, and its URL is a host, not a path.
+    #[test]
+    fn hooks_pre_tool_use_is_one_row_of_hosts_only() {
+        let row = parse_tool_use(CLAUDE_WEBFETCH).expect("a captured PreToolUse is a row");
+
+        assert_eq!(row.tool, "WebFetch");
+        assert_eq!(row.urls, vec!["example.com".to_string()]);
+        assert!(
+            !row.urls.iter().any(|url| url.contains('/')),
+            "§3.6: hosts only, no path: {:?}",
+            row.urls
+        );
+        assert_eq!(
+            row.input_digest,
+            compute_input_digest(&{
+                let value: serde_json::Value = serde_json::from_str(CLAUDE_WEBFETCH).unwrap();
+                serde_json::to_string(value["tool_input"].as_object().unwrap()).unwrap()
+            })
+        );
+        let rendered = format!("{:?}", row);
+        assert!(
+            !rendered.contains("<prompt>") && !rendered.contains("colors"),
+            "the prompt text never reaches the row: {rendered}"
+        );
+    }
+
+    /// Positive: a URL inside a command is text, but its host is still the host it asked for.
+    #[test]
+    fn hooks_a_url_inside_a_command_is_a_host() {
+        let row = parse_tool_use(CLAUDE_BASH).expect("a captured bash PreToolUse is a row");
+        assert_eq!(row.tool, "Bash");
+        assert_eq!(row.urls, vec!["example.com".to_string()]);
+    }
+
+    /// Positive: Codex's `apply_patch` carries the patch as text; the row is a digest and no host.
+    #[test]
+    fn hooks_codex_apply_patch_is_a_digest_only() {
+        let row =
+            parse_tool_use(CODEX_APPLY_PATCH).expect("a captured apply_patch PreToolUse is a row");
+        assert_eq!(row.tool, "apply_patch");
+        assert!(row.urls.is_empty(), "{:?}", row.urls);
+        assert!(!row.input_digest.is_empty());
+    }
+
+    /// Negative: only `PreToolUse` is a row (§3.6 reads that event alone), and a payload that is
+    /// not the schema at all is nothing to store — the caller fails open.
+    #[test]
+    fn hooks_other_and_malformed_payloads_are_not_rows() {
+        assert!(parse_tool_use(CLAUDE_POST).is_none(), "PostToolUse");
+        assert!(
+            parse_tool_use(CLAUDE_SESSION_START).is_none(),
+            "SessionStart"
+        );
+        assert!(parse_tool_use("{\"hook_event_name\": \"PreToolUse\"}").is_none());
+        assert!(parse_tool_use("not json at all").is_none());
+        assert!(parse_tool_use("").is_none());
     }
 }
