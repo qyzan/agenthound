@@ -14,6 +14,8 @@ export interface WizardState {
     scanError: string | null;
     channelConfigured: boolean;
     channelType: ChannelType | null;
+    /** The one field the chosen channel needs: log path, webhook URL or bot token. */
+    channelValue: string;
     channelTested: boolean;
     channelError: string | null;
     monitoringStarted: boolean;
@@ -37,6 +39,7 @@ export function Wizard({ onComplete, backend = ipcBackend }: WizardProps) {
         scanError: null,
         channelConfigured: false,
         channelType: null,
+        channelValue: "",
         channelTested: false,
         channelError: null,
         monitoringStarted: false,
@@ -291,16 +294,17 @@ function Step3Channel({
     backend: WizardBackend;
 }) {
     const [testing, setTesting] = useState(false);
-    const [saving, setSaving] = useState(false);
 
+    // Picking a channel no longer writes anything: §3.2's value is part of the write, so the
+    // step asks for it and `sendTest` saves the channel before testing it (T-147).
     const selectChannel = (type: ChannelType | null) => {
-        update({ channelType: type, channelConfigured: type !== null, channelTested: false, channelError: null });
-        if (type === null) return;
-        setSaving(true);
-        backend
-            .saveChannel(type)
-            .catch(error => update({ channelError: String(error) }))
-            .finally(() => setSaving(false));
+        update({
+            channelType: type,
+            channelValue: "",
+            channelConfigured: false,
+            channelTested: false,
+            channelError: null,
+        });
     };
 
     const sendTest = async () => {
@@ -308,14 +312,22 @@ function Step3Channel({
         setTesting(true);
         update({ channelError: null });
         try {
+            await backend.saveChannel(state.channelType, state.channelValue);
             await backend.testChannel(state.channelType);
-            update({ channelTested: true });
+            update({ channelConfigured: true, channelTested: true });
         } catch (error) {
-            update({ channelError: String(error) });
+            update({ channelConfigured: false, channelError: String(error) });
         } finally {
             setTesting(false);
         }
     };
+
+    const valueLabel =
+        state.channelType === "file"
+            ? "Alert log path"
+            : state.channelType === "telegram"
+              ? "Bot token"
+              : "Webhook URL";
 
     const channels: { type: ChannelType | null; label: string }[] = [
         { type: null, label: "Skip (no alerts)" },
@@ -350,10 +362,20 @@ function Step3Channel({
 
             {state.channelType !== null && (
                 <div style={{ marginBottom: "1rem" }}>
+                    <label style={{ display: "block", marginBottom: "0.5rem" }}>
+                        {valueLabel}
+                        <input
+                            type="text"
+                            value={state.channelValue}
+                            onChange={event => update({ channelValue: event.target.value })}
+                            disabled={testing}
+                            style={{ display: "block", width: "100%", padding: "0.25rem", marginTop: "0.25rem" }}
+                        />
+                    </label>
                     <button
                         onClick={sendTest}
-                        disabled={testing || saving}
-                        style={{ padding: "0.5rem 1rem", cursor: testing || saving ? "not-allowed" : "pointer" }}
+                        disabled={testing}
+                        style={{ padding: "0.5rem 1rem", cursor: testing ? "not-allowed" : "pointer" }}
                     >
                         {testing ? "Sending..." : "Send test alert"}
                     </button>

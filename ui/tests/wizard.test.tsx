@@ -61,6 +61,33 @@ describe("wizard", () => {
         });
     });
 
+    it("wizard_channel_write_carries_the_value_and_tests_the_sink_it_saved", async () => {
+        const backend = fakeBackend();
+        render(<Wizard backend={backend} />);
+
+        consentAndNext();
+        fireEvent.click(screen.getByRole("button", { name: "Start scan" }));
+        await waitFor(() => expect(text()).toContain("Agents found: 3"));
+        fireEvent.click(screen.getByRole("button", { name: "Next" }));
+
+        // Picking a channel collects its one field; nothing is written until *Send test*.
+        fireEvent.click(screen.getByLabelText("File sink (local JSONL)"));
+        expect(backend.saveChannel).not.toHaveBeenCalled();
+        fireEvent.change(screen.getByLabelText("Alert log path"), {
+            target: { value: "/tmp/agenthound-test/alerts.jsonl" },
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Send test alert" }));
+
+        await waitFor(() =>
+            expect(backend.saveChannel).toHaveBeenCalledWith(
+                "file",
+                "/tmp/agenthound-test/alerts.jsonl",
+            ),
+        );
+        expect(backend.testChannel).toHaveBeenCalledWith("file");
+        await waitFor(() => expect(text()).toContain("✓ Test sent"));
+    });
+
     it("wizard_shows_the_scan_progress_it_is_given", async () => {
         let finish: (summary: ScanSummary) => void = () => {};
         const backend = fakeBackend({

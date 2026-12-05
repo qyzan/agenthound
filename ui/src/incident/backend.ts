@@ -22,16 +22,19 @@ export const ipcIncident: IncidentBackend = {
     async timelineQuery() {
         return await daemonRequest<TimelineEntry[]>("timeline.query");
     },
-    async incidentGet() {
-        return await daemonRequest<Incident>("incident.get");
+    async incidentGet(id) {
+        return await daemonRequest<Incident>("incident.get", { id });
     },
-    async ack() {
-        await daemonRequest("incident.ack");
+    async ack(id) {
+        await daemonRequest("incident.ack", { id });
     },
-    async snooze() {
-        await daemonRequest("incident.snooze");
+    async snooze(id, minutes) {
+        await daemonRequest("incident.snooze", { id, minutes });
     },
-    async exportBundle() {
-        return await daemonRequest<{ path: string }>("export.bundle");
+    async exportBundle(id, options) {
+        return await daemonRequest<{ path: string }>("export.bundle", {
+            id,
+            include_paths: options.include_paths,
+        });
     },
 };

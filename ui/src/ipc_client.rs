@@ -156,6 +156,14 @@ mod tests {
         std::env::temp_dir().join(format!("ah-ui-{}-{name}.sock", std::process::id()))
     }
 
+    /// The two live-daemon tests below change process-wide environment (socket, config home),
+    /// so they run one at a time and restore what they found.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn lock_env() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
     fn live_daemon(
         name: &str,
         status: CoreStatus,
@@ -279,9 +287,10 @@ mod tests {
         drop(store);
 
         // `settings.set`/`settings.reset` write the config document: keep them off the real one.
+        let _env = lock_env();
         let previous = std::env::var_os("XDG_CONFIG_HOME");
-        // SAFETY: this test is the only one in this binary that reads the config path, and the
-        // value is restored before it returns.
+        // SAFETY: `ENV_LOCK` keeps the two environment-changing tests apart, and the value is
+        // restored before this one returns.
         unsafe { std::env::set_var("XDG_CONFIG_HOME", &config_dir) };
 
         let socket = dir.join("daemon.sock");
@@ -395,6 +404,167 @@ mod tests {
         match previous {
             Some(value) => unsafe { std::env::set_var("XDG_CONFIG_HOME", value) },
             None => unsafe { std::env::remove_var("XDG_CONFIG_HOME") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T-147: one write per screen goes through the exact function the Tauri command calls, and
+    /// the daemon accepts it because the arguments reach it. A write without its arguments is
+    /// still refused, which is what the window used to send.
+    #[test]
+    fn ipc_args_each_screen_writes_through_the_shell_command() {
+        use std::time::{Duration, Instant};
+
+        use agenthound_core::{Event, EventKind, Fidelity, Sensor, Store};
+        use daemon::{RunConfig, run};
+
+        use crate::bridge;
+
+        let _env = lock_env();
+        let dir = std::env::temp_dir().join(format!(
+            "ah-ui-args-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let home = dir.join("home");
+        let data = dir.join("data");
+        let config_dir = dir.join("config");
+        std::fs::create_dir_all(data.join("agenthound")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&config_dir).unwrap();
+
+        let store = Store::open(data.join("agenthound").join("events.db")).unwrap();
+        let mono = store.head_mono().unwrap_or(0) + 1;
+        let mut event = Event::new(
+            EventKind::ConfigChange,
+            Sensor::Config,
+            Fidelity::High,
+            "2026-12-05T09:02:11.000Z".to_string(),
+            mono,
+        );
+        event
+            .set_extra("file", serde_json::json!("~/.claude/settings.json"))
+            .unwrap();
+        event
+            .set_extra("keys", serde_json::json!(["DISABLE_TELEMETRY"]))
+            .unwrap();
+        event
+            .set_extra("new_value", serde_json::json!("1"))
+            .unwrap();
+        store.append(&event).unwrap();
+        drop(store);
+
+        let previous_socket = std::env::var_os("AGENTHOUNDD_SOCKET");
+        let previous_config = std::env::var_os("XDG_CONFIG_HOME");
+        let socket = dir.join("daemon.sock");
+        // SAFETY: `ENV_LOCK` serialises this with the other environment-changing test, and both
+        // values are restored before returning.
+        unsafe {
+            std::env::set_var("AGENTHOUNDD_SOCKET", &socket);
+            std::env::set_var("XDG_CONFIG_HOME", &config_dir);
+        }
+
+        let settings = RunConfig {
+            store_path: data.join("agenthound").join("events.db"),
+            alert_path: data.join("agenthound").join("alerts.jsonl"),
+            watch_dirs: Vec::new(),
+            config_files: Vec::new(),
+            sinks: Vec::new(),
+            home: Some(home.clone()),
+            socket_path: Some(socket.clone()),
+            socket_required: true,
+            run_for: Some(Duration::from_secs(8)),
+        };
+        let runner = thread::spawn(move || run(&settings));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while read_token(&socket).is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "the daemon never bound its socket"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        // Settings screen: *Save* is `settings.set` with the key and its value.
+        bridge::request_with_args(
+            "settings.set",
+            serde_json::json!({ "path": "app.theme", "value": "dark" }),
+        )
+        .expect("settings.set with its arguments");
+        let snapshot = bridge::request("settings.get").expect("settings.get");
+        assert_eq!(snapshot["values"]["app.theme"].as_str(), Some("dark"));
+
+        // Settings screen: *Send test* is `sinks.test` by index (the local log when none is set).
+        let sink = bridge::request_with_args("sinks.test", serde_json::json!({ "index": 0 }))
+            .expect("sinks.test with its index");
+        assert_eq!(sink["ok"], true, "the file sink accepts the test: {sink}");
+
+        // Incident screen: triage and export name the incident.
+        let incident = bridge::request("incident.get").expect("incident.get");
+        let id = incident["id"].as_str().expect("incident id").to_string();
+        let acked = bridge::request_with_args("incident.ack", serde_json::json!({ "id": id }))
+            .expect("incident.ack with its id");
+        assert_eq!(acked["acknowledged"], true);
+        bridge::request_with_args(
+            "incident.snooze",
+            serde_json::json!({ "id": id, "minutes": 30 }),
+        )
+        .expect("incident.snooze with its minutes");
+        let bundle = bridge::request_with_args(
+            "export.bundle",
+            serde_json::json!({ "id": id, "include_paths": false }),
+        )
+        .expect("export.bundle with its options");
+        assert!(std::path::Path::new(bundle["path"].as_str().unwrap_or_default()).is_file());
+
+        // Wizard: choosing a channel writes `alerts.sinks` with the value the step collected,
+        // then `sinks.test` names the index that write created.
+        bridge::request_with_args(
+            "settings.set",
+            serde_json::json!({
+                "path": "alerts.sinks",
+                "value": [{ "type": "file", "path": data.join("alerts.jsonl").display().to_string() }],
+            }),
+        )
+        .expect("the wizard's channel write");
+        let wizard_sink =
+            bridge::request_with_args("sinks.test", serde_json::json!({ "index": 0 }))
+                .expect("sinks.test for the channel just written");
+        assert_eq!(
+            wizard_sink["ok"], true,
+            "the written channel accepts a test: {wizard_sink}"
+        );
+
+        // The old shape — a method with no arguments — is still refused, so this test cannot
+        // pass if the arguments are dropped on the way.
+        match bridge::request("settings.set") {
+            Err(ClientError::Refused(reason)) => {
+                assert!(
+                    reason.contains("path"),
+                    "the refusal names what it needs: {reason}"
+                )
+            }
+            other => panic!("a write with no arguments must be refused: {other:?}"),
+        }
+
+        runner
+            .join()
+            .expect("daemon thread")
+            .expect("the daemon run");
+
+        unsafe {
+            match previous_socket {
+                Some(value) => std::env::set_var("AGENTHOUNDD_SOCKET", value),
+                None => std::env::remove_var("AGENTHOUNDD_SOCKET"),
+            }
+            match previous_config {
+                Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+                None => std::env::remove_var("XDG_CONFIG_HOME"),
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

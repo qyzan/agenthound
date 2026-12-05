@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-05 (T-146 done; board 100/102, T-147/T-148 open)
+**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-05 (T-147 done; board 101/103, T-148/T-149 open)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-147 | window: `daemon_request` sends no arguments, so the write buttons still fail | M | ⬜ |
+| T-148 | ipc: `incident.ack`/`snooze` are memory-only, so a restart forgets them | M | ⬜ |
 
 ## Next
 
-1. T-147 and T-148 (filed from T-146), then posture readers for the other fifteen families.
+1. T-148 (triage persistence) and T-149 (Telegram chat id), then posture readers for the other fifteen families.
 
 ## Blocked
 
@@ -23,6 +23,7 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-147 | ui: `daemon_request` forwards arguments, so each screen's write reaches the daemon | 2026-12-05 |
 | T-146 | ipc: the remaining thirteen §5 methods answer on the daemon socket | 2026-12-05 |
 | T-145 | daemon: `mono` continues above the stored head, so a restart appends | 2026-12-04 |
 | T-144 | ui: root App, Overview, screen routing, §8 notice + *Start monitoring* | 2026-12-04 |
@@ -41,7 +42,7 @@
 - Cap eviction records evicted ids (`evicted_events`, only those a survivor still names), so `verify()` counts a gap as `Replay.trims`; a genuine `PrevMismatch` still reports.
 - Rules (T-133): four Rust detectors in `detect::rules` + `rules/detection/*.toml` (ADR-0008); the YAML parser, matcher and sequence engine are gone; `Tier` lives in `rules`.
 - `handle_request` refuses `token: None` (`missing token`) and a wrong token (`invalid token`); nothing is exempt.
-- §5 surface (T-146): `handle_request_with(server, request, Some(&dyn Methods))` keeps the token check in `core`; `daemon::api::Api` answers the other thirteen methods over `Store` + `Document` + `inventory`, rebuilt per request. `Request.args` is optional JSON. Ack/snooze are `ApiState` memory (T-148); `settings.reset` deletes only the config document. `daemon_request` still passes no args (T-147).
+- §5 surface (T-146): `handle_request_with(server, request, Some(&dyn Methods))` keeps the token check in `core`; `daemon::api::Api` answers the other thirteen methods over `Store` + `Document` + `inventory`, rebuilt per request. `Request.args` is optional JSON. Ack/snooze are `ApiState` memory (T-148); `settings.reset` deletes only the config document. `daemon_request` forwards `args` (T-147), and `settings.set` renders nested values as TOML inline tables, not JSON.
 - `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`); `publish` holds ≤ 8192, drops the oldest.
 - Fake homes: `tests/fixtures/homes/<family>/` (17); `agenthound agents` scans `$HOME`/`--home`, sorted, `version` `-` (T-013).
 - Families (T-139/T-141): seventeen signatures in `rules/agents/` (incl. `freebuff` at `~/.config/manicode`); Cursor is cli+ide (`agent`, `~/.cursor/cli-config.json`),
@@ -61,8 +62,7 @@
 - Release (T-060): dist targets the host (`--artifacts local`); app bundles, other OSes and cosign are in `release-app.yml`.
 - A11y + memory (T-056): `?` sheet, Escape + focus return, named controls, no px sizes; 125.1/80.5/0 MB open/tray/closed vs 150/90/0, hidden freezes the webview (`WEBKIT_DISABLE_DMABUF_RENDERER=1`).
 - Doctor (T-055): static matrix + daemon report; unreported = `unavailable`; one copy-paste fix per gap.
-- Timeline/Incident (T-053): rows expand to evidence ids, gaps inline; the incident shows five lines, tier/score/threshold, evidence, reversible remediation. No daemon methods.
-- Settings (T-052): one entry per §3 key; effective value + `source` always shown; invalid windows rejected before `settings.set`; delete-all typed; secrets masked. The allowlist (T-140) offers the 17 seeded families as pickers with display name + default dirs, writes the family id only, and still takes a typed custom id.
+- Timeline/Incident (T-053): rows expand to evidence ids, gaps inline; an incident shows five lines, tier/score/threshold, evidence, reversible remediation. Settings (T-052): one entry per §3 key, effective value + `source` always shown, invalid values rejected before `settings.set`, delete-all typed, secrets masked; the allowlist (T-140) offers the 17 families as pickers and still takes a typed custom id.
 - Shell (T-050/T-143): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; token `<socket>.token` `0600`; one shell per session; build with `npm --prefix ui run build` first, then `cargo build -p ui --features desktop` (GTK/WebKit headers, `tray-icon` feature, icon in `ui/icons/`).
 - Posture (T-142): `posture::collect` reads Claude's `settings.json` (`defaultMode`, `.env` deny) + `~/.claude.json`
   `mcpServers`, Codex `approval_policy`/`sandbox_mode`/`default_permissions`/`sandbox_workspace_write.network_access`,

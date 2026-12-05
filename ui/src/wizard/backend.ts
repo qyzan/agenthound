@@ -24,10 +24,41 @@ export interface WizardBackend {
     startScan(onProgress?: (progress: ScanProgress) => void): Promise<ScanSummary>;
     /** `scan.cancel`: stop the pass, keeping what it already found. */
     cancelScan(): Promise<void>;
-    /** `settings.set` for the chosen sink. */
-    saveChannel(channel: ChannelType): Promise<void>;
-    /** `sinks.test`: one synthetic alert to the chosen sink. */
+    /**
+     * `settings.set` for the chosen sink: the step collects the one field the channel needs
+     * (path, webhook URL or bot token) and appends it to `alerts.sinks`.
+     */
+    saveChannel(channel: ChannelType, value: string): Promise<void>;
+    /** `sinks.test`: one synthetic alert to the channel `saveChannel` just wrote. */
     testChannel(channel: ChannelType): Promise<void>;
+}
+
+/** §3.2's four fields, in the order the settings schema names them. */
+function sinkEntry(channel: ChannelType, value: string): Record<string, unknown> {
+    switch (channel) {
+        case "file":
+            return { type: "file", path: value };
+        case "slack":
+            return { type: "slack", webhook: value };
+        // Telegram needs two values; the step collects the token and leaves the chat id to
+        // Settings, exactly as the settings editor does, so the write says what it lacks.
+        case "telegram":
+            return { type: "telegram", token: value, chat_id: "" };
+        case "webhook":
+            return { type: "webhook", url: value };
+    }
+}
+
+/** The channels the daemon currently holds; an unreadable value is an error, not an empty list. */
+async function sinks(): Promise<Record<string, unknown>[]> {
+    const snapshot = await daemonRequest<{ values: Record<string, unknown> }>("settings.get");
+    const value = snapshot.values["alerts.sinks"];
+    if (!Array.isArray(value)) {
+        return [];
+    }
+    return value.map(entry =>
+        typeof entry === "object" && entry !== null ? (entry as Record<string, unknown>) : {},
+    );
 }
 
 export const ipcBackend: WizardBackend = {
@@ -37,10 +68,26 @@ export const ipcBackend: WizardBackend = {
     async cancelScan() {
         await daemonRequest("scan.cancel");
     },
-    async saveChannel() {
-        await daemonRequest("settings.set");
+    async saveChannel(channel, value) {
+        const trimmed = value.trim();
+        if (trimmed === "") {
+            throw new Error("this channel needs a value before it can be saved");
+        }
+        const existing = await sinks();
+        await daemonRequest("settings.set", {
+            path: "alerts.sinks",
+            value: [...existing, sinkEntry(channel, trimmed)],
+        });
     },
-    async testChannel() {
-        await daemonRequest("sinks.test");
+    async testChannel(channel) {
+        const existing = await sinks();
+        let index = -1;
+        existing.forEach((sink, at) => {
+            if (sink.type === channel) index = at;
+        });
+        if (index < 0) {
+            throw new Error("save the channel before testing it");
+        }
+        await daemonRequest("sinks.test", { index });
     },
 };

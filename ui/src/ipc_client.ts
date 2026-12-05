@@ -42,10 +42,14 @@ export async function startMonitoring(): Promise<DaemonState> {
     }
 }
 
-/** Any other method of the IPC surface, unchanged. Throws with the daemon's own reason. */
-export async function daemonRequest<T>(method: string): Promise<T> {
+/**
+ * Any other method of the IPC surface, with its arguments. Throws with the daemon's own reason;
+ * `args` is omitted from the wire when the method needs none, so the daemon sees the same
+ * request the CLI builds.
+ */
+export async function daemonRequest<T>(method: string, args?: unknown): Promise<T> {
     if (!inShell()) {
         throw new Error("not running inside the agenthound shell");
     }
-    return await invoke<T>("daemon_request", { method });
+    return await invoke<T>("daemon_request", { method, args: args ?? null });
 }

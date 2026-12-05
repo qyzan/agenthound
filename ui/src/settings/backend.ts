@@ -35,14 +35,14 @@ export const ipcSettings: SettingsBackend = {
     async load() {
         return await daemonRequest<SettingsSnapshot>("settings.get");
     },
-    async set() {
-        await daemonRequest("settings.set");
+    async set(path, value) {
+        await daemonRequest("settings.set", { path, value });
     },
     async reset() {
         await daemonRequest("settings.reset");
     },
-    async testSink() {
-        return await daemonRequest<SinkTestResult>("sinks.test");
+    async testSink(index) {
+        return await daemonRequest<SinkTestResult>("sinks.test", { index });
     },
     async openConfig() {
         await daemonRequest("config.open");

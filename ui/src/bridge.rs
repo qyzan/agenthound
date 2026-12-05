@@ -99,6 +99,13 @@ pub fn request(method: &str) -> Result<Value, ClientError> {
     DaemonClient::new(socket_path()).request(method)
 }
 
+/// The same round trip with the method's arguments (`settings.set`'s `path`/`value`,
+/// `sinks.test`'s `index`, an incident `id`). `daemon_request` forwards what the window sent
+/// instead of dropping it (T-147).
+pub fn request_with_args(method: &str, args: Value) -> Result<Value, ClientError> {
+    DaemonClient::new(socket_path()).request_with_args(method, args)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

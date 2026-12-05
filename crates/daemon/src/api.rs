@@ -505,13 +505,45 @@ impl Api<'_> {
 
 /// A JSON argument as the TOML literal `Document::set` parses. `null` is refused: it is not a
 /// value any §3 key can hold.
+///
+/// Arrays and tables keep TOML's own syntax (`{ type = "file", path = "…" }`, not JSON's
+/// `:`), because `Document::set` parses the text as TOML: a JSON object would arrive as a
+/// string and `alerts.sinks` would be refused as "expected a sequence" (T-147).
 fn toml_literal(value: &Value) -> Result<String, String> {
     match value {
         Value::Null => Err("null is not a settings value".to_string()),
         Value::String(text) => {
             serde_json::to_string(text).map_err(|error| format!("cannot quote string: {error}"))
         }
-        other => Ok(other.to_string()),
+        Value::Bool(flag) => Ok(flag.to_string()),
+        Value::Number(number) => Ok(number.to_string()),
+        Value::Array(items) => {
+            let mut rendered = Vec::with_capacity(items.len());
+            for item in items {
+                rendered.push(toml_literal(item)?);
+            }
+            Ok(format!("[{}]", rendered.join(", ")))
+        }
+        Value::Object(table) => {
+            let mut rendered = Vec::with_capacity(table.len());
+            for (key, item) in table {
+                rendered.push(format!("{} = {}", toml_key(key), toml_literal(item)?));
+            }
+            Ok(format!("{{{}}}", rendered.join(", ")))
+        }
+    }
+}
+
+/// A bare TOML key when the name allows it, a quoted one otherwise.
+fn toml_key(key: &str) -> String {
+    if !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        key.to_string()
+    } else {
+        serde_json::to_string(key).unwrap_or_else(|_| format!("\"{key}\""))
     }
 }
 
@@ -874,8 +906,35 @@ mod tests {
     fn api_toml_literal_quotes_strings_and_refuses_null() {
         assert_eq!(toml_literal(&json!("id")).unwrap(), "\"id\"");
         assert_eq!(toml_literal(&json!(true)).unwrap(), "true");
-        assert_eq!(toml_literal(&json!(["a", "b"])).unwrap(), "[\"a\",\"b\"]");
+        assert_eq!(toml_literal(&json!(["a", "b"])).unwrap(), "[\"a\", \"b\"]");
         assert!(toml_literal(&Value::Null).is_err());
+    }
+
+    /// A channel write is an array of tables: the text handed to `Document::set` has to parse as
+    /// TOML, which is why the object uses `=` and not JSON's `:`.
+    #[test]
+    fn api_toml_literal_renders_an_inline_table() {
+        let sinks =
+            json!([{ "type": "file", "path": "/tmp/alerts.jsonl", "min-severity": "high" }]);
+        let rendered = toml_literal(&sinks).unwrap();
+        assert_eq!(
+            rendered,
+            // `serde_json::Map` keeps keys sorted, so the order is the map's, not the input's.
+            "[{min-severity = \"high\", path = \"/tmp/alerts.jsonl\", type = \"file\"}]"
+        );
+        // The reader that actually parses it: `Document::set` must accept the rendered text.
+        let mut document = Document::empty();
+        document
+            .set("alerts.sinks", &rendered)
+            .expect("Document::set parses the rendered literal");
+        assert_eq!(
+            document
+                .get("alerts.sinks")
+                .and_then(|value| value.get(0))
+                .and_then(|value| value.get("type"))
+                .and_then(|value| value.as_str()),
+            Some("file")
+        );
     }
 
     #[test]

@@ -26,9 +26,18 @@ fn start_monitoring() -> DaemonState {
     bridge::start_monitoring()
 }
 
+/// §5's methods take arguments (`settings.set`, `sinks.test`, `incident.ack`, …); the window
+/// sends them, and this passes them through unchanged (T-147).
 #[tauri::command]
-fn daemon_request(method: String) -> Result<serde_json::Value, String> {
-    bridge::request(&method).map_err(|error| error.to_string())
+fn daemon_request(
+    method: String,
+    args: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    match args {
+        Some(args) => bridge::request_with_args(&method, args),
+        None => bridge::request(&method),
+    }
+    .map_err(|error| error.to_string())
 }
 
 fn main() {
