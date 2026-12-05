@@ -1,8 +1,9 @@
 //! Fixture harness for detection rules (T-033).
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use detect::load_fixtures;
+use detect::{Fixture, load_fixtures};
 
 #[test]
 fn fixtures_load_and_validate() {
@@ -123,4 +124,146 @@ fn fixtures_ai_can_002() {
             f.case
         );
     }
+}
+
+/// Rule id → does a shipped detector carry it?
+///
+/// The rules this card's log entry names as not built yet: their fixtures exist, their detector
+/// does not, and until one lands they are reported as pending here rather than skipped.
+const NOT_BUILT_YET: [&str; 5] = [
+    "AI-CAN-001",
+    "AI-CAN-002",
+    "AI-CRED-002",
+    "AI-EXF-020",
+    "AI-REL-002",
+];
+
+/// Positive: every fixture of a rule the shipped set carries fires that rule through
+/// `detect::run` — the same `shipped_detectors()` the daemon runs — at its expected tier and
+/// score; every negative fixture stays silent (T-209).
+///
+/// `fixtures_cover_v01_rules` only checked that a file exists, so T-133 could lose a detector and
+/// leave the suite green. A rule with no detector is printed as `pending: <RULE>` and counted:
+/// the count has to equal `NOT_BUILT_YET`, so a rule that gains or loses a detector shows up here.
+#[test]
+fn fixtures_run_through_the_shipped_detectors() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("tests")
+        .join("fixtures")
+        .join("rules");
+
+    let shipped: BTreeSet<String> = detect::shipped_detectors()
+        .iter()
+        .map(|detector| detector.id().to_string())
+        .collect();
+
+    let mut rule_dirs: Vec<PathBuf> = std::fs::read_dir(&root)
+        .expect("read the fixture root")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.is_dir())
+        .collect();
+    rule_dirs.sort();
+
+    let mut pending: Vec<String> = Vec::new();
+    let mut ran = 0usize;
+
+    for dir in &rule_dirs {
+        let rule = dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("a rule directory has a name")
+            .to_string();
+
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+            .expect("read a rule directory")
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+            .collect();
+        files.sort();
+
+        if !shipped.contains(&rule) {
+            println!("pending: {rule} ({} fixtures)", files.len());
+            pending.push(rule);
+            continue;
+        }
+
+        let (mut positives, mut negatives) = (0usize, 0usize);
+        for path in &files {
+            let fixture = Fixture::load(path).expect("load fixture");
+            let case = fixture.case.clone().expect("a fixture names its case");
+            let expect = fixture
+                .expect
+                .as_ref()
+                .expect("a fixture has an expect block");
+            let events: Vec<serde_yaml::Value> = fixture
+                .events
+                .iter()
+                .map(|event| serde_yaml::to_value(event).expect("event to yaml"))
+                .collect();
+            let findings = detect::run(&events);
+            let stem = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .expect("a fixture file has a stem");
+
+            for bad in &expect.must_not_emit {
+                assert!(
+                    !findings.iter().any(|finding| &finding.rule == bad),
+                    "{case}: {bad} must not fire, got {findings:?}"
+                );
+            }
+
+            if stem.starts_with("positive-") {
+                positives += 1;
+                assert!(
+                    !expect.findings.is_empty(),
+                    "{case}: a positive case has to expect a finding"
+                );
+                for wanted in &expect.findings {
+                    assert!(
+                        findings.iter().any(|finding| {
+                            finding.rule == wanted.rule
+                                && finding.tier == wanted.tier
+                                && finding.score == wanted.score
+                        }),
+                        "{case}: expected {} at {} score {}, got {findings:?}",
+                        wanted.rule,
+                        wanted.tier,
+                        wanted.score
+                    );
+                }
+            } else if stem.starts_with("negative-") {
+                negatives += 1;
+                assert!(
+                    expect.findings.is_empty(),
+                    "{case}: a negative case has to expect no finding"
+                );
+                assert!(
+                    !findings.iter().any(|finding| finding.rule == rule),
+                    "{case}: {rule} has a detector, so its negative case must stay silent: {findings:?}"
+                );
+            } else {
+                panic!("{case}: a fixture is a positive or a negative case, not `{stem}`");
+            }
+            ran += 1;
+        }
+
+        assert!(
+            positives >= 1 && negatives >= 1,
+            "{rule}: both a positive and a negative fixture, got {positives}/{negatives}"
+        );
+    }
+
+    println!(
+        "ran {ran} fixtures through {} shipped detectors; pending: {pending:?}",
+        shipped.len()
+    );
+    assert!(ran >= 8, "the shipped rules' fixtures all ran: {ran}");
+    let want: Vec<String> = NOT_BUILT_YET.iter().map(|rule| rule.to_string()).collect();
+    assert_eq!(
+        pending, want,
+        "a rule without a detector is listed in the output and counted here"
+    );
 }

@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-208 done — AI-MCP-001 arms only on an MCP server's line, and fires from its child's real upload; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 151/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-209 done — every rule fixture replays through the shipped detectors, and a rule with no detector is counted as pending; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 152/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-209 | The rule fixtures run: `tests/fixtures/rules/<RULE>/` positive cases fire and negative cases stay silent through `detect::shipped_detectors()`, and a rule with no detector is listed as pending, never skipped | S | todo |
+| T-210 | AI-REL-002 (D2, §3.7): §3.2's shape on a credential file instead of config — a base URL or key in `~/.claude/.credentials.json` or Codex `auth.json` pointing off-vendor | S | todo |
 
 ## Next
 
-1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B done (T-185–T-188) → C exfil (T-200 ✓, T-201 ✓, T-202 ✓, T-203 ✓, T-204 ⚠️, T-205 ✓, T-206 ✓, T-207 ✓, T-208 ✓, T-209) → D v0.1 rules (T-209–T-216) → E anti-FP (T-191, T-217–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
+1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B done (T-185–T-188) → C exfil (T-200 ✓, T-201 ✓, T-202 ✓, T-203 ✓, T-204 ⚠️, T-205 ✓, T-206 ✓, T-207 ✓, T-208 ✓, T-209 ✓, T-210) → D v0.1 rules (T-209–T-216) → E anti-FP (T-191, T-217–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
 2. The user's decisions are in backlog.md's M6.10 intro (`main` = T-182, IDLE gating kept with T-186/T-187, unprivileged-first reads, preset = depth/permission profile); do not reopen them.
 
 ## Blocked
