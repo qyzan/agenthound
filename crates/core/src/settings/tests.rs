@@ -10,6 +10,11 @@ fn settings_defaults_follow_the_documented_posture() {
         !settings.sensors.high_fidelity,
         "unprivileged is the default"
     );
+    assert_eq!(
+        settings.app.theme,
+        Theme::Dark,
+        "dark is the default theme (§3, decided 2026-12-05)"
+    );
     assert_eq!(settings.detect.preset, Preset::Balanced);
     assert_eq!(settings.detect.shadow_agents, ShadowAgents::Flag);
     assert_eq!(settings.alerts.default_privacy, Privacy::Minimal);

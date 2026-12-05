@@ -179,7 +179,7 @@ impl Default for App {
         Self {
             autostart: false,
             locale: Locale::En,
-            theme: Theme::System,
+            theme: Theme::Dark,
             tray: true,
             config_path: None,
             log_level: LogLevel::Info,

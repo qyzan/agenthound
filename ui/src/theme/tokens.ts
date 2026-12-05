@@ -165,3 +165,40 @@ export function contrastPairs(t: Theme): ContrastPair[] {
     }
     return pairs;
 }
+
+/** The custom properties `theme.css` declares, so the stylesheet and this file cannot drift apart
+ * (`theme_css.test.ts` compares them). Names are `--ah-<token>`. */
+export function cssVariables(t: Theme): Record<string, string> {
+    return {
+        "--ah-ground": t.ground,
+        "--ah-surface": t.surface,
+        "--ah-raised": t.raised,
+        "--ah-border": t.border,
+        "--ah-text": t.text,
+        "--ah-text-secondary": t.textSecondary,
+        "--ah-link": t.link,
+        "--ah-focus": t.focus,
+        "--ah-warn-bg": t.warn.bg,
+        "--ah-warn-border": t.warn.border,
+        "--ah-warn-text": t.warn.text,
+        "--ah-warn-icon": t.warn.icon,
+        "--ah-critical-bg": t.critical.bg,
+        "--ah-critical-border": t.critical.border,
+        "--ah-critical-text": t.critical.text,
+        "--ah-critical-icon": t.critical.icon,
+        "--ah-high-bg": t.high.bg,
+        "--ah-high-border": t.high.border,
+        "--ah-high-text": t.high.text,
+        "--ah-high-icon": t.high.icon,
+        "--ah-ok-bg": t.ok.bg,
+        "--ah-ok-border": t.ok.border,
+        "--ah-ok-text": t.ok.text,
+        "--ah-ok-icon": t.ok.icon,
+        "--ah-diff-removed-bg": t.diffRemoved.bg,
+        "--ah-diff-removed-text": t.diffRemoved.text,
+        "--ah-diff-added-bg": t.diffAdded.bg,
+        "--ah-diff-added-text": t.diffAdded.text,
+        "--ah-primary-bg": t.primaryButton.bg,
+        "--ah-primary-text": t.primaryButton.text,
+    };
+}

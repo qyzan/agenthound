@@ -122,10 +122,11 @@ export const CONTROLS: Control[] = [
         label: "Theme",
         group: "general",
         kind: "select",
+        // §3 (decided 2026-12-05): dark is the default, so it is listed first.
         options: [
-            { value: "system", label: "System" },
-            { value: "light", label: "Light" },
             { value: "dark", label: "Dark" },
+            { value: "light", label: "Light" },
+            { value: "system", label: "System" },
         ],
         consequence: "Applies to the window only; the tray icon keeps its severity colours.",
     },

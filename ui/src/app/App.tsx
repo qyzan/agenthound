@@ -35,6 +35,14 @@ import {
 } from "../tray/model";
 import { focusWindow, quitApp, setTrayState, subscribeTrayMenus } from "../tray/shell";
 import { ipcEvents, type EventStream } from "./stream";
+import {
+    applyTheme,
+    browserMedia,
+    loadThemeChoice,
+    resolveTheme,
+    watchSystemTheme,
+    type MediaQuery,
+} from "../theme/apply";
 
 export interface AppProps {
     /** Defaults to `status.get` through the shell; tests pass their own. */
@@ -49,6 +57,10 @@ export interface AppProps {
     subscribeTray?: (handler: (menuId: string) => void) => () => void;
     /** Defaults to `events.subscribe`; tests pass their own. */
     stream?: EventStream;
+    /** Defaults to `settings.get` → `app.theme`; tests pass their own. */
+    loadTheme?: () => Promise<unknown>;
+    /** Defaults to the window's `matchMedia`; tests pass their own. */
+    matchMedia?: MediaQuery;
 }
 
 export function App({
@@ -58,6 +70,8 @@ export function App({
     backend = ipcIncident,
     subscribeTray = subscribeTrayMenus,
     stream = ipcEvents,
+    loadTheme = loadThemeChoice,
+    matchMedia = browserMedia,
 }: AppProps) {
     const [state, setState] = useState<DaemonState | null>(null);
     const [screen, setScreen] = useState<Screen>("overview");
@@ -122,6 +136,29 @@ export function App({
             cancelled = true;
         };
     }, [loadStatus]);
+
+    // §3: `app.theme` picks the root's `data-theme`, and `system` follows the desktop live. A
+    // settings call that fails (no daemon yet) leaves the default in place rather than nothing.
+    useEffect(() => {
+        let cancelled = false;
+        let stop: (() => void) | undefined;
+        const prefersDark = () => matchMedia?.("(prefers-color-scheme: dark)")?.matches ?? false;
+        loadTheme()
+            .then((choice) => {
+                if (cancelled) return;
+                applyTheme(resolveTheme(choice, prefersDark()));
+                if (choice === "system") {
+                    stop = watchSystemTheme((dark) => applyTheme(dark ? "dark" : "light"), matchMedia);
+                }
+            })
+            .catch(() => {
+                if (!cancelled) applyTheme("dark");
+            });
+        return () => {
+            cancelled = true;
+            stop?.();
+        };
+    }, [loadTheme, matchMedia]);
 
     const live = state !== null && state.state === "live";
 

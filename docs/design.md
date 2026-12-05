@@ -11,8 +11,11 @@ and light. They are canvas files: sample data, canvas runtime, no app code.
 ## Tokens
 
 Every colour, size and radius lives in `ui/src/theme/tokens.ts`; a component reads a token and never
-a hex. Themes are plain objects (`dark`, `light`, `theme(name)`), so T-167 can turn them into CSS
-custom properties without moving a value.
+a hex. `theme.css` declares those values as `--ah-*` custom properties on `:root[data-theme="dark"]`
+and `:root[data-theme="light"]` (dark is also the bare `:root`), and a test keeps the stylesheet
+equal to the tokens. `App` sets `data-theme` from `app.theme`; `system` follows
+`prefers-color-scheme` live. Manrope, Inter and JetBrains Mono ship as local variable `woff2` with
+their OFL licences in `ui/src/assets/fonts/` — the CSP forbids a remote origin (§1).
 
 | Token | Dark | Light | Use |
 |---|---|---|---|
