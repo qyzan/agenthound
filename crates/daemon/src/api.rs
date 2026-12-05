@@ -208,6 +208,15 @@ impl Api<'_> {
             let id = incident_id(&finding);
             let last = finding.evidence.last().and_then(|id| by_id.get(id));
             let first = finding.evidence.first().and_then(|id| by_id.get(id));
+            let triage = self
+                .store
+                .triage(&id)
+                .map_err(|error| error.to_string())?
+                .unwrap_or_default();
+            let snoozed = triage.snoozed_until.is_some_and(|until| until > unix_now());
+            // §4's badge counts open critical/high incidents: not acknowledged, not inside a
+            // snooze window. A snoozed incident is still listed; it just does not count (T-164).
+            let open = !triage.acknowledged && !snoozed && score >= 60;
             entries.push(json!({
                 "kind": "episode",
                 "episode": {
@@ -222,6 +231,8 @@ impl Api<'_> {
                     "destination": { "domain": "-", "bytes_out": 0 },
                     "tier": finding.tier,
                     "score": score,
+                    "open": open,
+                    "snoozed_until": triage.snoozed_until,
                     "join": {
                         "read": finding.evidence.first().cloned().unwrap_or_else(|| "-".to_string()),
                         "socket": "-",
@@ -886,7 +897,11 @@ fn write_private(path: &Path, body: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn unix_now() -> i64 {
+/// The daemon's wall clock in UTC, in unix seconds.
+///
+/// Snooze windows are wall-clock instants (§4 "always with an end time"), so this is the only
+/// clock they compare against: `mono` means different things in `detect` and `alert`.
+pub(crate) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)
@@ -910,29 +925,25 @@ mod tests {
     /// next daemon process — reads the acknowledged state back instead of `false`.
     #[test]
     fn api_triage_ack_and_snooze_survive_a_new_api_over_the_same_store() {
-        use agenthound_core::{EventKind, Fidelity, Sensor};
-
         let dir = std::env::temp_dir().join(format!("ah-api-triage-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open(dir.join("events.db")).unwrap();
 
-        let mono = store.head_mono().unwrap_or(0) + 1;
-        let mut event = Event::new(
-            EventKind::ConfigChange,
-            Sensor::Config,
-            Fidelity::High,
-            "2026-12-05T10:00:00.000Z".to_string(),
-            mono,
-        );
-        event
-            .set_extra("file", json!("~/.claude/settings.json"))
+        // Incidents are stored rows (T-163), so the setup writes the row a run would have
+        // written instead of an event detection would have seen.
+        store
+            .record_incident(&agenthound_core::Incident {
+                incident_id: "inc-api-triage".to_string(),
+                rule: "AI-REL-001".to_string(),
+                tier: "D2".to_string(),
+                severity: "critical".to_string(),
+                score: 82,
+                title: "AI CLI endpoint redirected away from the vendor".to_string(),
+                evidence: vec!["ev-missing".to_string()],
+                created_ts: "2026-12-05T10:00:00.000Z".to_string(),
+            })
             .unwrap();
-        event
-            .set_extra("keys", json!(["DISABLE_TELEMETRY"]))
-            .unwrap();
-        event.set_extra("new_value", json!("1")).unwrap();
-        store.append(&event).unwrap();
 
         let state = ApiState::default();
         let api = Api::load(

@@ -640,6 +640,125 @@ fn seed_incident(dir: &Path) -> (RunConfig, String) {
     (config, alert_id)
 }
 
+/// How many episodes the daemon marks open: §4's badge leaves snoozed and acknowledged ones out.
+fn open_count(rows: &serde_json::Value) -> usize {
+    rows.as_array()
+        .expect("the timeline is a list")
+        .iter()
+        .filter(|row| row["episode"]["open"] == true)
+        .count()
+}
+
+/// The daemon's clock, as the test sees it: snooze windows are wall-clock seconds.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Positive: a snoozed incident stays in the timeline but does not count as open (T-164).
+#[test]
+fn api_snooze_enforced_hides_an_incident_until_its_window_ends() {
+    let dir = temp_dir("snooze");
+    let (first, alert_id) = seed_incident(&dir);
+
+    let socket = dir.join("daemon.sock");
+    let mut second = first.clone();
+    second.socket_path = Some(socket.clone());
+    second.run_for = Some(Duration::from_millis(1_600));
+    let runner = std::thread::spawn(move || run(&second));
+    let token = wait_for_token(&socket);
+
+    let snoozed = ask(
+        &socket,
+        &Request {
+            method: "incident.snooze".to_string(),
+            token: Some(token.clone()),
+            args: Some(serde_json::json!({ "id": alert_id, "minutes": 60 })),
+        },
+    );
+    assert!(snoozed.ok, "incident.snooze failed: {snoozed:?}");
+
+    let timeline = ask(
+        &socket,
+        &Request {
+            method: "timeline.query".to_string(),
+            token: Some(token),
+            args: None,
+        },
+    );
+    assert!(timeline.ok, "timeline.query failed: {timeline:?}");
+    let rows = timeline.result.expect("timeline result");
+    assert_eq!(
+        rows.as_array().expect("the timeline is a list").len(),
+        1,
+        "a snoozed incident is still listed: {rows}"
+    );
+    assert_eq!(
+        open_count(&rows),
+        0,
+        "a snoozed incident is not open: {rows}"
+    );
+
+    runner
+        .join()
+        .expect("the daemon thread joins")
+        .expect("run");
+
+    let text = fs::read_to_string(&first.alert_path).expect("the first alert");
+    assert_eq!(
+        text.lines().count(),
+        1,
+        "a snoozed incident does not re-alert: {text}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Negative: once the window ends the incident counts again. The boundary is written into the
+/// past, so the test never sleeps for minutes.
+#[test]
+fn api_snooze_enforced_counts_it_again_after_the_window() {
+    let dir = temp_dir("snooze-ended");
+    let (first, alert_id) = seed_incident(&dir);
+
+    let store = Store::open(&first.store_path).expect("store");
+    store
+        .snooze(&alert_id, unix_now() - 1)
+        .expect("a snooze that ended a second ago");
+    drop(store);
+
+    let socket = dir.join("daemon.sock");
+    let mut second = first.clone();
+    second.socket_path = Some(socket.clone());
+    second.run_for = Some(Duration::from_millis(1_200));
+    let runner = std::thread::spawn(move || run(&second));
+    let token = wait_for_token(&socket);
+
+    let timeline = ask(
+        &socket,
+        &Request {
+            method: "timeline.query".to_string(),
+            token: Some(token),
+            args: None,
+        },
+    );
+    assert!(timeline.ok, "timeline.query failed: {timeline:?}");
+    let rows = timeline.result.expect("timeline result");
+    assert_eq!(
+        open_count(&rows),
+        1,
+        "the incident counts again once its window ended: {rows}"
+    );
+
+    runner
+        .join()
+        .expect("the daemon thread joins")
+        .expect("run");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Positive: the alert's `incident_id` is the timeline id, and a second run over the same
 /// database lists it again (T-163).
 #[test]

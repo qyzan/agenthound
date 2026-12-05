@@ -650,6 +650,22 @@ fn detect_into(
         if alerted.contains(&incident_id) {
             continue;
         }
+        // §4: a snoozed incident does not re-alert while its window is open, and the window has
+        // an end time — the next firing after it spools again (T-164).
+        match store.triage(&incident_id) {
+            Ok(Some(triage))
+                if triage
+                    .snoozed_until
+                    .is_some_and(|until| until > api::unix_now()) =>
+            {
+                alerted.insert(incident_id);
+                continue;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                eprintln!("agenthoundd: triage for {incident_id} was not read: {error}");
+            }
+        }
         let envelope = envelope_from(&finding, events);
         match delivery.manager.spool.enqueue(envelope) {
             Ok(()) => {
