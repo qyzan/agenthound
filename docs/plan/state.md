@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-223 done — §6's merge: a relay written back while a credential goes out is one incident carrying both rules, one evidence set and one alert; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 167/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-190 done — §8's retention runs: the daemon prunes at start and at the second the next row falls due, every deleted id lands in `evicted_events` so `verify` counts a trim, `storage.retention.*` overrides the class table and incidents past 90 days take their triage; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 168/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-190 | §8's retention runs: prune at start and at the next due deadline, `storage.retention.*` defaults, evictions recorded in `evicted_events` so `verify` counts a trim | M | todo |
+| T-226 | `alerts.jsonl` lifecycle in `docs/alerting.md`: rotate at 10 MB, delete a rotated file once every alert in it is older than 90 days, never the current file, mode 0600 | S | todo |
 
 ## Next
 
@@ -27,10 +27,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-190 | retention runs: `prune_at_unix` walks the rows once, takes each class window from `storage.retention.*` (`incident`/`d1d2`/`d3d4`/`raw_file_read`), records every deleted id in `evicted_events` so `verify` counts a trim, takes incidents past 90 days with their triage, and returns the next due second the run loop waits for | 2026-12-05 |
 | T-223 | incident merge: `Merge` beside the run's session asks `detect::verdict::merge_verdicts` whether a finding joins a card, and a joined finding extends that card's evidence, rules and max score through `Store::extend_incident` — no second row, no second spool, no second alert; `incident.get` and the timeline carry `rules`, and a process this daemon never attributed keeps its own key so it cannot be folded in | 2026-12-05 |
 | T-222 | snooze: `snooze.add`/`snooze.list` over an append-only `snooze` table (scope rule/project, 1–7 days, required reason), a covered finding stored as evidence and never paged, the mute listed with its end second in `status.get` and a Settings panel, and the rule firing again once it lapses | 2026-12-05 |
 | T-221 | learn mode: `detect::baseline`'s `LearnEngine` in the daemon — a family's profile from the rows no rule cited, D3/D4 withheld only inside it (destination + volume), D1/D2 never, one `baseline ready` notice per family after seven days, a version bump resets that family only, `status.get.learn` = *Learning (day n of 7)* | 2026-12-05 |
-| T-220 | allowlist in the daemon: `allowlist.add`/`allowlist.list` over an append-only `allowlist` table and an `allowlist.add` event; AI-REL-001 does not fire for an allowed gateway, D3/D4 findings about an allowed destination or path are stored as evidence and never paged, D1/D2 untouched; the Incident screen owns the reason field | 2026-12-05 |
 
 ## Facts a resuming agent needs
 

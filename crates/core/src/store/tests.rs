@@ -761,3 +761,169 @@ fn store_first_seen_a_host_last_seen_thirty_one_days_ago_is_new_again() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// T-190 — ARCHITECTURE §8's retention runs
+// ---------------------------------------------------------------------------
+
+/// An RFC 3339 stamp `seconds` before now, so a fixture can sit just inside or past a window.
+fn ago(seconds: i64) -> String {
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    time::OffsetDateTime::from_unix_timestamp(now - seconds)
+        .unwrap()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap()
+}
+
+fn store_at(name: &str) -> (PathBuf, Store) {
+    let dir = std::env::temp_dir().join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.db");
+    let store = Store::open(&path).unwrap();
+    (dir, store)
+}
+
+/// A D1/D2 row (a config change keeps 30 days).
+fn config_at(mono: u64, ts: &str) -> Event {
+    let mut event = Event::new(
+        EventKind::ConfigChange,
+        Sensor::Config,
+        Fidelity::High,
+        ts,
+        mono,
+    );
+    event.path = Some("~/.claude/settings.json".to_string());
+    event
+}
+
+fn incident_at(id: &str, seconds_ago: i64) -> Incident {
+    Incident {
+        incident_id: id.to_string(),
+        rule: "AI-REL-001".to_string(),
+        tier: "D2".to_string(),
+        severity: "critical".to_string(),
+        score: 82,
+        title: "the endpoint moved".to_string(),
+        evidence: Vec::new(),
+        created_ts: ago(seconds_ago),
+        allowlisted: false,
+        rules: vec!["AI-REL-001".to_string()],
+    }
+}
+
+/// Positive: a retention pass removes each class past its window, records every removed id so the
+/// chain replays as a trim, and takes a 100-day incident and its triage with it (T-190).
+#[test]
+fn store_prune_records_the_trim_and_takes_old_incidents() {
+    let (dir, store) = store_at("agenthound-store-test-prune-trim");
+    let day = 86_400;
+    let mut raw = ev(2);
+    raw.ts = ago(2 * day);
+    store.append(&config_at(1, &ago(40 * day))).unwrap();
+    store.append(&raw).unwrap();
+    store.append(&config_at(3, &ago(0))).unwrap();
+    store
+        .record_incident(&incident_at("AI-REL-001:old", 100 * day))
+        .unwrap();
+    store
+        .record_incident(&incident_at("AI-REL-001:fresh", 10 * day))
+        .unwrap();
+    store.acknowledge("AI-REL-001:old").unwrap();
+
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let report = store.prune_at_unix(now, &BTreeMap::new()).unwrap();
+
+    assert_eq!(
+        report.events, 2,
+        "the 40-day config row and the 2-day read: {report:?}"
+    );
+    assert_eq!(report.incidents, 1, "the 100-day incident: {report:?}");
+    assert_eq!(report.triage, 1, "its triage went with it: {report:?}");
+    assert_eq!(store.count().unwrap(), 1, "the fresh row stays");
+    assert_eq!(
+        store.incidents().unwrap().len(),
+        1,
+        "the 10-day incident stays"
+    );
+    assert!(
+        store.triage("AI-REL-001:old").unwrap().is_none(),
+        "the acknowledged incident's triage went with it"
+    );
+    // The trim, not a tamper: the surviving row's `prev` names a pruned id.
+    assert!(
+        store.verify().unwrap().is_empty(),
+        "a retention delete must replay as a trim: {:?}",
+        store.verify().unwrap()
+    );
+    assert!(
+        report.next_due.is_some(),
+        "the pass says when the next row falls due: {report:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Positive: `storage.retention.*` widens a class past its default and narrows another, and the
+/// class the user did not name keeps its table window (T-190).
+#[test]
+fn store_prune_honours_a_storage_retention_override() {
+    let (dir, store) = store_at("agenthound-store-test-prune-override");
+    let day = 86_400;
+    let mut raw = ev(1);
+    raw.ts = ago(2 * day);
+    store.append(&raw).unwrap();
+    store.append(&config_at(2, &ago(40 * day))).unwrap();
+    store.append(&config_at(3, &ago(0))).unwrap();
+    store
+        .record_incident(&incident_at("AI-REL-001:old", 100 * day))
+        .unwrap();
+
+    let mut retention = BTreeMap::new();
+    retention.insert("raw_file_read".to_string(), 30);
+    retention.insert("d1d2".to_string(), 10);
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let report = store.prune_at_unix(now, &retention).unwrap();
+
+    assert_eq!(
+        report.events, 1,
+        "only the 40-day config row goes: {report:?}"
+    );
+    assert_eq!(
+        report.incidents, 1,
+        "the incident keeps the 90-day default the override did not name: {report:?}"
+    );
+    assert_eq!(store.count().unwrap(), 2, "the widened read stays");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Negative: nothing inside its window is touched, and the pass reports the moment the first row
+/// falls due (T-190).
+#[test]
+fn store_prune_keeps_what_is_inside_its_window() {
+    let (dir, store) = store_at("agenthound-store-test-prune-young");
+    let day = 86_400;
+    let mut raw = ev(1);
+    raw.ts = ago(20 * 3600);
+    store.append(&raw).unwrap();
+    store.append(&config_at(2, &ago(29 * day))).unwrap();
+    store
+        .record_incident(&incident_at("AI-REL-001:young", 89 * day))
+        .unwrap();
+
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let report = store.prune_at_unix(now, &BTreeMap::new()).unwrap();
+
+    assert_eq!(report.rows(), 0, "nothing is due yet: {report:?}");
+    assert_eq!(store.count().unwrap(), 2);
+    assert_eq!(store.incidents().unwrap().len(), 1);
+    // The raw read keeps one day, so it falls due four hours from the fixture's stamp.
+    let raw_due = parse_rfc3339(&raw.ts).unwrap() + day + 1;
+    assert_eq!(
+        report.next_due,
+        Some(raw_due),
+        "the earliest expiry is the read's"
+    );
+    assert!(store.verify().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

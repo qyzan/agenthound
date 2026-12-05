@@ -251,6 +251,10 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     };
 
     let settings = load_settings();
+    // T-190: ARCHITECTURE §8's retention runs first, before anything reads the store into memory,
+    // and again when the earliest surviving row or incident falls due.
+    let retention = retention_windows(&settings.storage.retention);
+    let mut next_prune = prune_retention(&store, &retention);
     // T-194: one cord, shared by the sink gate, `status.get` and the API that flips it. It starts
     // cut when the flag or `alerts.no_egress` says so.
     let api_state = ApiState::default();
@@ -536,6 +540,12 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         // check off (digest batching does not depend on it).
         delivery.tick(elapsed, None);
 
+        // T-190: retention runs when its deadline passes, never on a tick — the wait below is cut
+        // short to it, so an idle install touches the store once per due row.
+        if next_prune.is_some_and(|due| api::unix_now() >= due) {
+            next_prune = prune_retention(&store, &retention);
+        }
+
         // SIGTERM/SIGINT leave the loop the same way the deadline does, so the shutdown below
         // removes the socket and its token (T-165).
         if stop_requested() || deadline.is_some_and(|deadline| Instant::now() >= deadline) {
@@ -567,9 +577,20 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
                 });
             let run_for =
                 deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-            match (run_for, flush) {
+            let prune = next_prune.map(|due| {
+                Duration::from_secs(
+                    u64::try_from(due.saturating_sub(api::unix_now()))
+                        .unwrap_or(0)
+                        .max(1),
+                )
+            });
+            let timeout = match (run_for, flush) {
                 (Some(run_for), Some(flush)) => Some(run_for.min(flush)),
                 (run_for, flush) => run_for.or(flush),
+            };
+            match (timeout, prune) {
+                (Some(timeout), Some(prune)) => Some(timeout.min(prune)),
+                (timeout, prune) => timeout.or(prune),
             }
         };
         match (ipc.as_ref(), pipe) {
@@ -591,6 +612,65 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         server.remove_socket();
     }
     Ok(RunReport { appended })
+}
+
+/// `storage.retention.*` as class → days (T-190): the four classes of ARCHITECTURE §8's table,
+/// with a window the user set instead of the default. A key the store has no class for is
+/// ignored, and so is a window that is not a number of days.
+fn retention_windows(configured: &BTreeMap<String, String>) -> BTreeMap<String, i64> {
+    let mut windows = BTreeMap::new();
+    for (key, value) in configured {
+        let folded: String = key
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        let class = match folded.as_str() {
+            "incident" | "incidents" => "incident",
+            "d1d2" => "d1d2",
+            "d3d4" => "d3d4",
+            "raw" | "rawfileread" => "raw_file_read",
+            _ => continue,
+        };
+        let Some(days) = parse_window(value) else {
+            continue;
+        };
+        windows.insert(class.to_string(), days);
+    }
+    windows
+}
+
+/// `"30d"`, `"90"`, `"7 days"` — ARCHITECTURE §8 counts retention in days.
+fn parse_window(value: &str) -> Option<i64> {
+    let text = value.trim().to_ascii_lowercase();
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let days: i64 = text[..split].parse().ok()?;
+    match text[split..].trim() {
+        "" | "d" | "day" | "days" => Some(days),
+        _ => None,
+    }
+}
+
+/// T-190: one retention pass. The daemon runs it at start and again when the next row falls due;
+/// it returns that unix second, so the loop can sleep until it instead of pruning on a tick.
+fn prune_retention(store: &Store, retention: &BTreeMap<String, i64>) -> Option<i64> {
+    match store.prune_at_unix(api::unix_now(), retention) {
+        Ok(report) => {
+            if report.rows() > 0 {
+                eprintln!(
+                    "agenthoundd: retention removed {} rows, {} incidents and {} triage entries",
+                    report.events, report.incidents, report.triage
+                );
+            }
+            report.next_due
+        }
+        Err(error) => {
+            eprintln!("agenthoundd: retention did not run: {error}");
+            None
+        }
+    }
 }
 
 /// `comm` → family for every shipped `rules/agents/*.toml` binary (T-200): the registry that
@@ -5250,5 +5330,28 @@ mod package_tests {
             .map(|arg| arg.to_string())
             .collect();
         assert_eq!(lifecycle_hook(&plain), None);
+    }
+
+    /// T-190: `storage.retention.*` names the four classes of ARCHITECTURE §8's table; anything
+    /// else — another key, or a window that is not a number of days — is left alone.
+    #[test]
+    fn retention_windows_read_the_storage_keys() {
+        let configured = BTreeMap::from([
+            ("incident".to_string(), "120d".to_string()),
+            ("d1d2".to_string(), "45".to_string()),
+            ("raw_file_read".to_string(), "2 days".to_string()),
+            ("agent.transcript".to_string(), "30d".to_string()),
+            ("d3d4".to_string(), "soon".to_string()),
+        ]);
+        let windows = retention_windows(&configured);
+        assert_eq!(windows.get("incident"), Some(&120));
+        assert_eq!(windows.get("d1d2"), Some(&45));
+        assert_eq!(windows.get("raw_file_read"), Some(&2));
+        assert_eq!(
+            windows.get("d3d4"),
+            None,
+            "a window that is not a number of days is ignored"
+        );
+        assert_eq!(windows.len(), 3, "a key with no class behind it is ignored");
     }
 }

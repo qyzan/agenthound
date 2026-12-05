@@ -13,7 +13,9 @@ pub use event::{
     ProcAgent, Replay, SecretRef, Sensor,
 };
 pub use ipc::{IpcError, IpcServer, SessionToken, Status};
-pub use store::{AllowEntry, Incident, RetentionClass, SnoozeEntry, Store, StoreError, Triage};
+pub use store::{
+    AllowEntry, Incident, PruneReport, RetentionClass, SnoozeEntry, Store, StoreError, Triage,
+};
 
 /// The canonical origin of an absolute URL — `scheme://host:port`, lowercased, with the default
 /// port filled in — or `None` without a scheme or a host.

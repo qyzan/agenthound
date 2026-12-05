@@ -7,7 +7,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -113,6 +113,40 @@ impl RetentionClass {
             Self::RawFileRead => 1,
         }
     }
+}
+
+/// What one retention pass removed, and when the next row falls due (T-190).
+///
+/// `next_due` is the unix second at which the first surviving row or incident passes its
+/// window, so the daemon can sleep until then instead of pruning on a tick.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PruneReport {
+    pub events: usize,
+    pub incidents: usize,
+    pub triage: usize,
+    pub next_due: Option<i64>,
+}
+
+impl PruneReport {
+    pub fn rows(&self) -> usize {
+        self.events + self.incidents + self.triage
+    }
+}
+
+/// The window a class keeps, as `storage.retention.*` overrides it (T-190).
+fn window(retention: &BTreeMap<String, i64>, class: RetentionClass) -> i64 {
+    let key = match class {
+        RetentionClass::Incident => "incident",
+        RetentionClass::D1D2 => "d1d2",
+        RetentionClass::D3D4 => "d3d4",
+        RetentionClass::RawFileRead => "raw_file_read",
+    };
+    retention.get(key).copied().unwrap_or(class.days()).max(0)
+}
+
+/// The earliest expiry this pass has seen, so the caller learns when the next row falls due.
+fn note_due(due: &mut Option<i64>, expiry: i64) {
+    *due = Some(due.map_or(expiry, |current| current.min(expiry)));
 }
 
 /// One incident's triage: acknowledged by the user, and snoozed until a unix second.
@@ -872,41 +906,101 @@ impl Store {
     }
 
     pub fn prune(&self) -> Result<usize, StoreError> {
-        self.prune_at(&now_rfc3339())
+        let now = parse_rfc3339(&now_rfc3339()).unwrap_or(0);
+        Ok(self.prune_at_unix(now, &BTreeMap::new())?.events)
     }
     pub fn prune_at(&self, now: &str) -> Result<usize, StoreError> {
-        self.prune_before_cutoff(now)
+        Ok(self
+            .prune_at_unix(parse_rfc3339(now).unwrap_or(0), &BTreeMap::new())?
+            .events)
     }
-    fn prune_before_cutoff(&self, now: &str) -> Result<usize, StoreError> {
+    /// ARCHITECTURE §8's retention at `now_unix`: every event past its class window, every
+    /// incident past 90 days and the triage that belongs to a pruned incident.
+    ///
+    /// Every removed id is written to `evicted_events` exactly as cap eviction writes one, so a
+    /// survivor whose `prev` names the row replays as a trim instead of a `PrevMismatch`
+    /// (T-190). `retention` is `storage.retention.*` as class → days.
+    pub fn prune_at_unix(
+        &self,
+        now_unix: i64,
+        retention: &BTreeMap<String, i64>,
+    ) -> Result<PruneReport, StoreError> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT rowid, ts, payload FROM events")?;
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })?;
-        let mut to_delete: Vec<i64> = Vec::new();
-        for r in rows {
-            let (rowid, ts, payload) = r?;
-            let ev: Result<Event, _> = serde_json::from_str(&payload);
-            let days = match ev {
-                Ok(e) => Self::retention_class(&e).days(),
-                Err(_) => 7,
+        let mut report = PruneReport::default();
+        let mut due: Option<i64> = None;
+        if now_unix > 0 {
+            let rows: Vec<(i64, String, String, String)> = {
+                let mut stmt = conn.prepare("SELECT rowid, id, ts, payload FROM events")?;
+                let mapped = stmt.query_map([], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?;
+                mapped.collect::<Result<Vec<_>, _>>()?
             };
-            let ev_epoch = parse_rfc3339(&ts).unwrap_or(0);
-            let now_epoch = parse_rfc3339(now).unwrap_or(0);
-            if ev_epoch > 0 && now_epoch > 0 && (now_epoch - ev_epoch) > days * 86400 {
-                to_delete.push(rowid);
+            for (rowid, id, ts, payload) in rows {
+                let days = match serde_json::from_str::<Event>(&payload) {
+                    Ok(event) => window(retention, Self::retention_class(&event)),
+                    // A row that will not parse keeps the shortest window, as it always has.
+                    Err(_) => window(retention, RetentionClass::D3D4),
+                };
+                let Some(stamp) = parse_rfc3339(&ts) else {
+                    continue;
+                };
+                let expiry = stamp
+                    .saturating_add(days.saturating_mul(86400))
+                    .saturating_add(1);
+                if expiry <= now_unix {
+                    conn.execute("DELETE FROM events WHERE rowid = ?1", params![rowid])?;
+                    conn.execute(
+                        "INSERT OR IGNORE INTO evicted_events (id) VALUES (?1)",
+                        params![id],
+                    )?;
+                    report.events += 1;
+                } else {
+                    note_due(&mut due, expiry);
+                }
             }
+            let incident_days = window(retention, RetentionClass::Incident);
+            let incidents: Vec<(String, String)> = {
+                let mut stmt = conn.prepare("SELECT incident_id, created_ts FROM incidents")?;
+                let mapped = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?;
+                mapped.collect::<Result<Vec<_>, _>>()?
+            };
+            let mut pruned: Vec<String> = Vec::new();
+            for (incident_id, created_ts) in incidents {
+                let Some(stamp) = parse_rfc3339(&created_ts) else {
+                    continue;
+                };
+                let expiry = stamp
+                    .saturating_add(incident_days.saturating_mul(86400))
+                    .saturating_add(1);
+                if expiry <= now_unix {
+                    conn.execute(
+                        "DELETE FROM incidents WHERE incident_id = ?1",
+                        params![incident_id],
+                    )?;
+                    pruned.push(incident_id);
+                    report.incidents += 1;
+                } else {
+                    note_due(&mut due, expiry);
+                }
+            }
+            // A triage row is a decision about an incident: a pruned incident takes its own
+            // triage with it, and a decision keyed by an id the table never held is left alone.
+            for incident_id in &pruned {
+                report.triage += conn.execute(
+                    "DELETE FROM triage WHERE incident_id = ?1",
+                    params![incident_id],
+                )?;
+            }
+            // As cap eviction does: keep only the ids a surviving row still names.
+            conn.execute(
+                "DELETE FROM evicted_events \
+                 WHERE id NOT IN (SELECT prev FROM events WHERE prev IS NOT NULL)",
+                [],
+            )?;
         }
-        drop(stmt);
-        let mut deleted = 0usize;
-        for rowid in to_delete {
-            deleted += conn.execute("DELETE FROM events WHERE rowid = ?1", params![rowid])?;
-        }
-        Ok(deleted)
+        report.next_due = due;
+        Ok(report)
     }
 
     // ---- fifo cap ----

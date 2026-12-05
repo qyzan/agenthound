@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use agenthound_core::ipc::{Request, Response};
-use agenthound_core::{EventKind, Store};
+use agenthound_core::{Event, EventKind, Fidelity, Incident, Sensor, Store};
 use daemon::{RunConfig, run};
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -2359,5 +2359,212 @@ fn runtime_hook_a_malformed_payload_stores_nothing_and_fails_open() {
     );
 
     let _ = runner.join();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// T-190 — ARCHITECTURE §8's retention runs from the loop
+// ---------------------------------------------------------------------------
+
+/// An RFC 3339 stamp `seconds` before now, so a fixture sits just inside or past a window.
+fn retention_ago(seconds: i64) -> String {
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    time::OffsetDateTime::from_unix_timestamp(now - seconds)
+        .unwrap()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap()
+}
+
+/// A D1/D2 row: a config change, which keeps 30 days.
+fn retention_config(mono: u64, ts: &str) -> Event {
+    let mut event = Event::new(
+        EventKind::ConfigChange,
+        Sensor::Config,
+        Fidelity::High,
+        ts,
+        mono,
+    );
+    event.path = Some("~/.claude/settings.json".to_string());
+    event
+}
+
+/// A raw read of an ordinary path (its class keeps one day).
+fn retention_read(mono: u64, ts: &str) -> Event {
+    let mut event = Event::new(
+        EventKind::FileRead,
+        Sensor::File,
+        Fidelity::Medium,
+        ts,
+        mono,
+    );
+    event.path = Some("~/dev/notes.md".to_string());
+    event
+}
+
+/// A D3/D4 row: a write to an ordinary path, which keeps seven days.
+fn retention_write(mono: u64, ts: &str) -> Event {
+    let mut event = Event::new(
+        EventKind::FileWrite,
+        Sensor::File,
+        Fidelity::Medium,
+        ts,
+        mono,
+    );
+    event.path = Some("~/dev/notes.md".to_string());
+    event
+}
+
+fn retention_incident(id: &str, seconds_ago: i64) -> Incident {
+    Incident {
+        incident_id: id.to_string(),
+        rule: "AI-REL-001".to_string(),
+        tier: "D2".to_string(),
+        severity: "critical".to_string(),
+        score: 82,
+        title: "the endpoint moved".to_string(),
+        evidence: Vec::new(),
+        created_ts: retention_ago(seconds_ago),
+        allowlisted: false,
+        rules: vec!["AI-REL-001".to_string()],
+    }
+}
+
+/// Positive: on a store that already holds old rows the daemon prunes at start — a 40-day config
+/// row, a 2-day raw read and a 100-day incident — and the survivors still verify, because the
+/// delete was recorded as an eviction rather than a break in the chain (T-190).
+#[test]
+fn runtime_retention_prunes_at_start_and_the_chain_stays_intact() {
+    let dir = temp_dir("retention-start");
+    let day = 86_400;
+    let (old_config, old_read, fresh_config) = {
+        let store = Store::open(dir.join("events.db")).unwrap();
+        let old_config = store
+            .append(&retention_config(1, &retention_ago(40 * day)))
+            .unwrap();
+        let old_read = store
+            .append(&retention_read(2, &retention_ago(2 * day)))
+            .unwrap();
+        let fresh_config = store
+            .append(&retention_config(3, &retention_ago(0)))
+            .unwrap();
+        store
+            .record_incident(&retention_incident("AI-REL-001:old", 100 * day))
+            .unwrap();
+        store
+            .record_incident(&retention_incident("AI-REL-001:fresh", 10 * day))
+            .unwrap();
+        (old_config, old_read, fresh_config)
+    };
+
+    let mut cfg = config(&dir, Vec::new());
+    cfg.run_for = Some(Duration::from_millis(1500));
+    run(&cfg).unwrap();
+
+    let store = Store::open(dir.join("events.db")).unwrap();
+    assert!(
+        store.get(old_config.as_str()).unwrap().is_none(),
+        "the 40-day config row is past its 30-day window"
+    );
+    assert!(
+        store.get(old_read.as_str()).unwrap().is_none(),
+        "the 2-day read is past its one-day window"
+    );
+    assert!(
+        store.get(fresh_config.as_str()).unwrap().is_some(),
+        "the fresh row stays"
+    );
+    let incidents: Vec<String> = store
+        .incidents()
+        .unwrap()
+        .into_iter()
+        .map(|incident| incident.incident_id)
+        .collect();
+    assert_eq!(
+        incidents,
+        vec!["AI-REL-001:fresh".to_string()],
+        "the 100-day incident goes and the 10-day one stays"
+    );
+    assert!(
+        store.verify().unwrap().is_empty(),
+        "a retention delete must replay as a trim: {:?}",
+        store.verify().unwrap()
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Positive: a row that falls due while the daemon runs is left alone at start and pruned at the
+/// deadline the loop waits for — not on a tick, and not before it is due (T-190).
+#[test]
+fn runtime_retention_prunes_when_the_next_row_falls_due() {
+    let dir = temp_dir("retention-due");
+    let day = 86_400;
+    // A D3/D4 write keeps seven days; this one is two seconds short of that, so it falls due about
+    // three seconds into the run.
+    let row = {
+        let store = Store::open(dir.join("events.db")).unwrap();
+        store
+            .append(&retention_write(1, &retention_ago(7 * day - 2)))
+            .unwrap()
+    };
+
+    let mut cfg = config(&dir, Vec::new());
+    cfg.run_for = Some(Duration::from_millis(1200));
+    run(&cfg).unwrap();
+    {
+        let store = Store::open(dir.join("events.db")).unwrap();
+        assert!(
+            store.get(row.as_str()).unwrap().is_some(),
+            "the row is not due yet, so the start pass must not take it"
+        );
+    }
+
+    let mut cfg = config(&dir, Vec::new());
+    cfg.run_for = Some(Duration::from_millis(6000));
+    run(&cfg).unwrap();
+    let store = Store::open(dir.join("events.db")).unwrap();
+    assert!(
+        store.get(row.as_str()).unwrap().is_none(),
+        "the loop waits for the deadline and prunes the row then"
+    );
+    assert!(
+        store.verify().unwrap().is_empty(),
+        "the due row is a trim too: {:?}",
+        store.verify().unwrap()
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Negative: rows and an incident inside their windows survive a run untouched (T-190).
+#[test]
+fn runtime_retention_keeps_rows_inside_their_window() {
+    let dir = temp_dir("retention-young");
+    let day = 86_400;
+    let (config_row, read_row) = {
+        let store = Store::open(dir.join("events.db")).unwrap();
+        let config_row = store
+            .append(&retention_config(1, &retention_ago(10 * day)))
+            .unwrap();
+        let read_row = store
+            .append(&retention_read(2, &retention_ago(3600)))
+            .unwrap();
+        store
+            .record_incident(&retention_incident("AI-REL-001:young", 5 * day))
+            .unwrap();
+        (config_row, read_row)
+    };
+
+    let mut cfg = config(&dir, Vec::new());
+    cfg.run_for = Some(Duration::from_millis(1200));
+    run(&cfg).unwrap();
+
+    let store = Store::open(dir.join("events.db")).unwrap();
+    assert!(store.get(config_row.as_str()).unwrap().is_some());
+    assert!(store.get(read_row.as_str()).unwrap().is_some());
+    assert_eq!(
+        store.incidents().unwrap().len(),
+        1,
+        "the five-day incident stays"
+    );
+    assert!(store.verify().unwrap().is_empty());
     let _ = fs::remove_dir_all(&dir);
 }
