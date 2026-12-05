@@ -3,18 +3,18 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 third-audit findings open · **Updated:** 2026-12-05 (third audit filed T-184–T-197: idle budget holds only for an empty home, only AI-REL-001 fires at runtime, `no_egress` and retention have no reader; board 135/151)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (user decided the third audit's questions; `main` = T-182; T-198–T-241 filed; order = `freebuff-runbook.md` phases 0–H; board 135/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-184 | sensors: a read is not a change — `watch_dir` drops open/access events, so the config sensor stops re-reading `settings.json` 5×/s (25.9 wakeups/s on a real home) | S | todo |
+| T-198 | docs: the agent log rolls over at ~30 KB (`YYYY-MM-DD-2.md`), so a session no longer reads an 80 KB file | S | todo |
 
 ## Next
 
-1. T-194 (`no_egress` actually cuts remote sinks), then T-185 → T-191, T-195, T-196 (`backlog.md` M6.9).
-2. Waiting on the user (`audit-2026-12-05-ketiga.md` §10, §14): merge `main` up to T-182; T-183's "non-agent processes are not recorded"; planning cards T-192 (exfil sources, privilege level), T-193 (§5/§6 FP machinery), T-197 (settings with no reader); REL-001 title per branch; `alerts.jsonl` rotation; §7 window budget.
+1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 (T-198, T-199) → A (T-184, T-194) → B (T-185–T-188) → C exfil (T-200–T-208) → D v0.1 rules (T-209–T-216) → E anti-FP (T-191, T-217–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
+2. The user's decisions are in backlog.md's M6.10 intro (`main` = T-182, IDLE gating kept with T-186/T-187, unprivileged-first reads, preset = depth/permission profile); do not reopen them.
 
 ## Blocked
 
