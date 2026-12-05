@@ -3,33 +3,32 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.7 audit findings + M8 redesign open · **Updated:** 2026-12-05 (T-159 partial, now T-154; board 116/128)
+**Milestone:** M6.7 audit findings + M8 redesign open · **Updated:** 2026-12-05 (T-154 done, now T-155; board 117/128)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-154 | ui: the Incident screen is reachable from the timeline and `agenthound://incident/<id>` | M | todo |
+| T-155 | ui: the timeline's episode row keeps its accessible name and keyboard path | S | todo |
 
 ## Next
 
-1. T-155–T-156 after T-154. Findings and evidence: `docs/plan/audit-2026-12-05.md`. M8 redesign (Calm, dark first; T-166–T-174): T-166/T-167 can run beside the audit cards, the screen cards wait for T-154/T-156.
+1. T-156 after T-155. Findings and evidence: `docs/plan/audit-2026-12-05.md`. M8 redesign (Calm, dark first; T-166–T-174): T-166/T-167 can run beside the audit cards, the screen cards wait for T-156.
 2. Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names, full §6.4 session gating. §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
 
 ## Blocked
 
-- **T-159 (partial):** the idle budget is red — CPU 1.348 %, 20.1 wakeups/s, ~470 MB/h against §6.9's 0.1 % / 0.2 /s / 1 MB/h. Cause: the process sensor walks `/proc` every 1 s and stores a `proc.exec` per new pid (271 of 293 rows in 31 s), plus 250 ms net sampling and the 250 ms loop. Needs a card for §6.4's IDLE gating (no session → no process/network sampling). Thresholds were not relaxed.
-- T-091's auth prerequisite and T-091b's Codex install both cleared.
+- **T-159 (partial):** the idle budget is red — CPU 1.348 %, 20.1 wakeups/s, ~470 MB/h against §6.9's 0.1 % / 0.2 /s / 1 MB/h. Cause: the process sensor walks `/proc` every 1 s and stores a `proc.exec` per new pid (271 of 293 rows in 31 s), plus 250 ms net sampling and the 250 ms loop. Needs a card for §6.4's IDLE gating (no session → no process/network sampling). Thresholds were not relaxed. T-091's auth prerequisite and T-091b's Codex install both cleared.
 
 ## Done (last 5)
 
 | ID | Task | Date |
 |---|---|---|
+| T-154 | ui: the Incident screen is reachable from the timeline and `agenthound://incident/<id>` | 2026-12-05 |
 | T-158 | sensors: directory watches (notify) replace the file scan and the config poll | 2026-12-05 |
 | T-157 | daemon: one detector set fed per tick, and a buffer capped to the longest rule window | 2026-12-05 |
 | T-161 | store/daemon: data dir 0700, store files and `alerts.jsonl` 0600 | 2026-12-05 |
 | T-165 | ipc/daemon: one daemon per socket, and SIGTERM/SIGINT stop it cleanly | 2026-12-05 |
-| T-160 | daemon: `--help`/`--version` answer and a bad flag is refused, without a run | 2026-12-05 |
 
 ## Facts a resuming agent needs
 
@@ -52,9 +51,8 @@
   dirs, so tests scope to the home (a host with `/usr/bin/cursor` has one extra row).
 - `agenthoundd` binds its socket before the sensors and polls it non-blocking each tick; `status.get` reports
   the started sensors, rows enter the 250 ms coalescer, shutdown removes socket + token (`AGENTHOUNDD_SOCKET`).
-- Detect stage (T-129): each tick reads rows back, runs `detect::run(events)` over this run's events, and spools one envelope per new finding (`install`/`binary_hash` `-`, version `1`, incident = alert id).
-- Sensors: `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, `net.sample_gap`); `sensor-file` reports
-  a path once then on a stamp change, ≤ 1 per 200 ms (`.env`/creds `Secret` 30 d, agent config `D1`, else `Raw`); `sensor-process` polls every 1 s, prefers netlink.
+- Detect stage (T-129/T-157): one `Detection` holds the shipped detectors and is fed only the rows each tick appended; its buffer keeps the longest rule window (300 s) by `mono`, and one envelope per new finding is spooled (`install`/`binary_hash` `-`, version `1`, incident = alert id).
+- Sensors: `sensor-file` and `sensor-config` watch their *directories* with `notify` (T-158), so a rename-over is seen: a path is reported once then on a stamp change, ≤ 1 per 200 ms (`.env`/creds `Secret` 30 d, agent config `D1`, else `Raw`); `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, `net.sample_gap`); `sensor-process` polls every 1 s, prefers netlink.
 - `append` rejects a sealed event with no `prev`; `open` resumes a stored head, or restarts at genesis if the last row has no id (`replay` flags it).
 - Unmatched files are `Candidate`s, never `Install`s; `counts.installs` is distinct `(family, scope)`; checkpoints in `<home>/.inventory_scan_checkpoints.db`, fingerprint = one `stat` (mtime+ctime s+ns, size, inode).
 - Tray (T-054): red = critical, amber = degraded/pause; badge counts open critical/high; pause 15 m/1 h/4 h resumes itself; hidden freezes the webview; tray off = quit (0 MB).
@@ -63,12 +61,12 @@
 - Release (T-060): dist targets the host (`--artifacts local`); app bundles, other OSes and cosign are in `release-app.yml`.
 - A11y + memory (T-056): `?` sheet, Escape + focus return, named controls, no px sizes; 125.1/80.5/0 MB open/tray/closed vs 150/90/0, hidden freezes the webview (`WEBKIT_DISABLE_DMABUF_RENDERER=1`).
 - Doctor (T-055): static matrix + daemon report; unreported = `unavailable`; one copy-paste fix per gap.
-- Timeline/Incident (T-053): rows expand to evidence ids, gaps inline; an incident shows five lines, tier/score/threshold, evidence, reversible remediation. Settings (T-052): one entry per §3 key, effective value + `source` always shown, invalid values rejected before `settings.set`, delete-all typed, secrets masked; the allowlist (T-140) offers the 17 families as pickers and still takes a typed custom id.
+- Timeline/Incident (T-053/T-154): rows expand to evidence ids, gaps inline; `App` opens an incident from *Open incident* or `agenthound://incident/<id>`, and Acknowledge / Snooze 1 h call the daemon; an incident shows five lines, tier/score/threshold, evidence, reversible remediation. Settings (T-052): one entry per §3 key, effective value + `source` always shown, invalid values rejected before `settings.set`, delete-all typed, secrets masked; the allowlist (T-140) offers the 17 families as pickers and still takes a typed custom id.
 - Shell (T-050/T-143): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; token `<socket>.token` `0600`; one shell per session; build with `npm --prefix ui run build` first, then `cargo build -p ui --features desktop` (GTK/WebKit headers, `tray-icon` feature, icon in `ui/icons/`).
 - Posture (T-142): `posture::collect` reads Claude's `settings.json` (`defaultMode`, `.env` deny) + `~/.claude.json`
   `mcpServers`, Codex `approval_policy`/`sandbox_mode`/`default_permissions`/`sandbox_workspace_write.network_access`,
   plus credential mode and shared-key digests; unread stays 0; a resume rebuilds from the full install list.
-- ADR-0009 landed (T-134): `Event.extras` (`#[serde(flatten)]`) goes through `set_extra`, which refuses the 13 envelope names; chain and redaction covered it. `sensor-config` (T-135) polls settings files every 250 ms; first read = baseline, one `config.change` row per changed leaf, `file` folded to `~/…`.
+- ADR-0009 landed (T-134): `Event.extras` (`#[serde(flatten)]`) goes through `set_extra`, which refuses the 13 envelope names; chain and redaction covered it. `sensor-config` (T-135) watches the settings directory (T-158); first read = baseline, one `config.change` row per changed leaf, `file` folded to `~/…`.
 - Hooks (T-091): both deliver `PreToolUse.tool_input` (`url`/`command`; Codex patch text, `model`+`turn_id`, no `prompt_id`), 6.2–9.5 ms, fail open on exit 1 or a missing hook.
 - Rule shape (T-095): rules fit as Rust + TOML; 13 of §3.1's constructs used, 9 unused. ADR-0008 accepted; T-133 does the swap.
 - Detonation (T-062): the fixture corpus replays through the four detectors (`--test detonation`); §9's upload/model switch have no scenario yet.

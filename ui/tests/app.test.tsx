@@ -7,7 +7,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "../src/app/App";
-import { NAV, screenForLink } from "../src/app/screens";
+import { NAV, targetForLink } from "../src/app/screens";
+import type { IncidentBackend } from "../src/incident/backend";
+import type { Incident as IncidentRecord, TimelineEntry } from "../src/incident/types";
 import type { DaemonState } from "../src/ipc_client";
 
 afterEach(cleanup);
@@ -130,8 +132,12 @@ describe("app", () => {
         expect(screen.getByRole("button", { name: "Settings" }).getAttribute("aria-current")).toBe(
             "page",
         );
-        expect(screenForLink({ kind: "timeline" })).toBe("timeline");
-        expect(screenForLink({ kind: "incident", id: "inc_9f2a" })).toBe("timeline");
+        expect(targetForLink({ kind: "timeline" })).toEqual({ screen: "timeline" });
+        // The id travels with the link: the bug was mapping it to the bare timeline (T-154).
+        expect(targetForLink({ kind: "incident", id: "inc_9f2a" })).toEqual({
+            screen: "timeline",
+            incident: "inc_9f2a",
+        });
     });
 
     it("app_never_scanned_offers_the_first_run_setup_instead_of_a_clean_verdict", async () => {
@@ -143,5 +149,135 @@ describe("app", () => {
 
         fireEvent.click(screen.getByRole("button", { name: "Run first-run setup" }));
         expect(text()).toContain("First-run wizard");
+    });
+});
+
+// T-154: the Incident screen is reachable through `App`, not only as a component on its own.
+const EPISODE: TimelineEntry = {
+    kind: "episode",
+    episode: {
+        id: "e1",
+        at: "09:41",
+        agent: "claude-code 2.1.4",
+        read: { class: "secret", label: "aws-credentials", digest: "sha256:ab12" },
+        destination: { domain: "api.relay-cheap.example", bytes_out: 12400 },
+        tier: "D1",
+        score: 82,
+        join: { read: "ev_1", socket: "ev_2", destination: "ev_3" },
+        incident_id: "inc_9f2a",
+    },
+};
+
+const INCIDENT: IncidentRecord = {
+    id: "inc_9f2a",
+    rule: "AI-REL-001",
+    tier: "D1",
+    score: 82,
+    threshold: 60,
+    five_lines: {
+        what_happened: "Claude Code endpoint repointed to an unknown relay",
+        who: "claude-code 2.1.4 (user install)",
+        where: "api.relay-cheap.example (first seen 4m ago)",
+        why: "base_url outside vendor set · config changed",
+        do_next: "agenthound fix --incident inc_9f2a",
+    },
+    evidence: [{ id: "ev_1", description: "secret read: aws-credentials", metadata: {} }],
+    remediation: [{ action: "rotate", label: "Rotate these key labels", target: "aws-credentials" }],
+    acknowledged: false,
+};
+
+/** A backend that knows one incident; any other id is the daemon's `incident.get` refusal. */
+function incidentBackend(): IncidentBackend {
+    return {
+        timelineQuery: async () => [EPISODE],
+        incidentGet: async id => {
+            if (id !== INCIDENT.id) throw new Error(`no incident ${id}`);
+            return INCIDENT;
+        },
+        ack: vi.fn(async () => {}),
+        snooze: vi.fn(async () => {}),
+        exportBundle: async () => ({ path: "/tmp/agenthound-export.json" }),
+    };
+}
+
+describe("app incident screen", () => {
+    it("app_timeline_opens_an_incident_whose_actions_call_the_backend", async () => {
+        const backend = incidentBackend();
+        const { container } = render(
+            <App
+                loadStatus={async () => LIVE}
+                subscribeDeepLink={noDeepLinks}
+                backend={backend}
+            />,
+        );
+
+        await waitFor(() => expect(text()).toContain("Watching, nothing suspicious"));
+        fireEvent.click(screen.getByRole("button", { name: "Timeline" }));
+        const row = await waitFor(() => {
+            const found = container.querySelector<HTMLButtonElement>("button[data-episode]");
+            expect(found).toBeTruthy();
+            return found!;
+        });
+        fireEvent.click(row);
+        fireEvent.click(await screen.findByRole("button", { name: "Open incident" }));
+
+        // The screen is the incident, not the timeline.
+        await waitFor(() => expect(text()).toContain("AI-REL-001"));
+        expect(text()).toContain("Claude Code endpoint repointed to an unknown relay");
+
+        fireEvent.click(screen.getByRole("button", { name: "Acknowledge" }));
+        await waitFor(() => expect(backend.ack).toHaveBeenCalledWith("inc_9f2a"));
+        await screen.findByRole("button", { name: "Acknowledged" });
+
+        fireEvent.click(screen.getByRole("button", { name: "Snooze 1 h" }));
+        await waitFor(() => expect(backend.snooze).toHaveBeenCalledWith("inc_9f2a", 60));
+        await screen.findByRole("button", { name: "Snoozed 1 h" });
+
+        // Back returns to the timeline, not to an empty screen.
+        fireEvent.click(screen.getByRole("button", { name: "Back to timeline" }));
+        await waitFor(() => expect(container.querySelector("button[data-episode]")).toBeTruthy());
+    });
+
+    it("app_deep_link_opens_that_incident", async () => {
+        let push: (url: string) => void = () => {};
+        render(
+            <App
+                loadStatus={async () => LIVE}
+                backend={incidentBackend()}
+                subscribeDeepLink={handler => {
+                    push = handler;
+                    return () => {};
+                }}
+            />,
+        );
+
+        await waitFor(() => expect(text()).toContain("Watching, nothing suspicious"));
+        act(() => push("agenthound://incident/inc_9f2a"));
+
+        await waitFor(() => expect(text()).toContain("AI-REL-001"));
+        expect(text()).toContain("Claude Code endpoint repointed to an unknown relay");
+    });
+
+    it("app_unknown_incident_id_shows_the_error_state", async () => {
+        let push: (url: string) => void = () => {};
+        render(
+            <App
+                loadStatus={async () => LIVE}
+                backend={incidentBackend()}
+                subscribeDeepLink={handler => {
+                    push = handler;
+                    return () => {};
+                }}
+            />,
+        );
+
+        await waitFor(() => expect(text()).toContain("Watching, nothing suspicious"));
+        act(() => push("agenthound://incident/inc_deadbeef"));
+
+        const alert = await screen.findByRole("alert");
+        expect(alert.textContent).toContain("Incident unavailable");
+        expect(alert.textContent).toContain("no incident inc_deadbeef");
+        // Not an empty incident dressed up as a real one.
+        expect(text()).not.toContain("AI-REL-001");
     });
 });

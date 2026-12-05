@@ -7,6 +7,8 @@ import React, { useEffect, useState } from "react";
 import { Agents } from "../agents/Agents";
 import { Doctor } from "../doctor/Doctor";
 import { Timeline } from "../incident/Timeline";
+import { Incident } from "../incident/Incident";
+import { ipcIncident, type IncidentBackend } from "../incident/backend";
 import { Settings } from "../settings/Settings";
 import { parseDeepLink } from "../tray/deepLink";
 import { Wizard } from "../wizard/Wizard";
@@ -18,7 +20,7 @@ import {
 import { subscribeDeepLinks } from "./deepLinks";
 import { DaemonNotice } from "./DaemonNotice";
 import { Overview } from "../overview/Overview";
-import { NAV, screenForLink, type Screen } from "./screens";
+import { NAV, targetForLink, type Screen } from "./screens";
 
 export interface AppProps {
     /** Defaults to `status.get` through the shell; tests pass their own. */
@@ -27,15 +29,25 @@ export interface AppProps {
     startMonitoring?: () => Promise<DaemonState>;
     /** Defaults to the `agenthound://deep-link` listener; tests pass their own. */
     subscribeDeepLink?: (handler: (url: string) => void) => () => void;
+    /** Defaults to the real socket; tests pass their own. */
+    backend?: IncidentBackend;
 }
 
 export function App({
     loadStatus = daemonStatus,
     startMonitoring = ipcStartMonitoring,
     subscribeDeepLink = subscribeDeepLinks,
+    backend = ipcIncident,
 }: AppProps) {
     const [state, setState] = useState<DaemonState | null>(null);
     const [screen, setScreen] = useState<Screen>("overview");
+    // Which incident the timeline screen shows; `null` is the timeline itself (§2.3–2.4).
+    const [incidentId, setIncidentId] = useState<string | null>(null);
+
+    const goTo = (next: Screen) => {
+        setIncidentId(null);
+        setScreen(next);
+    };
 
     const refresh = async () => {
         setState(await loadStatus());
@@ -57,7 +69,11 @@ export function App({
                 const result = parseDeepLink(url);
                 // A link this build does not understand changes nothing: guessing a screen would
                 // be worse than ignoring the link.
-                if (result.ok) setScreen(screenForLink(result.link));
+                if (result.ok) {
+                    const target = targetForLink(result.link);
+                    setScreen(target.screen);
+                    setIncidentId(target.incident ?? null);
+                }
             }),
         [subscribeDeepLink],
     );
@@ -94,7 +110,7 @@ export function App({
                     {NAV.map(item => (
                         <li key={item.screen}>
                             <button
-                                onClick={() => setScreen(item.screen)}
+                                onClick={() => goTo(item.screen)}
                                 aria-current={screen === item.screen ? "page" : undefined}
                                 style={navButton(screen === item.screen)}
                             >
@@ -110,10 +126,19 @@ export function App({
             <main style={{ flex: 1, minWidth: 0 }}>
                 {screen === "overview" && <Overview status={state} onNavigate={setScreen} />}
                 {screen === "agents" && <Agents />}
-                {screen === "timeline" && <Timeline />}
+                {screen === "timeline" &&
+                    (incidentId ? (
+                        <Incident
+                            id={incidentId}
+                            backend={backend}
+                            onBack={() => setIncidentId(null)}
+                        />
+                    ) : (
+                        <Timeline backend={backend} onOpenIncident={setIncidentId} />
+                    ))}
                 {screen === "settings" && <Settings />}
                 {screen === "doctor" && <Doctor />}
-                {screen === "setup" && <Wizard onComplete={() => setScreen("overview")} />}
+                {screen === "setup" && <Wizard onComplete={() => goTo("overview")} />}
             </main>
         </div>
     );

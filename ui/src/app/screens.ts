@@ -19,17 +19,23 @@ export const NAV: NavItem[] = [
     { screen: "settings", label: "Settings" },
 ];
 
+/** Where a deep link lands: a screen, and the incident to open when the link names one. */
+export interface LinkTarget {
+    screen: Screen;
+    incident?: string;
+}
+
 /**
- * `agenthound://` links pick a screen (§4). An incident link opens the timeline, where that
- * incident's episode lives and can be expanded; the daemon has no `incident.get` yet, so the app
- * must not pretend it can show an incident on its own.
+ * `agenthound://` links pick a screen (§4). An incident link opens that incident on the timeline
+ * screen — `incident.get` answers it (§5), so the id travels instead of being dropped.
  */
-export function screenForLink(link: DeepLink): Screen {
+export function targetForLink(link: DeepLink): LinkTarget {
     switch (link.kind) {
         case "settings":
-            return "settings";
+            return { screen: "settings" };
         case "timeline":
+            return { screen: "timeline" };
         case "incident":
-            return "timeline";
+            return { screen: "timeline", incident: link.id };
     }
 }

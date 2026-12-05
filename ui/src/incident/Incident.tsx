@@ -22,6 +22,7 @@ export function Incident({ id, backend = ipcIncident, onBack }: IncidentProps) {
     const [includePaths, setIncludePaths] = useState(false);
     const [exported, setExported] = useState<string | null>(null);
     const [actionError, setActionError] = useState<string | null>(null);
+    const [snoozed, setSnoozed] = useState(false);
 
     useEffect(() => {
         backend
@@ -62,6 +63,17 @@ export function Incident({ id, backend = ipcIncident, onBack }: IncidentProps) {
         }
     };
 
+    // §2.4: a snooze hides the incident from the badge for a window; `backend.snooze` already
+    // exists, so the screen offers the same hour the menu does.
+    const snooze = async () => {
+        try {
+            await backend.snooze(incident.id, 60);
+            setSnoozed(true);
+        } catch (problem) {
+            setActionError(String(problem));
+        }
+    };
+
     const exportBundle = async () => {
         try {
             const bundle = await backend.exportBundle(incident.id, { include_paths: includePaths });
@@ -84,9 +96,12 @@ export function Incident({ id, backend = ipcIncident, onBack }: IncidentProps) {
                 <div style={{ fontSize: "0.85rem", color: "#555", marginTop: "0.5rem" }}>
                     evidence {incident.evidence.length} events
                 </div>
-                <div style={{ marginTop: "0.5rem" }}>
+                <div style={{ marginTop: "0.5rem", display: "flex", gap: "0.5rem" }}>
                     <button onClick={ack} disabled={incident.acknowledged}>
                         {incident.acknowledged ? "Acknowledged" : "Acknowledge"}
+                    </button>
+                    <button onClick={snooze} disabled={snoozed}>
+                        {snoozed ? "Snoozed 1 h" : "Snooze 1 h"}
                     </button>
                 </div>
             </section>
