@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-226 done — docs/alerting.md §8.1: `alerts.jsonl` rotates at 10 MB to `.1`, `.2`…, a rotated file goes once the `created_at` of its last line is past §8's 90-day incident window, the current file never goes, mode 0600, aging rides T-190's retention deadline; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 169/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-227 done — `FileSink` rotates `alerts.jsonl` at a limit (`FileLimits`, 10 MB by default) to `.1`, `.2`… after flushing the crossing line, ages a rotated file once the `created_at` of its last line is past `storage.retention.incident`, never deletes the current file, creates it mode 0600, and sweeps at most once a day from T-190's retention deadline; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 169/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-227 | `FileSink` rotates and ages `alerts.jsonl` as §8.1 specifies: 10 MB to `.1`, `.2`…, a rotated file deleted once its last line's `created_at` is past the incident window, the current file untouched | S | todo |
+| T-224 | **Spec card (docs only).** AI-REL-001 titles per branch in detection-spec §3.2: endpoint → "AI CLI endpoint redirected away from the vendor", sandbox → "Agent sandbox switched off", telemetry → "Agent telemetry silenced" | S | todo |
 
 ## Next
 
@@ -27,10 +27,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-227 | `FileSink` rotation and aging: the line that crosses `FileLimits.max_bytes` is flushed first, `alerts.jsonl` becomes `.1` and each older file steps up, a rename failure is retried on the next write, a rotated file goes once the `created_at` of its last line is past `storage.retention.incident` (unreadable last line keeps it, the current file is never deleted), the file is created mode 0600, and `sweep` runs at most once a day from the retention deadline | 2026-12-05 |
 | T-226 | spec: `docs/alerting.md` §8.1 — the audit file rotates at 10 MB to `alerts.jsonl.1`, `.2`…, a rotated file is deleted once the `created_at` of its last line passes §8's incident window (90 d, `storage.retention.incident`), the current file is never deleted, mode 0600, and the aging rides the retention deadline rather than a tick | 2026-12-05 |
 | T-190 | retention runs: `prune_at_unix` walks the rows once, takes each class window from `storage.retention.*` (`incident`/`d1d2`/`d3d4`/`raw_file_read`), records every deleted id in `evicted_events` so `verify` counts a trim, takes incidents past 90 days with their triage, and returns the next due second the run loop waits for | 2026-12-05 |
 | T-223 | incident merge: `Merge` beside the run's session asks `detect::verdict::merge_verdicts` whether a finding joins a card, and a joined finding extends that card's evidence, rules and max score through `Store::extend_incident` — no second row, no second spool, no second alert; `incident.get` and the timeline carry `rules`, and a process this daemon never attributed keeps its own key so it cannot be folded in | 2026-12-05 |
-| T-222 | snooze: `snooze.add`/`snooze.list` over an append-only `snooze` table (scope rule/project, 1–7 days, required reason), a covered finding stored as evidence and never paged, the mute listed with its end second in `status.get` and a Settings panel, and the rule firing again once it lapses | 2026-12-05 |
 
 ## Facts a resuming agent needs
 

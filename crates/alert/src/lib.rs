@@ -177,33 +177,214 @@ pub fn render_five_lines(contract: &FiveLineContract) -> String {
 // FileSink
 // ---------------------------------------------------------------------------
 
-use std::io::Write;
-use std::path::Path;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+/// `docs/alerting.md` §8.1: the audit file rotates at 10 MB.
+pub const FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
+/// §8.1: a rotated file goes once its newest alert is past §8's incident window.
+pub const FILE_KEEP_SECONDS: i64 = 90 * 86_400;
+/// §8.1: aging is a daily question, so a sweep inside a day of the last one does nothing.
+pub const FILE_SWEEP_SECONDS: i64 = 86_400;
+/// How much of the tail a sweep reads to find a rotated file's newest alert.
+const FILE_TAIL_BYTES: u64 = 64 * 1024;
+
+/// §8.1's limits, injectable so a test does not have to write ten megabytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileLimits {
+    pub max_bytes: u64,
+    pub keep_seconds: i64,
+}
+
+impl Default for FileLimits {
+    fn default() -> Self {
+        Self {
+            max_bytes: FILE_MAX_BYTES,
+            keep_seconds: FILE_KEEP_SECONDS,
+        }
+    }
+}
 
 pub struct FileSink {
-    path: std::path::PathBuf,
+    path: PathBuf,
+    limits: FileLimits,
+    /// The unix second of the last aging pass; `None` until the first sweep.
+    last_sweep: Option<i64>,
 }
 
 impl FileSink {
     pub fn new(path: &Path) -> Result<Self, String> {
+        Self::with_limits(path, FileLimits::default())
+    }
+
+    pub fn with_limits(path: &Path, limits: FileLimits) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         Ok(Self {
             path: path.to_path_buf(),
+            limits,
+            last_sweep: None,
         })
     }
 
+    pub fn limits(&self) -> FileLimits {
+        self.limits
+    }
+
+    /// `alerts.jsonl.N`, beside the current file.
+    pub fn rotated(&self, index: u32) -> PathBuf {
+        let mut name = self.path.as_os_str().to_os_string();
+        name.push(format!(".{index}"));
+        PathBuf::from(name)
+    }
+
+    /// §8.1: write, flush, and rotate if the line just written crossed the limit.
+    ///
+    /// A rotation that fails is not an alert failure: the line is already in the current file, so
+    /// the next write tries again and nothing is lost to a full disk or a read-only moment.
     pub fn write_alert(&mut self, envelope: &AlertEnvelope) -> Result<(), String> {
         let json = serde_json::to_string(envelope).map_err(|e| e.to_string())?;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .map_err(|e| e.to_string())?;
-        writeln!(file, "{}", json).map_err(|e| e.to_string())?;
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&self.path).map_err(|e| e.to_string())?;
+        writeln!(file, "{json}").map_err(|e| e.to_string())?;
+        // §8.1: the line is on disk before anything moves it.
+        file.flush().map_err(|e| e.to_string())?;
+        file.sync_data().map_err(|e| e.to_string())?;
+        let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+        drop(file);
+        if size > self.limits.max_bytes
+            && let Err(error) = self.rotate()
+        {
+            eprintln!("agenthound: the alert file was not rotated: {error}");
+        }
         Ok(())
     }
+
+    /// §8.1's rotation: the current file becomes `.1`, and every rotated file steps up by one.
+    fn rotate(&self) -> Result<(), String> {
+        let mut highest = 0;
+        while self.rotated(highest + 1).exists() {
+            highest += 1;
+        }
+        for index in (1..=highest).rev() {
+            let from = self.rotated(index);
+            if from.exists() {
+                std::fs::rename(&from, self.rotated(index + 1)).map_err(|e| e.to_string())?;
+            }
+        }
+        std::fs::rename(&self.path, self.rotated(1)).map_err(|e| e.to_string())
+    }
+
+    /// §8.1's aging, at `now_unix`: a rotated file whose newest alert is past the window goes.
+    ///
+    /// The newest alert is the `created_at` of the file's last line — the file is append-only, so
+    /// that line is the newest — and never the file's mtime. A file whose last line cannot be read
+    /// or parsed is kept: retention never deletes on doubt. The current file is never touched.
+    /// A pass inside `FILE_SWEEP_SECONDS` of the last one does nothing, so this is a daily
+    /// question and not a tick.
+    pub fn sweep(&mut self, now_unix: i64) {
+        if self
+            .last_sweep
+            .is_some_and(|last| now_unix.saturating_sub(last) < FILE_SWEEP_SECONDS)
+        {
+            return;
+        }
+        self.last_sweep = Some(now_unix);
+        let cutoff = now_unix.saturating_sub(self.limits.keep_seconds);
+        for index in 1..=self.highest_rotated() {
+            let path = self.rotated(index);
+            if !path.exists() {
+                continue;
+            }
+            let Some(newest) = newest_created_at(&path) else {
+                continue;
+            };
+            if newest < cutoff {
+                // A deletion that fails is tried again at the next pass, never forced.
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+
+    fn highest_rotated(&self) -> u32 {
+        let mut highest = 0;
+        while self.rotated(highest + 1).exists() {
+            highest += 1;
+        }
+        highest
+    }
+}
+
+/// The `created_at` of a file's last line, or `None` when it cannot be read or parsed.
+fn newest_created_at(path: &Path) -> Option<i64> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let from = len.saturating_sub(FILE_TAIL_BYTES);
+    if from > 0 {
+        file.seek(SeekFrom::Start(from)).ok()?;
+    }
+    let mut tail = String::new();
+    file.read_to_string(&mut tail).ok()?;
+    let last = tail.lines().rfind(|line| !line.trim().is_empty())?;
+    let value: serde_json::Value = serde_json::from_str(last).ok()?;
+    parse_created_at(value.get("created_at")?.as_str()?)
+}
+
+/// RFC 3339 UTC to a unix second. The envelope writes `Z`; an explicit zero offset is accepted.
+fn parse_created_at(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 20
+        || bytes.get(4)? != &b'-'
+        || bytes.get(7)? != &b'-'
+        || bytes.get(10)? != &b'T'
+    {
+        return None;
+    }
+    let number = |from: usize, to: usize| -> Option<i64> { text.get(from..to)?.parse().ok() };
+    let year = number(0, 4)?;
+    let month = number(5, 7)?;
+    let day = number(8, 10)?;
+    let hour = number(11, 13)?;
+    let minute = number(14, 16)?;
+    let second = number(17, 19)?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    // `2026-12-05T22:49:51.085Z`: the fraction is ignored and the zone must be UTC.
+    let mut zone = text.get(19..)?;
+    if let Some(fraction) = zone.strip_prefix('.') {
+        let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        zone = fraction.get(digits..)?;
+    }
+    let offset = match zone {
+        "Z" | "+00:00" | "-00:00" => 0,
+        _ => return None,
+    };
+    let days = days_from_civil(year, month, day);
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second - offset)
+}
+
+/// Days since 1970-01-01 (Howard Hinnant's civil date algorithm).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let shifted_month = (month + 9) % 12;
+    let day_of_year = (153 * shifted_month + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
 }
 
 // ---------------------------------------------------------------------------
@@ -909,6 +1090,10 @@ impl DeliveryManager {
 pub trait AlertSink {
     /// Send one alert. `Err` says whether a retry could help (§8).
     fn deliver(&mut self, envelope: &AlertEnvelope) -> Result<(), DeliveryStatus>;
+
+    /// §8.1: the once-a-day housekeeping a sink owns. Only the audit file has any; anything
+    /// remote has nothing to age, so the default does nothing.
+    fn sweep(&mut self, _now_unix: i64) {}
 }
 
 /// §8: a sink gets 8 s before the attempt counts as a timeout.
@@ -990,6 +1175,13 @@ impl SinkSet {
 
     pub fn is_empty(&self) -> bool {
         self.sinks.is_empty()
+    }
+
+    /// §8.1: hand the daily housekeeping to every sink that has some.
+    pub fn sweep(&mut self, now_unix: i64) {
+        for sink in &mut self.sinks {
+            sink.sweep(now_unix);
+        }
     }
 }
 

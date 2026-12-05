@@ -30,8 +30,8 @@ use agenthound_core::{
 };
 use alert::{
     AgentInfo, AlertEnvelope, AlertSink, BoundedSpool, Confidence, DeliveryLoop, DeliveryStatus,
-    FileSink, MachineInfo, PrivacyLevel, RuleRef, Severity, SinkSet, SlackSink, SpoolConfig,
-    SubjectInfo, TelegramSink, WebhookSink,
+    FILE_KEEP_SECONDS, FileLimits, FileSink, MachineInfo, PrivacyLevel, RuleRef, Severity, SinkSet,
+    SlackSink, SpoolConfig, SubjectInfo, TelegramSink, WebhookSink,
 };
 use api::{Api, ApiState};
 use detect::Finding;
@@ -289,6 +289,9 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     // reads a hard-coded window.
     let mut delivery =
         DeliveryLoop::new(settings.alerts.delivery_manager(spool), SinkSet::new(sinks));
+    // T-227: §8.1's aging rides the retention pass — once at start, here, and once each time the
+    // deadline below falls due, never on a tick.
+    delivery.sink.sweep(api::unix_now());
 
     let (file_tx, file_rx) = mpsc::channel();
     let (process_tx, process_rx) = mpsc::channel();
@@ -544,6 +547,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         // short to it, so an idle install touches the store once per due row.
         if next_prune.is_some_and(|due| api::unix_now() >= due) {
             next_prune = prune_retention(&store, &retention);
+            delivery.sink.sweep(api::unix_now());
         }
 
         // SIGTERM/SIGINT leave the loop the same way the deadline does, so the shutdown below
@@ -3887,6 +3891,11 @@ impl AlertSink for FileAlertSink {
             .write_alert(envelope)
             .map_err(|_| DeliveryStatus::Retryable)
     }
+
+    /// T-227: §8.1's aging, at the retention deadline the run loop reports.
+    fn sweep(&mut self, now_unix: i64) {
+        self.file.sweep(now_unix);
+    }
 }
 
 /// A remote sink behind the `--no-egress` cord (T-194).
@@ -3919,12 +3928,25 @@ fn configured_sink(
     alert_path: &Path,
 ) -> Result<Box<dyn AlertSink>, RuntimeError> {
     match name {
-        "file" => Ok(Box::new(FileAlertSink {
-            file: FileSink::new(alert_path).map_err(|error| RuntimeError::Sink {
-                path: alert_path.to_path_buf(),
-                error,
-            })?,
-        })),
+        "file" => {
+            // T-227: §8.1 ages rotated files on §8's incident window, so the two move together.
+            let limits = FileLimits {
+                keep_seconds: retention_windows(&settings.storage.retention)
+                    .get("incident")
+                    .copied()
+                    .unwrap_or(FILE_KEEP_SECONDS / 86_400)
+                    * 86_400,
+                ..FileLimits::default()
+            };
+            Ok(Box::new(FileAlertSink {
+                file: FileSink::with_limits(alert_path, limits).map_err(|error| {
+                    RuntimeError::Sink {
+                        path: alert_path.to_path_buf(),
+                        error,
+                    }
+                })?,
+            }))
+        }
         "slack" => settings
             .alerts
             .sinks
