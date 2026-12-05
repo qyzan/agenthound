@@ -569,3 +569,48 @@ fn mono_head_mono_is_the_last_stored_value() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// T-148: triage is a decision about an incident, not a fact about the process that made it, so
+/// the store keeps it and a reopen reads it back unchanged.
+#[test]
+fn store_triage_survives_a_reopen() {
+    let dir = std::env::temp_dir().join("agenthound-store-test-triage");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.db");
+
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.triage("inc-1").unwrap(), None, "no decision yet");
+    store.acknowledge("inc-1").unwrap();
+    store.snooze("inc-1", 1_800_000_000).unwrap();
+    // A second incident keeps its own row.
+    store.snooze("inc-2", 1_900_000_000).unwrap();
+    drop(store);
+
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(
+        reopened.triage("inc-1").unwrap(),
+        Some(Triage {
+            acknowledged: true,
+            snoozed_until: Some(1_800_000_000)
+        })
+    );
+    assert_eq!(
+        reopened.triage("inc-2").unwrap(),
+        Some(Triage {
+            acknowledged: false,
+            snoozed_until: Some(1_900_000_000)
+        }),
+        "a snooze is not an acknowledgement"
+    );
+    assert_eq!(reopened.triage("inc-3").unwrap(), None);
+
+    // Acknowledging again does not erase the snooze window.
+    reopened.acknowledge("inc-2").unwrap();
+    assert_eq!(
+        reopened.triage("inc-2").unwrap().unwrap().snoozed_until,
+        Some(1_900_000_000)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

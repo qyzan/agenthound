@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-05 (T-147 done; board 101/103, T-148/T-149 open)
+**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-05 (T-148 done; board 102/103, T-149 open)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-148 | ipc: `incident.ack`/`snooze` are memory-only, so a restart forgets them | M | ⬜ |
+| T-149 | ui: both channel editors write an empty Telegram chat id, so that sink is refused | S | ⬜ |
 
 ## Next
 
-1. T-148 (triage persistence) and T-149 (Telegram chat id), then posture readers for the other fifteen families.
+1. T-149 (Telegram chat id), then posture readers for the other fifteen families.
 
 ## Blocked
 
@@ -23,11 +23,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-148 | store: `triage` table keeps ack/snooze, so `incident.get` survives a restart | 2026-12-05 |
 | T-147 | ui: `daemon_request` forwards arguments, so each screen's write reaches the daemon | 2026-12-05 |
 | T-146 | ipc: the remaining thirteen §5 methods answer on the daemon socket | 2026-12-05 |
 | T-145 | daemon: `mono` continues above the stored head, so a restart appends | 2026-12-04 |
 | T-144 | ui: root App, Overview, screen routing, §8 notice + *Start monitoring* | 2026-12-04 |
-| T-143 | ui: desktop shell builds and renders (tray-icon, deep link, icons, Vite entry) | 2026-12-04 |
 | T-142 | inventory: §7 config collector (posture beyond `ok 0`) | 2026-12-04 |
 
 ## Facts a resuming agent needs
@@ -42,7 +42,7 @@
 - Cap eviction records evicted ids (`evicted_events`, only those a survivor still names), so `verify()` counts a gap as `Replay.trims`; a genuine `PrevMismatch` still reports.
 - Rules (T-133): four Rust detectors in `detect::rules` + `rules/detection/*.toml` (ADR-0008); the YAML parser, matcher and sequence engine are gone; `Tier` lives in `rules`.
 - `handle_request` refuses `token: None` (`missing token`) and a wrong token (`invalid token`); nothing is exempt.
-- §5 surface (T-146): `handle_request_with(server, request, Some(&dyn Methods))` keeps the token check in `core`; `daemon::api::Api` answers the other thirteen methods over `Store` + `Document` + `inventory`, rebuilt per request. `Request.args` is optional JSON. Ack/snooze are `ApiState` memory (T-148); `settings.reset` deletes only the config document. `daemon_request` forwards `args` (T-147), and `settings.set` renders nested values as TOML inline tables, not JSON.
+- §5 surface (T-146): `handle_request_with(server, request, Some(&dyn Methods))` keeps the token check in `core`; `daemon::api::Api` answers the other thirteen methods over `Store` + `Document` + `inventory`, rebuilt per request. `Request.args` is optional JSON. Ack/snooze are `ApiState` memory (T-148); `settings.reset` deletes only the config document. Triage lives in the store's `triage` table (`Store::acknowledge`/`snooze`/`triage`), not in `ApiState`, so a restart reads it back; `incident.get` answers `snoozed_until` too (T-148). `daemon_request` forwards `args` (T-147), and `settings.set` renders nested values as TOML inline tables, not JSON.
 - `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`); `publish` holds ≤ 8192, drops the oldest.
 - Fake homes: `tests/fixtures/homes/<family>/` (17); `agenthound agents` scans `$HOME`/`--home`, sorted, `version` `-` (T-013).
 - Families (T-139/T-141): seventeen signatures in `rules/agents/` (incl. `freebuff` at `~/.config/manicode`); Cursor is cli+ide (`agent`, `~/.cursor/cli-config.json`),

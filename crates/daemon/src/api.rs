@@ -8,10 +8,9 @@
 //!
 //! [`IpcServer`]: agenthound_core::IpcServer
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use agenthound_core::ipc::Methods;
@@ -51,14 +50,11 @@ const SETTING_KEYS: [&str; 22] = [
 
 /// State the methods keep for as long as this daemon runs.
 ///
-/// Triage (`ack`, `snooze`) and a cancelled scan are session state: the store has no table for
-/// them and inventing one here would change the schema on a card that only implements the
-/// surface. They are reported as what they are — a decision for this run — and a restart forgets
-/// them, exactly like the alert spool.
+/// Triage is **not** here: `ack`/`snooze` are decisions the user made, so they live in the
+/// store's `triage` table and survive a restart (T-148). A cancelled scan is genuinely
+/// session-scoped — the pass it cancels only exists while this process runs.
 #[derive(Default)]
 pub struct ApiState {
-    acknowledged: Mutex<HashSet<String>>,
-    snoozed: Mutex<BTreeMap<String, i64>>,
     scan_cancel: AtomicBool,
 }
 
@@ -249,11 +245,9 @@ impl Api<'_> {
         let findings = self.findings()?;
         let finding = select(&findings, args)?;
         let id = incident_id(finding);
-        self.state
-            .acknowledged
-            .lock()
-            .map_err(|_| "triage state is poisoned".to_string())?
-            .insert(id.clone());
+        self.store
+            .acknowledge(&id)
+            .map_err(|error| error.to_string())?;
         Ok(json!({ "id": id, "acknowledged": true }))
     }
 
@@ -267,11 +261,9 @@ impl Api<'_> {
             .filter(|minutes| *minutes > 0)
             .unwrap_or(60);
         let until = unix_now() + minutes * 60;
-        self.state
-            .snoozed
-            .lock()
-            .map_err(|_| "triage state is poisoned".to_string())?
-            .insert(id.clone(), until);
+        self.store
+            .snooze(&id, until)
+            .map_err(|error| error.to_string())?;
         Ok(json!({ "id": id, "snoozed_until": until }))
     }
 
@@ -319,12 +311,18 @@ impl Api<'_> {
                     .and_then(|kind| kind.as_str().map(str::to_string))
             })
             .unwrap_or_else(|| "-".to_string());
-        let acknowledged = self
-            .state
-            .acknowledged
-            .lock()
-            .map(|acked| acked.contains(&id))
-            .unwrap_or(false);
+        // A store read failure is a refusal, not "unacknowledged": the screen must not show a
+        // clean state it could not verify.
+        let triage = match self.store.triage(&id) {
+            Ok(triage) => triage.unwrap_or_default(),
+            Err(error) => {
+                return json!({
+                    "id": id,
+                    "rule": finding.rule,
+                    "error": error.to_string(),
+                });
+            }
+        };
 
         json!({
             "id": id,
@@ -343,7 +341,8 @@ impl Api<'_> {
             // §2.4's remediation list is rule data (§7 "do next"), and the shipped rules have
             // none: an empty list is the honest answer, not a fabricated step.
             "remediation": [],
-            "acknowledged": acknowledged,
+            "acknowledged": triage.acknowledged,
+            "snoozed_until": triage.snoozed_until,
         })
     }
 }
@@ -900,6 +899,70 @@ mod tests {
         assert_eq!(threshold_for(64), 60);
         assert_eq!(threshold_for(41), 40);
         assert_eq!(threshold_for(12), 0);
+    }
+
+    /// T-148: the decision is written to the store, so a *new* `Api` — the next request, or the
+    /// next daemon process — reads the acknowledged state back instead of `false`.
+    #[test]
+    fn api_triage_ack_and_snooze_survive_a_new_api_over_the_same_store() {
+        use agenthound_core::{EventKind, Fidelity, Sensor};
+
+        let dir = std::env::temp_dir().join(format!("ah-api-triage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(dir.join("events.db")).unwrap();
+
+        let mono = store.head_mono().unwrap_or(0) + 1;
+        let mut event = Event::new(
+            EventKind::ConfigChange,
+            Sensor::Config,
+            Fidelity::High,
+            "2026-12-05T10:00:00.000Z".to_string(),
+            mono,
+        );
+        event
+            .set_extra("file", json!("~/.claude/settings.json"))
+            .unwrap();
+        event
+            .set_extra("keys", json!(["DISABLE_TELEMETRY"]))
+            .unwrap();
+        event.set_extra("new_value", json!("1")).unwrap();
+        store.append(&event).unwrap();
+
+        let state = ApiState::default();
+        let api = Api::load(
+            &store,
+            Status::default(),
+            Some(dir.join("home")),
+            dir.clone(),
+            &state,
+        );
+        let incident = api.call("incident.get", &json!({})).unwrap();
+        assert_eq!(incident["acknowledged"], false);
+        assert_eq!(incident["snoozed_until"], Value::Null);
+        let id = incident["id"].as_str().unwrap().to_string();
+        api.call("incident.ack", &json!({ "id": id })).unwrap();
+        api.call("incident.snooze", &json!({ "id": id, "minutes": 30 }))
+            .unwrap();
+        drop(api);
+
+        // A new `Api` with a fresh `ApiState`: everything in-memory from the first one is gone.
+        let next_state = ApiState::default();
+        let next = Api::load(
+            &store,
+            Status::default(),
+            Some(dir.join("home")),
+            dir.clone(),
+            &next_state,
+        );
+        let reread = next.call("incident.get", &json!({ "id": id })).unwrap();
+        assert_eq!(reread["acknowledged"], true, "the ack is in the store");
+        assert!(
+            reread["snoozed_until"].as_i64().unwrap_or(0) > unix_now(),
+            "the snooze window is in the store: {reread}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -13,4 +13,4 @@ pub use event::{
     ProcAgent, Replay, SecretRef, Sensor,
 };
 pub use ipc::{IpcError, IpcServer, SessionToken, Status};
-pub use store::{RetentionClass, Store, StoreError};
+pub use store::{RetentionClass, Store, StoreError, Triage};

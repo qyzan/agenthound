@@ -88,6 +88,13 @@ impl RetentionClass {
     }
 }
 
+/// One incident's triage: acknowledged by the user, and snoozed until a unix second.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Triage {
+    pub acknowledged: bool,
+    pub snoozed_until: Option<i64>,
+}
+
 pub struct Store {
     path: PathBuf,
     conn: Mutex<Connection>,
@@ -148,6 +155,16 @@ impl Store {
         // A cap eviction removes rows from the middle of the chain. Their ids are kept
         // so `verify` can tell a trim from tampering (T-124).
         conn.execute_batch("CREATE TABLE IF NOT EXISTS evicted_events (id TEXT PRIMARY KEY);")?;
+        // Triage is a decision the user made about an incident, not a fact about this process:
+        // it lives with the events so a restart shows what was already acknowledged or snoozed
+        // (T-148). `snoozed_until` is a unix second, `NULL` when the incident is not snoozed.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS triage (\
+                incident_id TEXT PRIMARY KEY,\
+                acknowledged INTEGER NOT NULL DEFAULT 0,\
+                snoozed_until INTEGER\
+             );",
+        )?;
         // The pragma above only takes effect on a new file; an existing store has to
         // be rewritten once to switch it to incremental auto-vacuum.
         let auto_vacuum: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?;
@@ -273,6 +290,43 @@ impl Store {
     /// its own clock above the chain's head (T-145); a fresh store has none.
     pub fn head_mono(&self) -> Option<u64> {
         self.chain.lock().unwrap().last_mono()
+    }
+
+    /// What the user decided about one incident, or `None` before any decision (T-148).
+    pub fn triage(&self, incident_id: &str) -> Result<Option<Triage>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt =
+            conn.prepare("SELECT acknowledged, snoozed_until FROM triage WHERE incident_id = ?1")?;
+        let mut rows = stmt.query(params![incident_id])?;
+        match rows.next()? {
+            Some(row) => Ok(Some(Triage {
+                acknowledged: row.get::<_, i64>(0)? != 0,
+                snoozed_until: row.get(1)?,
+            })),
+            None => Ok(None),
+        }
+    }
+
+    /// Mark one incident acknowledged without touching its snooze window.
+    pub fn acknowledge(&self, incident_id: &str) -> Result<(), StoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO triage (incident_id, acknowledged) VALUES (?1, 1)\
+             ON CONFLICT(incident_id) DO UPDATE SET acknowledged = 1",
+            params![incident_id],
+        )?;
+        Ok(())
+    }
+
+    /// Snooze one incident until `until` (unix seconds) without touching its acknowledgement.
+    pub fn snooze(&self, incident_id: &str, until: i64) -> Result<(), StoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO triage (incident_id, snoozed_until) VALUES (?1, ?2)\
+             ON CONFLICT(incident_id) DO UPDATE SET snoozed_until = excluded.snoozed_until",
+            params![incident_id, until],
+        )?;
+        Ok(())
     }
 
     pub fn count(&self) -> Result<usize, StoreError> {

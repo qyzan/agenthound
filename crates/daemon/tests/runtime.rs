@@ -503,3 +503,124 @@ fn runtime_posture_never_scanned_is_unknown() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// T-148: triage is written to the store, so the daemon that starts after a decision reads the
+/// same answer — acknowledged, and snoozed until the window the user chose. Two real runs over
+/// one database, not two calls into one process.
+#[test]
+fn api_triage_survives_a_daemon_restart() {
+    let dir = temp_dir("triage");
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    // One stored config change that AI-REL-001 matches, so there is an incident to triage.
+    let base = config(&dir, Vec::new());
+    let store = Store::open(&base.store_path).unwrap();
+    let mono = store.head_mono().unwrap_or(0) + 1;
+    let mut event = agenthound_core::Event::new(
+        EventKind::ConfigChange,
+        agenthound_core::Sensor::Config,
+        agenthound_core::Fidelity::High,
+        "2026-12-05T10:30:00.000Z".to_string(),
+        mono,
+    );
+    event
+        .set_extra("file", serde_json::json!("~/.claude/settings.json"))
+        .unwrap();
+    event
+        .set_extra("keys", serde_json::json!(["DISABLE_TELEMETRY"]))
+        .unwrap();
+    event
+        .set_extra("new_value", serde_json::json!("1"))
+        .unwrap();
+    store.append(&event).unwrap();
+    drop(store);
+
+    let socket = dir.join("daemon.sock");
+    let mut first = base.clone();
+    first.socket_path = Some(socket.clone());
+    first.home = Some(home.clone());
+    first.run_for = Some(Duration::from_millis(1_200));
+
+    let runner = std::thread::spawn(move || run(&first));
+    let token = wait_for_token(&socket);
+    let incident = ask(
+        &socket,
+        &Request {
+            method: "incident.get".to_string(),
+            token: Some(token.clone()),
+            args: None,
+        },
+    );
+    assert!(incident.ok, "incident.get failed: {incident:?}");
+    let incident = incident.result.expect("incident result");
+    let id = incident["id"].as_str().expect("incident id").to_string();
+    assert_eq!(incident["acknowledged"], false, "nothing decided yet");
+
+    let acked = ask(
+        &socket,
+        &Request {
+            method: "incident.ack".to_string(),
+            token: Some(token.clone()),
+            args: Some(serde_json::json!({ "id": id })),
+        },
+    );
+    assert!(acked.ok, "incident.ack failed: {acked:?}");
+    let snoozed = ask(
+        &socket,
+        &Request {
+            method: "incident.snooze".to_string(),
+            token: Some(token),
+            args: Some(serde_json::json!({ "id": id, "minutes": 30 })),
+        },
+    );
+    assert!(snoozed.ok, "incident.snooze failed: {snoozed:?}");
+    let until = snoozed.result.expect("snooze result")["snoozed_until"]
+        .as_i64()
+        .expect("a snooze writes until when");
+    runner
+        .join()
+        .expect("the first loop thread joins")
+        .expect("the first run succeeds");
+
+    // The second process: the in-memory state of the first is gone, the store is not.
+    let mut second = base;
+    second.socket_path = Some(socket.clone());
+    second.home = Some(home);
+    second.run_for = Some(Duration::from_millis(1_200));
+    let runner = std::thread::spawn(move || run(&second));
+    let token = wait_for_token(&socket);
+    let reread = ask(
+        &socket,
+        &Request {
+            method: "incident.get".to_string(),
+            token: Some(token),
+            args: Some(serde_json::json!({ "id": id })),
+        },
+    );
+    assert!(
+        reread.ok,
+        "incident.get failed after the restart: {reread:?}"
+    );
+    let reread = reread.result.expect("incident result");
+    assert_eq!(
+        reread["acknowledged"], true,
+        "a restart must not forget the acknowledgement: {reread}"
+    );
+    assert_eq!(
+        reread["snoozed_until"].as_i64(),
+        Some(until),
+        "a restart must not forget the snooze window"
+    );
+    runner
+        .join()
+        .expect("the second loop thread joins")
+        .expect("the second run succeeds");
+
+    assert!(
+        !socket.exists(),
+        "the socket is removed on shutdown: {}",
+        socket.display()
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
