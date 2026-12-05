@@ -551,6 +551,10 @@ impl Api<'_> {
                     // what happened and to what instead of three dashes.
                     "title": &finding.title,
                     "subject": subject_of(first.copied()),
+                    // T-189: a config row changed one leaf, so an expanded row shows the key and
+                    // old → new instead of the read → socket → destination join, which for a
+                    // config incident only repeats incident ids.
+                    "change": change_of(first.copied()),
                     "agent": first.and_then(|event| agent_of(event)).unwrap_or_else(|| "-".to_string()),
                     "read": {
                         "class": first.and_then(|event| event.class.clone()).unwrap_or_else(|| "-".to_string()),
@@ -1061,6 +1065,28 @@ fn subject_of(event: Option<&Event>) -> Value {
         Some(subject) => Value::String(subject),
         None => Value::Null,
     }
+}
+
+/// T-189: the one config leaf a row changed — the sensor's `delta[0]`, the same `{key, old, new}`
+/// §2.4's diff block reads — or `null` for a row that changed no leaf (an exfil row draws its join
+/// instead). A delta the sensor could not name is `null` too: nothing is invented.
+fn change_of(event: Option<&Event>) -> Value {
+    let leaf = event
+        .and_then(|event| event.extras.get("delta"))
+        .and_then(Value::as_array)
+        .and_then(|delta| delta.first());
+    let Some(leaf) = leaf else {
+        return Value::Null;
+    };
+    let field = |name: &str| leaf.get(name).and_then(Value::as_str).map(str::to_string);
+    let Some(key) = field("key") else {
+        return Value::Null;
+    };
+    json!({
+        "key": key,
+        "old": field("old").unwrap_or_default(),
+        "new": field("new").unwrap_or_default(),
+    })
 }
 
 fn fold_home(path: &str) -> String {
@@ -1869,6 +1895,92 @@ mod tests {
         assert_eq!(episode["ts"], "2026-12-05T16:23:07.412Z");
         // `at` is unchanged: 16:23 in UTC, whatever the user's zone.
         assert_eq!(episode["at"], "16:23");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T-189: a config episode carries the one leaf its row changed, so an expanded Activity row
+    /// can show the key and old → new instead of a join that only repeats incident ids.
+    #[test]
+    fn api_episode_config_change_carries_the_leaf() {
+        let dir = std::env::temp_dir().join(format!("ah-api-episode-leaf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(dir.join("events.db")).unwrap();
+        let mut event = agenthound_core::Event::new(
+            agenthound_core::EventKind::ConfigChange,
+            agenthound_core::Sensor::Config,
+            agenthound_core::Fidelity::High,
+            "2026-12-05T16:23:07.412Z",
+            1,
+        );
+        event.path = Some("/home/dev/.codex/config.toml".to_string());
+        event
+            .set_extra("file", json!("~/.codex/config.toml"))
+            .unwrap();
+        event
+            .set_extra(
+                "delta",
+                json!([{ "key": "sandbox_mode", "old": "workspace-write", "new": "danger-full-access" }]),
+            )
+            .unwrap();
+        let evidence = store.append(&event).unwrap();
+        store
+            .record_incident(&agenthound_core::Incident {
+                incident_id: "inc-sandbox".to_string(),
+                rule: "AI-REL-001".to_string(),
+                tier: "D2".to_string(),
+                severity: "critical".to_string(),
+                score: 82,
+                title: "Agent sandbox switched off".to_string(),
+                evidence: vec![evidence.as_str().to_string()],
+                created_ts: "2026-12-05T16:23:07.412Z".to_string(),
+                allowlisted: false,
+                rules: Vec::new(),
+            })
+            .unwrap();
+
+        let state = ApiState::default();
+        let api = Api::load(
+            &store,
+            Status::default(),
+            Some(dir.join("home")),
+            dir.clone(),
+            &state,
+        );
+        let entries = api.call("timeline.query", &json!({})).unwrap();
+        let episode = entries.as_array().unwrap()[0]
+            .get("episode")
+            .cloned()
+            .unwrap();
+        assert_eq!(episode["change"]["key"], "sandbox_mode");
+        assert_eq!(episode["change"]["old"], "workspace-write");
+        assert_eq!(episode["change"]["new"], "danger-full-access");
+        // The join is still reported: the window decides which shape to draw, and a row with no
+        // pair keeps naming the ids it has.
+        assert_eq!(episode["join"]["socket"], "-");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Negative: a row that changed no leaf carries no change, so the window keeps drawing its
+    /// read → socket → destination join rather than an empty diff.
+    #[test]
+    fn api_episode_without_a_leaf_has_no_change() {
+        let (dir, store) = severity_store("api-episode-no-leaf", "critical");
+        let state = ApiState::default();
+        let api = Api::load(
+            &store,
+            Status::default(),
+            Some(dir.join("home")),
+            dir.clone(),
+            &state,
+        );
+
+        let entries = api.call("timeline.query", &json!({})).unwrap();
+        let episode = entries.as_array().unwrap()[0]
+            .get("episode")
+            .cloned()
+            .unwrap();
+        assert_eq!(episode["change"], Value::Null);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

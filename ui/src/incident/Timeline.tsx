@@ -2,8 +2,9 @@
 // was read (class, label, digest), where it went (domain, bytes out), tier and score. A config
 // incident recorded no such pair, so its row names the rule's title and the subject instead (T-179).
 // The time is the stored timestamp in the user's own zone: the daemon's `at` is UTC and cannot be
-// re-zoned. Expanding shows the read → socket → destination join as evidence ids; never file
-// contents, never commands. Suspend/resume gaps are inline and hatched, so a quiet hour can be told
+// re-zoned. Expanding shows the read → socket → destination join as evidence ids; a config row
+// changed no such pair, so it shows the key and old → new the sensor recorded instead (T-189).
+// Never file contents, never commands. Suspend/resume gaps are inline and hatched, so a quiet hour can be told
 // apart from a blind one.
 
 import React, { useEffect, useState } from "react";
@@ -165,13 +166,42 @@ function EpisodeRow({
             </button>
             {expanded && (
                 <div className="ah-join">
-                    <div>
-                        read <code>{entry.join.read}</code> → socket{" "}
-                        <code>{entry.join.socket}</code> → destination{" "}
-                        <code>{entry.join.destination}</code>
-                    </div>
+                    {entry.change ? (
+                        // T-189: a config row changed one leaf, so the row shows the key and
+                        // old → new. The join it used to print named the incident's ids twice
+                        // and said nothing about what changed.
+                        <div aria-label="Configuration change">
+                            <div className="ah-change-key">
+                                <code>{entry.change.key}</code>
+                            </div>
+                            <div className="ah-change-line ah-change-old" data-change-old>
+                                <span className="ah-change-mark" aria-hidden="true">
+                                    −
+                                </span>
+                                <span className="ah-change-text">
+                                    {entry.change.old === "" ? "was not set" : entry.change.old}
+                                </span>
+                            </div>
+                            <div className="ah-change-line ah-change-new" data-change-new>
+                                <span className="ah-change-mark" aria-hidden="true">
+                                    +
+                                </span>
+                                <span className="ah-change-text">
+                                    {entry.change.new === "" ? "removed" : entry.change.new}
+                                </span>
+                            </div>
+                        </div>
+                    ) : (
+                        <div>
+                            read <code>{entry.join.read}</code> → socket{" "}
+                            <code>{entry.join.socket}</code> → destination{" "}
+                            <code>{entry.join.destination}</code>
+                        </div>
+                    )}
                     <div className="ah-muted">
-                        Ids only: the join has no file contents and no command line.
+                        {entry.change
+                            ? "The leaf the sensor recorded: no file contents and no command line."
+                            : "Ids only: the join has no file contents and no command line."}
                     </div>
                     {entry.incident_id && onOpenIncident && (
                         <Button

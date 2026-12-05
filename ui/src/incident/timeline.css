@@ -100,6 +100,40 @@
     color: var(--ah-text);
 }
 
+/* T-189: the one config leaf a row changed, in the diff's own colours from the tokens. */
+.ah-change-key {
+    color: var(--ah-text-secondary);
+    font-family: var(--ah-font-mono);
+    font-size: 0.82rem;
+}
+
+.ah-change-line {
+    padding: 0.3rem 0.6rem;
+    border-radius: var(--ah-radius-sm);
+    font-family: var(--ah-font-mono);
+    font-size: 0.82rem;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.ah-change-old {
+    background: var(--ah-diff-removed-bg);
+    color: var(--ah-diff-removed-text);
+}
+
+.ah-change-new {
+    background: var(--ah-diff-added-bg);
+    color: var(--ah-diff-added-text);
+}
+
+.ah-change-mark {
+    margin-right: 0.4rem;
+}
+
+.ah-change-text {
+    color: inherit;
+}
+
 .ah-gap {
     display: flex;
     flex-wrap: wrap;

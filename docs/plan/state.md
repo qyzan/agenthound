@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-225 done — AI-REL-001's firing carries its branch's title: `title_endpoint`/`title_sandbox`/`title_telemetry` in the rule's `[meta]`, `ConfigRelay::fires` answering which branch fired, so a Codex `sandbox_mode` switch is *Agent sandbox switched off* and `DISABLE_TELEMETRY` is *Agent telemetry silenced* in the incident, the timeline, the hero and the envelope; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 169/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-189 done — `timeline.query` puts the sensor's `delta[0]` on the episode as `change {key, old, new}`, so an expanded config row in Activity shows the key and old → new on the diff's own tokens instead of the repeated-ids join; an exfil row still expands to read → socket → destination; the Incident screen's way back says *Back to Activity*; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 169/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-189 | A config episode opened in Activity shows its change (key, old → new, from the episode), not the exfil join of repeated incident ids; the Incident screen's back button says *Back to Activity* | S | todo |
+| T-195 | The dead-man heartbeat runs from `alerts.heartbeat_url` (today the spool is built with `dead_man_url: None`), and stops under `no_egress` | S | todo |
 
 ## Next
 
@@ -27,10 +27,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-189 | Activity's config row: the episode carries `change {key, old, new}` from the sensor's `delta[0]`, an expanded config row draws the key and old → new on the diff's tokens (no more `read <id> → socket - → destination <id>`), an exfil row keeps its join, and the Incident screen's back button says *Back to Activity* | 2026-12-05 |
 | T-225 | branch titles: `RuleMeta` carries `title_endpoint`/`title_sandbox`/`title_telemetry`, `ConfigRelay::fires` answers which of §3.2's three branches fired and the finding takes that branch's title (falling back to the rule's `title`), so a sandbox switch is *Agent sandbox switched off* and silenced telemetry *Agent telemetry silenced* in the incident row, `timeline.query`, the hero and the envelope | 2026-12-05 |
 | T-224 | spec: `docs/detection-spec.md` §3.2 gives AI-REL-001 one title per branch — endpoint keeps *AI CLI endpoint redirected away from the vendor*, sandbox becomes *Agent sandbox switched off*, telemetry *Agent telemetry silenced* — with the title following the branch that fired in Activity, the hero, Incident and the envelope, §3.1's grammar naming a per-branch title, and a single-branch rule keeping one | 2026-12-05 |
 | T-227 | `FileSink` rotation and aging: the line that crosses `FileLimits.max_bytes` is flushed first, `alerts.jsonl` becomes `.1` and each older file steps up, a rename failure is retried on the next write, a rotated file goes once the `created_at` of its last line is past `storage.retention.incident` (unreadable last line keeps it, the current file is never deleted), the file is created mode 0600, and `sweep` runs at most once a day from the retention deadline | 2026-12-05 |
-| T-226 | spec: `docs/alerting.md` §8.1 — the audit file rotates at 10 MB to `alerts.jsonl.1`, `.2`…, a rotated file is deleted once the `created_at` of its last line passes §8's incident window (90 d, `storage.retention.incident`), the current file is never deleted, mode 0600, and the aging rides the retention deadline rather than a tick | 2026-12-05 |
 
 ## Facts a resuming agent needs
 

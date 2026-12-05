@@ -181,7 +181,7 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
                 </div>
                 {onBack && (
                     <Button variant="secondary" onClick={onBack}>
-                        Back to timeline
+                        Back to Activity
                     </Button>
                 )}
             </header>

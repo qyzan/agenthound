@@ -64,9 +64,11 @@ Nothing here can uninstall or kill an agent.
 ### 2.3 Timeline
 
 Episodes, newest first, each a collapsed row: time, agent, what was read (class, label,
-digest prefix), where it went (domain, bytes out), tier and score. Expanding shows the
-read → socket → destination join with evidence ids, never file contents or command
-lines.
+digest prefix), where it went (domain, bytes out), tier and score. A row that recorded no such
+pair (a config change) names the rule's title and the subject instead (T-179), and expanding it
+shows the key the sensor recorded with its old → new value rather than a join of the incident's
+own ids (T-189). Every other row expands to the read → socket → destination join with evidence
+ids. Neither ever shows file contents or command lines.
 
 Gap markers from suspend/resume ([ARCHITECTURE §6.8](../ARCHITECTURE.md#68-suspend-resume-and-missed-events))
 appear inline and in the export, so a quiet period can be told apart from a blind one.

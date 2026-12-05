@@ -244,7 +244,7 @@ describe("app incident screen", () => {
         await screen.findByRole("button", { name: "Reminded for 1 h" });
 
         // Back returns to the timeline, not to an empty screen.
-        fireEvent.click(screen.getByRole("button", { name: "Back to timeline" }));
+        fireEvent.click(screen.getByRole("button", { name: "Back to Activity" }));
         await waitFor(() => expect(container.querySelector("button[data-episode]")).toBeTruthy());
     });
 

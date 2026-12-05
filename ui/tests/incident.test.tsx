@@ -399,6 +399,7 @@ describe("activity rows", () => {
         open: true,
         score: 82,
         join: { read: "ev_4", socket: "-", destination: "-" },
+        change: { key: "sandbox_mode", old: "workspace-write", new: "danger-full-access" },
     };
 
     it("incident_config_episode_names_the_title_subject_and_local_time", async () => {
@@ -425,6 +426,68 @@ describe("activity rows", () => {
         // The dashes the exfil shape would have drawn are gone.
         expect(row.textContent).not.toContain("· - ·");
         expect(row.textContent).not.toContain("→ - ·");
+    });
+
+    /// T-189 (audit NEW-13): a config row changed one leaf, so expanding it shows the key and
+    /// old → new — not `read <id> → socket - → destination <id>`, which for a config incident only
+    /// repeats the incident's own ids.
+    it("activity_config_row_expands_to_the_key_and_old_to_new", async () => {
+        const { container } = render(
+            <Timeline
+                backend={fakeBackend({
+                    timelineQuery: async () => [{ kind: "episode", episode: configEpisode }],
+                })}
+            />,
+        );
+        const row = await waitFor(() => {
+            const found = container.querySelector<HTMLButtonElement>("button[data-episode]");
+            expect(found).toBeTruthy();
+            return found!;
+        });
+        expect(row.getAttribute("aria-expanded")).toBe("false");
+        fireEvent.click(row);
+
+        await waitFor(() => expect(text()).toContain("sandbox_mode"));
+        const change = document.querySelector("[aria-label=\"Configuration change\"]");
+        expect(change).toBeTruthy();
+        expect(change!.textContent).toContain("sandbox_mode");
+        expect(change!.querySelector("[data-change-old]")!.textContent).toContain("workspace-write");
+        expect(change!.querySelector("[data-change-new]")!.textContent).toContain(
+            "danger-full-access",
+        );
+        // The join's dashes and the incident id it used to print twice are gone.
+        expect(text()).not.toContain("→ socket");
+        expect(text()).not.toContain("ev_4");
+        expect(text()).toContain("no file contents and no command line");
+    });
+
+    /// Negative: an exfil row changed no leaf, so it still expands to its read → socket →
+    /// destination join and carries no configuration change.
+    it("activity_exfil_row_still_expands_to_its_join", async () => {
+        const exfil: Episode = {
+            ...(ENTRIES[0] as { kind: "episode"; episode: Episode }).episode,
+            change: null,
+        };
+        const { container } = render(
+            <Timeline
+                backend={fakeBackend({
+                    timelineQuery: async () => [{ kind: "episode", episode: exfil }],
+                })}
+            />,
+        );
+        const row = await waitFor(() => {
+            const found = container.querySelector<HTMLButtonElement>("button[data-episode]");
+            expect(found).toBeTruthy();
+            return found!;
+        });
+        fireEvent.click(row);
+
+        await waitFor(() => expect(text()).toContain("→ socket"));
+        expect(text()).toContain("read");
+        expect(text()).toContain("ev_1");
+        expect(text()).toContain("ev_3");
+        expect(text()).toContain("destination");
+        expect(document.querySelector("[aria-label=\"Configuration change\"]")).toBeNull();
     });
 
     it("incident_exfil_episode_keeps_its_read_to_destination_row_and_shows_local_time", async () => {

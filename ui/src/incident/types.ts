@@ -29,6 +29,11 @@ export interface Episode {
     title?: string;
     /** The incident's subject, `~/…` folded (`~/.claude/settings.json`), or `null` (T-179). */
     subject?: string | null;
+    /**
+     * The one config leaf the row changed, `null` for a row that changed none (T-189): the
+     * expanded row shows it instead of the read → socket → destination join.
+     */
+    change?: { key: string; old: string; new: string } | null;
     agent: string;
     read: { class: string; label: string; digest: string };
     destination: { domain: string; bytes_out: number };
