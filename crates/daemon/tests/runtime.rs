@@ -1339,6 +1339,94 @@ fn runtime_wake_an_idle_loop_with_nothing_due_stays_asleep() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A fake home plus the settings file a case wants, and a daemon started on them.
+fn spawn_daemon(dir: &Path, settings: &str) -> (std::process::Child, PathBuf) {
+    let home = dir.join("home");
+    fs::create_dir_all(&home).expect("fake home");
+    let cfg = dir.join("config");
+    fs::create_dir_all(cfg.join("agenthound")).expect("config dir");
+    fs::write(cfg.join("agenthound").join("config.toml"), settings).expect("settings file");
+    let socket = dir.join("d.sock");
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_agenthoundd"))
+        .env("HOME", &home)
+        .env("XDG_DATA_HOME", dir.join("data"))
+        .env("XDG_CONFIG_HOME", &cfg)
+        .env("AGENTHOUNDD_SOCKET", &socket)
+        .env("AGENTHOUNDD_RUN_MS", "6000")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn agenthoundd");
+    let _ = wait_for_token(&socket);
+    (child, socket)
+}
+
+/// Positive (T-195): with `alerts.heartbeat_url` set, the daemon pings it — an install with
+/// nothing to alert still says it is alive (§8). The cadence is the hour, so one run of a few
+/// seconds is exactly one heartbeat and not a tick.
+#[test]
+fn runtime_heartbeat_a_configured_url_is_called() {
+    let dir = temp_dir("heartbeat-on");
+    let (url, hits, stop, listener) = webhook_listener();
+    let (mut child, _socket) =
+        spawn_daemon(&dir, &format!("[alerts]\nheartbeat_url = \"{url}\"\n"));
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && hits.load(Ordering::SeqCst) == 0 {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let seen = hits.load(Ordering::SeqCst);
+    let _ = child.kill();
+    let _ = child.wait();
+    stop.store(true, Ordering::SeqCst);
+    let _ = listener.join();
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        seen, 1,
+        "a configured dead-man switch pings once at start and then hourly, not once a tick"
+    );
+}
+
+/// Negative (T-195): no `heartbeat_url` means no switch at all, and `alerts.no_egress` cuts the
+/// one that is configured — a user who asked for no egress did not ask for a heartbeat (§8, §9).
+#[test]
+fn runtime_heartbeat_no_url_or_a_cut_cord_sends_nothing() {
+    let dir = temp_dir("heartbeat-off");
+    let (url, hits, stop, listener) = webhook_listener();
+
+    // Phase 1: a running daemon with no URL set.
+    let (mut child, _socket) = spawn_daemon(&dir, "[alerts]\n");
+    std::thread::sleep(Duration::from_secs(2));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "no URL set: nothing to ping"
+    );
+
+    // Phase 2: the URL is set, but the cord is cut.
+    let cut = dir.join("cut");
+    let (mut child, _socket) = spawn_daemon(
+        &cut,
+        &format!("[alerts]\nno_egress = true\nheartbeat_url = \"{url}\"\n"),
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    let _ = child.kill();
+    let _ = child.wait();
+    let seen = hits.load(Ordering::SeqCst);
+    stop.store(true, Ordering::SeqCst);
+    let _ = listener.join();
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&cut);
+
+    assert_eq!(
+        seen, 0,
+        "a cut cord must not post a heartbeat: {seen} arrived"
+    );
+}
+
 /// Positive (T-188): SIGTERM ends a blocked loop within 500 ms — the handler rings the same
 /// wake pipe the sensors use.
 #[test]

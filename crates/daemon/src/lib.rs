@@ -53,6 +53,10 @@ pub const SPOOL_MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// 1 s, 5 s, 30 s, 2 min, 10 min, then park (§8).
 pub const RETRY_LADDER_MONO: [u64; 5] = [1_000, 5_000, 30_000, 120_000, 600_000];
 
+/// §8's dead-man switch beats once an hour; the run loop's wait is cut short to it so an idle
+/// install still pings with nothing else due.
+pub const HEARTBEAT_INTERVAL_MONO: u64 = 60 * 60 * 1000;
+
 /// One drain per 250 ms while a session is open (ARCHITECTURE §6.4's WARM row).
 const TICK: Duration = Duration::from_millis(250);
 
@@ -278,11 +282,15 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             }));
         }
     }
+    // T-195: §8's dead-man switch runs when the user set a URL, once an hour, and not at all
+    // while the cord is cut (§9) — that check is the run loop's, because the cord can be flipped
+    // under a running daemon.
+    let heartbeat_url = settings.alerts.heartbeat_url.clone();
     let spool = BoundedSpool::new(SpoolConfig {
         max_total_bytes: SPOOL_MAX_BYTES,
         retry_ladder: RETRY_LADDER_MONO.to_vec(),
-        dead_man_interval_mono: None,
-        dead_man_url: None,
+        dead_man_interval_mono: heartbeat_url.as_ref().map(|_| HEARTBEAT_INTERVAL_MONO),
+        dead_man_url: heartbeat_url,
         dead_man_secret: None,
     });
     // `alerts.digest` comes from settings ("4h", `None` = send immediately); nothing here
@@ -543,6 +551,22 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         // check off (digest batching does not depend on it).
         delivery.tick(elapsed, None);
 
+        // T-195: §8's dead-man switch. One signed POST an hour — and none while the cord is cut
+        // (§9), because a user who asked for no egress did not ask for a heartbeat either.
+        if !api_state.no_egress()
+            && delivery.manager.spool.check_dead_man_heartbeat_at(elapsed)
+            && let Some(url) = delivery.manager.spool.config.dead_man_url.clone()
+        {
+            let secret = delivery.manager.spool.config.dead_man_secret.clone();
+            // The cadence is the hour, not the next tick: a failed POST is exactly what the
+            // monitor is there to see, and retrying it every tick would turn one outage into a
+            // burst. The next interval is counted from this attempt either way.
+            delivery.manager.spool.record_heartbeat_at(elapsed);
+            if let Err(status) = alert::send_heartbeat(&url, secret.as_deref()) {
+                eprintln!("agenthoundd: the heartbeat did not reach {url}: {status:?}");
+            }
+        }
+
         // T-190: retention runs when its deadline passes, never on a tick — the wait below is cut
         // short to it, so an idle install touches the store once per due row.
         if next_prune.is_some_and(|due| api::unix_now() >= due) {
@@ -592,9 +616,37 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
                 (Some(run_for), Some(flush)) => Some(run_for.min(flush)),
                 (run_for, flush) => run_for.or(flush),
             };
-            match (timeout, prune) {
+            let timeout = match (timeout, prune) {
                 (Some(timeout), Some(prune)) => Some(timeout.min(prune)),
                 (timeout, prune) => timeout.or(prune),
+            };
+            // T-195: the heartbeat is a deadline too, so an install with nothing else due still
+            // wakes for its hourly ping instead of sleeping until a sensor rings.
+            let heartbeat = delivery
+                .manager
+                .spool
+                .config
+                .dead_man_url
+                .as_ref()
+                .filter(|_| !api_state.no_egress())
+                .map(|_| {
+                    let interval = delivery
+                        .manager
+                        .spool
+                        .config
+                        .dead_man_interval_mono
+                        .unwrap_or(HEARTBEAT_INTERVAL_MONO);
+                    let last = delivery.manager.spool.dead_man_last_heartbeat;
+                    let due = if last == 0 {
+                        now_mono
+                    } else {
+                        last.saturating_add(interval)
+                    };
+                    Duration::from_millis(due.saturating_sub(now_mono).max(1))
+                });
+            match (timeout, heartbeat) {
+                (Some(timeout), Some(heartbeat)) => Some(timeout.min(heartbeat)),
+                (timeout, heartbeat) => timeout.or(heartbeat),
             }
         };
         match (ipc.as_ref(), pipe) {

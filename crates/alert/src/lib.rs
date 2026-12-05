@@ -840,23 +840,30 @@ impl BoundedSpool {
     }
 
     pub fn check_dead_man_heartbeat(&self) -> bool {
-        // Heartbeat is due if never recorded (dead_man_last_heartbeat == 0)
+        self.check_dead_man_heartbeat_at(get_mono())
+    }
+
+    /// The same question at a supplied `mono`, so a caller that already carries the run loop's
+    /// elapsed time (and a test that injects it) does not mix clocks.
+    pub fn check_dead_man_heartbeat_at(&self, now: u64) -> bool {
+        // Due if never recorded (dead_man_last_heartbeat == 0), or once the interval has run.
         if self.dead_man_last_heartbeat == 0 {
             return true;
         }
-        // Otherwise, check if the configured interval has elapsed
-        if let Some(interval) = self.config.dead_man_interval_mono {
-            let now = get_mono();
-            if now.saturating_sub(self.dead_man_last_heartbeat) >= interval {
-                return true;
-            }
+        match self.config.dead_man_interval_mono {
+            Some(interval) => now.saturating_sub(self.dead_man_last_heartbeat) >= interval,
+            // A configured switch with no interval is due once only: the default is an hour.
+            None => false,
         }
-        false
     }
 
     pub fn record_heartbeat(&mut self) {
-        // Use .max(1) so we never store the sentinel value 0 ("never recorded")
-        self.dead_man_last_heartbeat = get_mono().max(1);
+        self.record_heartbeat_at(get_mono());
+    }
+
+    /// `.max(1)` so the sentinel 0 ("never recorded") is never stored.
+    pub fn record_heartbeat_at(&mut self, now: u64) {
+        self.dead_man_last_heartbeat = now.max(1);
     }
 }
 
@@ -1119,6 +1126,26 @@ fn post(url: &str, body: &str, headers: &[(String, String)]) -> Result<(), Deliv
         Ok(_) => Err(DeliveryStatus::Retryable),
         Err(_) => Err(DeliveryStatus::Retryable),
     }
+}
+
+/// §8's dead-man switch: the one POST an hour to the user's own URL, so a monitor that stops
+/// receiving them knows this daemon died.
+///
+/// The body says only that the daemon is alive — no host, no alert, no account path — and §9
+/// signs it like a webhook when the user set a secret, so a receiver can tell an AgentHound ping
+/// from any other request. `2xx` is sent; `4xx` is a URL that needs a person, and everything else
+/// is worth asking again at the next interval.
+pub fn send_heartbeat(url: &str, secret: Option<&str>) -> Result<(), DeliveryStatus> {
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs().to_string())
+        .unwrap_or_default();
+    let body = format!("{{\"schema\":\"agenthound.heartbeat/v1\",\"ts\":{timestamp}}}");
+    let headers = match secret {
+        Some(secret) => hmac_headers(secret, &timestamp, &body),
+        None => Vec::new(),
+    };
+    post(url, &body, &headers)
 }
 
 impl AlertSink for WebhookSink {
@@ -1785,6 +1812,36 @@ mod tests {
         assert!(
             json.contains("\"privacy\":\"verbose\""),
             "privacy is lower case: {json}"
+        );
+    }
+
+    /// T-195: §8's dead-man switch is due at once and then once an interval has run, measured on
+    /// the clock the caller injects — the run loop's own elapsed time, not a second origin.
+    #[test]
+    fn heartbeat_due_follows_the_injected_clock() {
+        let mut spool = BoundedSpool::new(SpoolConfig {
+            max_total_bytes: 1024,
+            retry_ladder: vec![1_000],
+            dead_man_interval_mono: Some(3_600_000),
+            dead_man_url: Some("http://127.0.0.1:9/hook".to_string()),
+            dead_man_secret: None,
+        });
+        assert!(
+            spool.check_dead_man_heartbeat_at(0),
+            "an install that has never pinged is due at once"
+        );
+        spool.record_heartbeat_at(1_000);
+        assert!(
+            !spool.check_dead_man_heartbeat_at(1_000),
+            "the tick that sent it is not due again"
+        );
+        assert!(
+            !spool.check_dead_man_heartbeat_at(1_000 + 3_599_999),
+            "one millisecond short of the hour is not due"
+        );
+        assert!(
+            spool.check_dead_man_heartbeat_at(1_000 + 3_600_000),
+            "an hour later the switch beats again"
         );
     }
 
