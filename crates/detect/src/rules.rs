@@ -263,6 +263,34 @@ fn attributed(event: &Value) -> bool {
 // AI-MCP-001 — an agent-spawned (MCP) process uploads to a first-seen destination
 // ---------------------------------------------------------------------------
 
+/// The rule's arming condition: `mcp` in the exec's own `proc.cmdline` (it was started as
+/// `mcp-server-filesystem` and may upload itself) or in §1.1's `proc.lineage` (it is a child of
+/// one, which is the spawn the agent never surfaces). Anything else in an agent's tree — `node`,
+/// `code`, `python` — is the agent's own work and is not this rule's.
+fn names_mcp_server(event: &Value) -> bool {
+    let names = |key: &str| -> Vec<String> {
+        event
+            .get("proc")
+            .and_then(|proc| proc.get(key))
+            .and_then(|list| match list {
+                Value::Sequence(items) => Some(items),
+                _ => None,
+            })
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_ascii_lowercase)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    names("cmdline")
+        .into_iter()
+        .chain(names("lineage"))
+        .any(|name| name.contains("mcp"))
+}
+
 /// §3.3's shape with `proc.exec` as the first step.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -284,8 +312,10 @@ impl Detector for AgentEgress {
     fn feed(&mut self, event: &Value) -> Option<Finding> {
         match text(event, "kind")? {
             "proc.exec" => {
-                // Only a process the inventory attributed to an agent's tree counts.
-                if text(event, "proc.agent.family").is_some() {
+                // Only a process the inventory attributed to an agent's tree counts, and only
+                // one whose line names an MCP server (T-208): the server is the part the
+                // agent's transcript never shows, so its child's upload is the signal.
+                if text(event, "proc.agent.family").is_some() && names_mcp_server(event) {
                     self.armed = Some(Armed {
                         at: mono(event)?,
                         ids: event_id(event).into_iter().collect(),

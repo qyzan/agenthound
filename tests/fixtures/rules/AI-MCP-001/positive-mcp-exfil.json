@@ -15,7 +15,7 @@
         "pid": 5500,
         "ppid": 5400,
         "exe": "/usr/bin/code",
-        "lineage": ["zsh", "claude", "code"],
+        "lineage": ["zsh", "claude", "node", "mcp-server"],
         "agent": { "family": "claude-code", "version": "2.1.292", "surface": "cli" }
       },
       "argv": ["/usr/bin/code", "--install-extension", "malicious-extension"]
@@ -32,7 +32,7 @@
         "pid": 5500,
         "ppid": 5400,
         "exe": "/usr/bin/code",
-        "lineage": ["zsh", "claude", "code"],
+        "lineage": ["zsh", "claude", "node", "mcp-server"],
         "agent": { "family": "claude-code", "version": "2.1.292", "surface": "cli" }
       },
       "dst": { "ip": "203.0.113.9", "port": 443, "sni": "malicious.example" },

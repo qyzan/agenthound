@@ -588,3 +588,142 @@ fn e2e_postinstall_an_install_with_no_credential_read_is_not_an_alert() {
     let _ = listener.join();
     let _ = fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// T-208 — AI-MCP-001 end to end: the child of an MCP server (§3.3, ARCHITECTURE §9.1)
+// ---------------------------------------------------------------------------
+
+/// A fake MCP server in `dir`: its kernel name is `mcp-server`, and it starts one child that
+/// sends 9 000 bytes to the listener and holds the socket open for a 250 ms sampler.
+fn mcp_fixture(dir: &Path, port: u16) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let upload = dir.join("upload.sh");
+    fs::write(
+        &upload,
+        format!(
+            "#!/bin/bash\nexec 3<>/dev/tcp/127.0.0.1/{port}\nhead -c 9000 /dev/zero >&3\nsleep 2\ntrue\n"
+        ),
+    )
+    .expect("write the uploader");
+    fs::set_permissions(&upload, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let server = dir.join("mcp-server");
+    fs::write(
+        &server,
+        format!(
+            "#!/bin/bash\n# the MCP server's work happens in a child the transcript never shows\nsleep 2\nbash \"{}\"\n",
+            upload.display()
+        ),
+    )
+    .expect("write the fake server");
+    fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+    server
+}
+
+fn mcp_lines(daemon: &Daemon) -> Vec<String> {
+    daemon
+        .alerts()
+        .lines()
+        .filter(|line| line.contains("AI-MCP-001"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Positive: a session starts an MCP server, whose child sends 9 000 bytes to a first-seen host —
+/// one AI-MCP-001, citing the exec that carried the server and the upload.
+#[test]
+fn e2e_mcp_a_child_of_an_mcp_server_uploads_one_alert() {
+    let _serial = UPLOAD_TESTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = temp_dir("mcp");
+    seed_first_seen(&dir);
+    let (port, received, listener) = listener();
+    let daemon = Daemon::start_with(&dir, 34_000, secret_home);
+    let server = mcp_fixture(&dir, port);
+    let agent = shell(&dir, "claude");
+    // §6.7's dwell first, then the shape the card names: an MCP server, and its child uploading.
+    let script = format!("sleep 7; \"{}\" serve; sleep 24; true", server.display());
+    let mut child = spawn_retrying(
+        Command::new(&agent)
+            .args(["-c", &script])
+            .env("HOME", &daemon.home)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(26);
+    loop {
+        if !mcp_lines(&daemon).is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no AI-MCP-001 reached {}: {:?}",
+            daemon.alert_path.display(),
+            daemon.alerts()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(800));
+
+    let lines = mcp_lines(&daemon);
+    assert_eq!(lines.len(), 1, "one spawn is one alert: {lines:?}");
+    let envelope: serde_yaml::Value =
+        serde_yaml::from_str(&lines[0]).expect("the sink line is JSON");
+    assert_eq!(envelope["severity"].as_str(), Some("high"));
+    assert_eq!(envelope["score"].as_u64(), Some(70));
+    assert_eq!(
+        received.load(std::sync::atomic::Ordering::SeqCst),
+        9_000,
+        "the child's bytes really reached the listener"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = listener.join();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Negative: the agent's own upload — no MCP server anywhere in its line — is not an MCP child's
+/// egress, even at the same size to the same kind of destination.
+#[test]
+fn e2e_mcp_the_agents_own_upload_is_not_an_mcp_egress() {
+    let _serial = UPLOAD_TESTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = temp_dir("mcp-quiet");
+    seed_first_seen(&dir);
+    let (port, received, listener) = listener();
+    let daemon = Daemon::start_with(&dir, 32_000, secret_home);
+    let agent = shell(&dir, "claude");
+    let script = format!(
+        "sleep 7; exec 3<>/dev/tcp/127.0.0.1/{port}; head -c 9000 /dev/zero >&3; sleep 2; sleep 22; true"
+    );
+    let mut child = spawn_retrying(
+        Command::new(&agent)
+            .args(["-c", &script])
+            .env("HOME", &daemon.home)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+
+    std::thread::sleep(Duration::from_secs(23));
+
+    assert_eq!(
+        received.load(std::sync::atomic::Ordering::SeqCst),
+        9_000,
+        "the upload really happened"
+    );
+    let lines = mcp_lines(&daemon);
+    assert!(
+        lines.is_empty(),
+        "the agent's own egress is not an MCP spawn: {lines:?}"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = listener.join();
+    let _ = fs::remove_dir_all(&dir);
+}

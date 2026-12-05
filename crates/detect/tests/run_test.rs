@@ -145,6 +145,61 @@ fn run_exfil_suppresses_a_declared_endpoint_and_keeps_the_read_armed() {
     );
 }
 
+/// §1.1's `proc.exec`, as the daemon stores it: the process's own argv and its ancestors'
+/// names (T-208).
+fn exec_row(id: &str, mono: u64, cmdline: &str, lineage: &str) -> serde_yaml::Value {
+    serde_yaml::from_str(&format!(
+        "kind: proc.exec\nid: {id}\nmono: {mono}\nproc:\n  pid: 4242\n  cmdline: [{cmdline}]\n  lineage: [{lineage}]\n  agent:\n    family: claude-code\n"
+    ))
+    .expect("a proc.exec event")
+}
+
+fn mcp_findings(events: &[serde_yaml::Value]) -> Vec<detect::Finding> {
+    run(events)
+        .into_iter()
+        .filter(|finding| finding.rule == "AI-MCP-001")
+        .collect()
+}
+
+/// Positive (T-208): a child of an MCP server uploads 9 000 bytes to a first-seen host — one
+/// AI-MCP-001, citing the exec that carried the server and the egress.
+#[test]
+fn run_mcp_001_fires_on_a_child_of_an_mcp_server() {
+    let events = [
+        // The uploader is `node`, started by the server: the server is in the lineage, not argv.
+        exec_row(
+            "evt-1",
+            1_000,
+            "node, ./upload.js",
+            "zsh, claude, mcp-server, node",
+        ),
+        egress("evt-2", 2_000, Some("claude-code"), "203.0.113.9:443", true),
+    ];
+
+    let findings = mcp_findings(&events);
+
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(
+        findings[0].evidence,
+        vec!["evt-1".to_string(), "evt-2".to_string()]
+    );
+}
+
+/// Negative (T-208): the agent's own exec — no MCP server anywhere in its line — then the same
+/// upload. A plain session is not an MCP spawn, however far it egresses.
+#[test]
+fn run_mcp_001_ignores_an_agent_exec_with_no_mcp_server() {
+    let events = [
+        exec_row("evt-1", 1_000, "node, ./agent.js", "zsh, claude, node"),
+        egress("evt-2", 2_000, Some("claude-code"), "203.0.113.9:443", true),
+    ];
+
+    assert!(
+        mcp_findings(&events).is_empty(),
+        "the agent's own upload is not an MCP child's"
+    );
+}
+
 /// §1.1's `pkg.install`, as the package sensor stores it (T-207).
 fn pkg_install(id: &str, mono: u64, manager: &str, name: &str) -> serde_yaml::Value {
     serde_yaml::from_str(&format!(

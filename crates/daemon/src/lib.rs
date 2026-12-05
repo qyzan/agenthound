@@ -578,6 +578,9 @@ struct Session {
     parents: BTreeMap<u32, u32>,
     /// Insertion order of `parents`, so the map stays bounded.
     parent_order: VecDeque<u32>,
+    /// `pid → comm`, so an exec row carries §1.1's `proc.lineage` — the executable basenames
+    /// from init downward — without a second `/proc` walk per row (T-208).
+    comms: BTreeMap<u32, String>,
     /// `pid → family` for the processes whose line resolves to an agent (T-200): the rule's
     /// registry names the agent's own exec, and everything it starts inherits it.
     families: BTreeMap<u32, String>,
@@ -628,8 +631,37 @@ impl Session {
         {
             self.parents.remove(&oldest);
             self.families.remove(&oldest);
+            self.comms.remove(&oldest);
         }
         self.parent_order.push_back(pid);
+    }
+
+    /// Remember the kernel's name for a pid; bounded by the same order as `parents`.
+    fn note_comm(&mut self, pid: u32, comm: &str) {
+        self.comms.insert(pid, comm.to_string());
+    }
+
+    /// §1.1's `proc.lineage`: the executable basenames from init downward, `"?"` where the walk
+    /// has no name. `comm` is the kernel's name for the image, settled at exec — which is what
+    /// lets AI-MCP-001 see the MCP server above an uploading child (T-208).
+    fn lineage(&self, ppid: u32) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut cursor = Some(ppid);
+        for _ in 0..LINEAGE_HOPS {
+            let Some(pid) = cursor else { break };
+            if pid == 0 {
+                break;
+            }
+            names.push(
+                self.comms
+                    .get(&pid)
+                    .cloned()
+                    .unwrap_or_else(|| "?".to_string()),
+            );
+            cursor = self.parents.get(&pid).copied();
+        }
+        names.reverse();
+        names
     }
 
     /// T-200: the family `pid` belongs to, from its own exec or an ancestor's.
@@ -1050,6 +1082,17 @@ mod idle_gating_tests {
             .collect()
     }
 
+    /// Does this row's `cmdline` start with `comm`? The row carries the exec's argv (T-208),
+    /// whose first element is the path it was run as — the kernel's `comm` is that basename.
+    fn cmdline_names(proc: &Proc, comm: &str) -> bool {
+        proc.cmdline.first().is_some_and(|first| {
+            Path::new(first)
+                .file_name()
+                .map(|name| name.to_string_lossy() == comm)
+                .unwrap_or_else(|| first == comm)
+        })
+    }
+
     fn stored_comm(store: &Store, comm: &str) -> Vec<Event> {
         store
             .read_all()
@@ -1060,7 +1103,7 @@ mod idle_gating_tests {
                     && event
                         .proc
                         .as_ref()
-                        .is_some_and(|proc| proc.cmdline == vec![comm.to_string()])
+                        .is_some_and(|proc| cmdline_names(proc, comm))
             })
             .collect()
     }
@@ -1137,7 +1180,7 @@ mod idle_gating_tests {
         );
         assert_eq!(
             children[0].proc.as_ref().unwrap().cmdline,
-            vec!["sleep".to_string()],
+            vec!["sleep".to_string(), "6".to_string()],
             "and it is the child that exec'd inside the dwell"
         );
         let _ = child.kill();
@@ -1290,7 +1333,19 @@ mod idle_gating_tests {
                             && event.proc.as_ref().is_some_and(|proc| proc.pid == *pid)
                     })
                     .and_then(|event| event.proc.as_ref())
-                    .map(|proc| proc.cmdline.join(" "))
+                    // The row carries the exec's argv (T-208): the name of the image is the
+                    // basename of its first argument.
+                    .map(|proc| {
+                        proc.cmdline
+                            .first()
+                            .map(|first| {
+                                Path::new(first)
+                                    .file_name()
+                                    .map(|name| name.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| first.clone())
+                            })
+                            .unwrap_or_default()
+                    })
             })
             .collect();
         assert!(
@@ -1658,6 +1713,7 @@ fn drain_processes(
         // recorded at all — the user's IDLE agreement (T-183); it neither reaches the store
         // nor the sampler.
         session.note_parent(event.pid, event.ppid);
+        session.note_comm(event.pid, &event.comm);
         // T-200: the exec of a registry binary names its family; everything a family member
         // starts inherits it, and a process with no agent ancestor carries none.
         let family = agent_families
@@ -1751,8 +1807,11 @@ fn drain_processes(
 
     // T-207: §1.1's package rows, one per exec that became a row — the manager that started an
     // install opens its tracked tree, and a descendant running a lifecycle hook is its script.
+    // The argv is read once and kept: the row carries it as §1.1's `proc.cmdline` (T-208).
+    let mut exec_args: Vec<Vec<String>> = Vec::with_capacity(queued.len());
     for row in &queued {
         if !is_exec(&row.event.event_type) {
+            exec_args.push(Vec::new());
             continue;
         }
         let args = cmdline(row.event.pid);
@@ -1774,12 +1833,20 @@ fn drain_processes(
                 hook,
             });
         }
+        exec_args.push(args);
     }
 
     let mut appended = 0;
-    for row in queued {
+    for (index, row) in queued.into_iter().enumerate() {
+        let lineage = session.lineage(row.event.ppid);
+        let args = exec_args.get(index).map(Vec::as_slice).unwrap_or_default();
         let id = store
-            .append(&process_event(&row.event, row.family.as_deref()))
+            .append(&process_event(
+                &row.event,
+                row.family.as_deref(),
+                args,
+                &lineage,
+            ))
             .map_err(|error| RuntimeError::Append { error })?;
         record_stored(store, ipc, &id, observed)?;
         appended += 1;
@@ -2634,9 +2701,15 @@ fn class_name(class: &SecretClass) -> &'static str {
     }
 }
 
-/// An exec or an exit. `comm` is the kernel's name for the image (a truncated `argv[0]`); it
-/// stands in for `cmdline[0]` until the exec reader carries argv.
-fn process_event(event: &ProcessEvent, family: Option<&str>) -> Event {
+/// An exec or an exit. `args` is the process's own argv and `lineage` its ancestors' names:
+/// §1.1's `proc.cmdline` and `proc.lineage`. A read that fails leaves `cmdline` as the kernel's
+/// name for the image, so the row is still attributable.
+fn process_event(
+    event: &ProcessEvent,
+    family: Option<&str>,
+    args: &[String],
+    lineage: &[String],
+) -> Event {
     let kind = match event.event_type {
         ProcessEventType::Created | ProcessEventType::Exec | ProcessEventType::Loaded => {
             EventKind::ProcExec
@@ -2649,9 +2722,13 @@ fn process_event(event: &ProcessEvent, family: Option<&str>) -> Event {
         ppid: event.ppid,
         exe: None,
         image_sha256: None,
-        cmdline: vec![event.comm.clone()],
+        cmdline: if args.is_empty() {
+            vec![event.comm.clone()]
+        } else {
+            args.to_vec()
+        },
         cwd: None,
-        lineage: Vec::new(),
+        lineage: lineage.to_vec(),
         // T-200: detection-spec §1.1's `proc.agent.family`; a process with no agent in its
         // line carries none. Version and surface are the inventory's to fill, not this run's.
         agent: family.map(|family| ProcAgent {
