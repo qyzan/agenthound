@@ -36,6 +36,7 @@ use alert::{
 use api::{Api, ApiState};
 use detect::Finding;
 use detect::scoring::{self, DedupeKey, Modifier, Presentation};
+use detect::verdict::{EPISODE_IDLE_THRESHOLD, Verdict};
 use inventory::posture;
 use sensors::{
     ConfigLeafEvent, FileEvent, NetEvent, NetEventType, ProcessEvent, ProcessEventType,
@@ -405,6 +406,9 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     let mut detection = Detection::new_with(rule_context);
     let mut alerted: HashSet<String> = HashSet::new();
     let mut dedupe = Dedupe::default();
+    // §6: the cards this run has spooled, so a second rule of the same story extends one of them
+    // instead of adding a card (T-223).
+    let mut merge = Merge::default();
     // §5: the window begins the first time this install runs and is persisted, so a restart
     // continues the seven days instead of starting them again (T-221).
     let mut learn = Learning::since(match store.learn_since(api::unix_now()) {
@@ -481,6 +485,8 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
                 dedupe: &mut dedupe,
                 learn: &mut learn,
                 home: api_home.as_deref(),
+                merge: &mut merge,
+                session: session.episode_family(),
             },
             &mut delivery,
             &api_state,
@@ -828,6 +834,17 @@ impl Session {
     /// `true` once an agent has outlived §6.7's dwell, and for 90 s after the last agent went
     /// quiet. Only a live, dwelled agent slides the window, so a one-shot `claude --version` opens
     /// nothing and a closed session still expires.
+    /// §6: the family of the agent this run last saw, for a firing whose rows carry no process of
+    /// their own — a `config.change` row names no pid, so its story is the running agent's
+    /// (T-223). `None` before any agent was seen.
+    fn episode_family(&self) -> Option<&str> {
+        self.agents
+            .keys()
+            .next_back()
+            .and_then(|pid| self.families.get(pid))
+            .map(String::as_str)
+    }
+
     fn is_warm(&mut self, now: Instant) -> bool {
         let dwelt = self
             .agents
@@ -2893,6 +2910,112 @@ impl Dedupe {
     }
 }
 
+/// §6's incident merge (T-223): the cards this run spooled that are still open.
+///
+/// A card is one story when `merge_verdicts` says the two firings are one episode (same session,
+/// within §2's 90 s gap) and the rules differ: one rule firing twice is §6's dedupe (T-218), while
+/// an endpoint repointed and an upload out of the same session is the story §6 merges (T-223).
+#[derive(Default)]
+struct Merge {
+    cards: Vec<Card>,
+}
+
+/// One spooled incident, with what made it.
+struct Card {
+    incident_id: String,
+    verdict: Verdict,
+    rules: Vec<String>,
+}
+
+impl Merge {
+    /// The card this firing joins, as `(id, evidence, rules, score)`, or `None` when the firing is
+    /// a story of its own. Joining adds the rule and the evidence ids and raises the score; it
+    /// never touches the id, which is what the alert and the card are keyed on.
+    fn join(
+        &mut self,
+        verdict: &Verdict,
+        finding: &Finding,
+    ) -> Option<(String, Vec<String>, Vec<String>, i64)> {
+        // A card older than §2's episode gap can never merge again.
+        self.cards.retain(|card| {
+            verdict
+                .timestamp_mono
+                .saturating_sub(card.verdict.timestamp_mono)
+                <= EPISODE_IDLE_THRESHOLD
+        });
+        let index = self.cards.iter().position(|card| {
+            card.verdict.rule_id != verdict.rule_id
+                && detect::verdict::merge_verdicts(&[card.verdict.clone(), verdict.clone()]).len()
+                    == 1
+        })?;
+        let card = &mut self.cards[index];
+        for id in &verdict.evidence_ids {
+            if !card.verdict.evidence_ids.contains(id) {
+                card.verdict.evidence_ids.push(id.clone());
+            }
+        }
+        card.verdict.score = card.verdict.score.max(verdict.score);
+        card.verdict.timestamp_mono = card.verdict.timestamp_mono.max(verdict.timestamp_mono);
+        if !card.rules.contains(&finding.rule) {
+            card.rules.push(finding.rule.clone());
+        }
+        Some((
+            card.incident_id.clone(),
+            card.verdict.evidence_ids.clone(),
+            card.rules.clone(),
+            i64::from(card.verdict.score),
+        ))
+    }
+
+    /// A card this run spooled: a related rule may still join it for the rest of the episode.
+    fn start(&mut self, incident_id: String, verdict: Verdict, rule: String) {
+        self.cards.push(Card {
+            incident_id,
+            verdict,
+            rules: vec![rule],
+        });
+    }
+}
+
+/// One finding as §6's verdict: the rule, the episode it fired in and the mono it fired at, which
+/// is what `merge_verdicts` compares.
+fn verdict_of(finding: &Finding, events: &[Value], session: Option<&str>) -> Verdict {
+    let score = u32::try_from(finding.score).unwrap_or(0);
+    let confidence = match finding.tier.as_str() {
+        "D1" => scoring::Confidence::Certain,
+        "D2" | "D3" => scoring::Confidence::Likely,
+        _ => scoring::Confidence::Possible,
+    };
+    // §6.4: the episode is the warm session, so a config write that names no process still
+    // belongs to the agent that is running; with no session, the finding's own key stands.
+    let mut key = dedupe_key(finding, events);
+    if let Some(session) = session {
+        // A row whose process this daemon never attributed is another story: it keeps the key it
+        // came with, so §6's merge cannot fold it into the agent's card.
+        let foreign = cited_rows(finding, events).iter().any(|event| {
+            event.get("proc").is_some_and(|proc| {
+                proc.get("agent")
+                    .and_then(|agent| agent.get("family"))
+                    .and_then(Value::as_str)
+                    .is_none()
+            })
+        });
+        if !foreign {
+            key.session_id = session.to_string();
+        }
+    }
+    Verdict {
+        rule_id: finding.rule.clone(),
+        score,
+        confidence,
+        presentation: scoring::presentation(score),
+        evidence_ids: finding.evidence.clone(),
+        episode_id: None,
+        dedupe_key: key,
+        timestamp_mono: newest_mono(finding, events).unwrap_or(0),
+    }
+}
+
 /// §6's key: the rule, the session it fired in, and what it was about.
 ///
 /// The rows do not carry a session id, so the session is the pid the finding is about (the
@@ -2956,6 +3079,11 @@ struct Gate<'a> {
     learn: &'a mut Learning,
     /// The home a project scope folds `~/…` against (§6, T-222).
     home: Option<&'a Path>,
+    /// §6's incident merge (T-223): the cards this run has open.
+    merge: &'a mut Merge,
+    /// The family of the episode that is warm, for a firing whose rows name no process of their
+    /// own (a `config.change` row carries no pid).
+    session: Option<&'a str>,
 }
 
 /// What §6.1's allowlist does to one finding.
@@ -3278,6 +3406,16 @@ fn detect_into(
             // `< 40`: evidence retained, never shown — no incident, no sink (§4).
             continue;
         }
+        // §6: does this firing belong to a card that is already on the timeline? Then the card
+        // grows its rules and evidence and nothing is spooled again — one story, one alert
+        // (T-223).
+        let verdict = verdict_of(&finding, detection.events(), gate.session);
+        if let Some((id, evidence, rules, score)) = gate.merge.join(&verdict, &finding) {
+            if let Err(error) = store.extend_incident(&id, &evidence, &rules, score) {
+                eprintln!("agenthoundd: incident {id} was not extended: {error}");
+            }
+            continue;
+        }
         let incident_id = api::incident_id(&finding);
         if alerted.contains(&incident_id) {
             continue;
@@ -3318,10 +3456,14 @@ fn detect_into(
             evidence: finding.evidence.clone(),
             created_ts: now_ts(),
             allowlisted,
+            rules: vec![finding.rule.clone()],
         };
         if let Err(error) = store.record_incident(&incident) {
             eprintln!("agenthoundd: incident {incident_id} was not stored: {error}");
         }
+        // §6: this card stays open for the rest of its episode, so a related rule can join it.
+        gate.merge
+            .start(incident_id.clone(), verdict, finding.rule.clone());
         // §2.1: this firing can make the next verdict say `Needs attention`, without a
         // store read on the tick.
         state.open_incidents().record(
@@ -4304,6 +4446,8 @@ mod tests {
                 dedupe: &mut dedupe,
                 learn: &mut learn,
                 home: None,
+                merge: &mut Merge::default(),
+                session: None,
             },
             &mut delivery,
             &state,
@@ -4339,6 +4483,8 @@ mod tests {
                 dedupe: &mut dedupe,
                 learn: &mut learn,
                 home: None,
+                merge: &mut Merge::default(),
+                session: None,
             },
             &mut delivery,
             &state,
@@ -4433,6 +4579,8 @@ mod tests {
                 dedupe: &mut dedupe,
                 learn: &mut learn,
                 home: None,
+                merge: &mut Merge::default(),
+                session: None,
             },
             &mut delivery,
             &state,
@@ -4923,6 +5071,7 @@ mod tests {
                 evidence: vec!["ev_1".to_string()],
                 created_ts: "2026-12-05T00:00:00Z".to_string(),
                 allowlisted: false,
+                rules: Vec::new(),
             })
             .unwrap();
     }

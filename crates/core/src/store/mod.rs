@@ -140,6 +140,9 @@ pub struct Incident {
     /// §6.1: the finding is about something the user allowed, so it was kept as evidence and not
     /// delivered (T-220).
     pub allowlisted: bool,
+    /// §6: every rule that merged into this card, oldest first (T-223). One entry until a second
+    /// rule's firing lands in the same episode; the first one is `rule`.
+    pub rules: Vec<String>,
 }
 
 /// §6.1's allowlist entry (T-220): what the user allowed, why, who allowed it and when.
@@ -264,7 +267,8 @@ impl Store {
                 title TEXT NOT NULL,\
                 evidence TEXT NOT NULL,\
                 created_ts TEXT NOT NULL,\
-                allowlisted INTEGER NOT NULL DEFAULT 0\
+                allowlisted INTEGER NOT NULL DEFAULT 0,\
+                rules TEXT NOT NULL DEFAULT '[]'\
              );",
         )?;
         // `allowlisted` arrived with T-220 so a finding the allowlist stopped still says so when
@@ -274,6 +278,18 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
+        // `rules` arrived with T-223: a card that merged a second rule keeps the list of what
+        // made it, so the timeline can name both without re-deriving anything.
+        let has_rules: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('incidents') WHERE name = 'rules'",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_rules == 0 {
+            conn.execute_batch(
+                "ALTER TABLE incidents ADD COLUMN rules TEXT NOT NULL DEFAULT '[]';",
+            )?;
+        }
         if has_allowlisted == 0 {
             conn.execute_batch(
                 "ALTER TABLE incidents ADD COLUMN allowlisted INTEGER NOT NULL DEFAULT 0;",
@@ -476,8 +492,9 @@ impl Store {
         let evidence = serde_json::to_string(&incident.evidence)?;
         conn.execute(
             "INSERT OR IGNORE INTO incidents \
-             (incident_id, rule, tier, severity, score, title, evidence, created_ts, allowlisted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             (incident_id, rule, tier, severity, score, title, evidence, created_ts, allowlisted, \
+              rules) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 incident.incident_id,
                 incident.rule,
@@ -487,10 +504,50 @@ impl Store {
                 incident.title,
                 evidence,
                 incident.created_ts,
-                incident.allowlisted
+                incident.allowlisted,
+                serde_json::to_string(&incident.rules)?
             ],
         )?;
         Ok(())
+    }
+
+    /// §6: a second rule's firing landed in an incident that is already on the timeline (T-223).
+    /// The row keeps its id — that is what the alert and the card are keyed on — and grows the
+    /// evidence and the rules that made it, so one story stays one row.
+    pub fn extend_incident(
+        &self,
+        incident_id: &str,
+        evidence: &[String],
+        rules: &[String],
+        score: i64,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE incidents SET evidence = ?2, rules = ?3, score = ?4 WHERE incident_id = ?1",
+            params![
+                incident_id,
+                serde_json::to_string(evidence)?,
+                serde_json::to_string(rules)?,
+                score
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// §6: the rules a card merged, oldest first; empty when the id is not in the store.
+    pub fn incident_rules(&self, incident_id: &str) -> Result<Vec<String>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let rules: Option<String> = conn
+            .query_row(
+                "SELECT rules FROM incidents WHERE incident_id = ?1",
+                [incident_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(rules
+            .as_deref()
+            .and_then(|text| serde_json::from_str(text).ok())
+            .unwrap_or_default())
     }
 
     /// Every stored incident, newest first.
@@ -501,7 +558,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT incident_id, rule, tier, severity, score, title, evidence, created_ts, \
-                    allowlisted \
+                    allowlisted, rules \
              FROM incidents ORDER BY rowid DESC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -516,6 +573,11 @@ impl Store {
                 evidence: serde_json::from_str(&evidence).unwrap_or_default(),
                 created_ts: row.get(7)?,
                 allowlisted: row.get::<_, i64>(8)? != 0,
+                rules: row
+                    .get::<_, String>(9)
+                    .ok()
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or_default(),
             })
         })?;
         let mut out = Vec::new();

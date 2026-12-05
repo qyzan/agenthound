@@ -559,6 +559,9 @@ impl Api<'_> {
                     },
                     "destination": { "domain": "-", "bytes_out": 0 },
                     "tier": finding.tier,
+                    // §6: a card that merged a related rule names both, so the timeline shows
+                    // one story rather than the first rule of it (T-223).
+                    "rules": self.rules_of(&id),
                     // §4: the incident's own severity. A tier is not a severity (AI-REL-001 is D2
                     // with severity critical), so one that was not stored is `null` (T-178).
                     "severity": reported(&finding.severity),
@@ -756,6 +759,11 @@ impl Api<'_> {
     }
 
     /// The incident shape the window reads (`ui/src/incident/types.ts`).
+    /// §6: the rules a stored card merged, oldest first; the card's own rule when it is one.
+    fn rules_of(&self, id: &str) -> Vec<String> {
+        self.store.incident_rules(id).unwrap_or_default()
+    }
+
     fn incident_json(&self, finding: &detect::Finding, events: &[Event]) -> Value {
         let by_id = Self::by_id(events);
         let id = incident_id(finding);
@@ -836,6 +844,8 @@ impl Api<'_> {
         json!({
             "id": id,
             "rule": finding.rule,
+            // §6: every rule this card merged, oldest first (T-223).
+            "rules": self.rules_of(&id),
             "tier": finding.tier,
             "severity": reported(&finding.severity),
             "score": score,
@@ -981,8 +991,10 @@ pub(crate) fn incident_id(finding: &detect::Finding) -> String {
     // §6's dedupe key is `(rule, session, dedupe_fields)`, so the id carries the rule: one
     // evidence row can complete two rules — an install's upload is both AI-SUP-003 and
     // AI-MCP-001 — and each is its own incident, not a replay of the first (T-207).
-    match finding.evidence.last() {
-        Some(last) => format!("{}:{last}", finding.rule),
+    // §6: the id is the *first* row of the story, not the last, so an incident that merges a
+    // second rule keeps the id the alert and the card were keyed on (T-223).
+    match finding.evidence.first() {
+        Some(first) => format!("{}:{first}", finding.rule),
         None => finding.rule.clone(),
     }
 }
@@ -1673,6 +1685,7 @@ mod tests {
                 evidence: vec!["ev-missing".to_string()],
                 created_ts: "2026-12-05T10:00:00.000Z".to_string(),
                 allowlisted: false,
+                rules: Vec::new(),
             })
             .unwrap();
 
@@ -1729,6 +1742,7 @@ mod tests {
                 evidence: vec!["ev-missing".to_string()],
                 created_ts: "2026-12-05T10:00:00.000Z".to_string(),
                 allowlisted: false,
+                rules: Vec::new(),
             })
             .unwrap();
         (dir, store)
@@ -1822,6 +1836,7 @@ mod tests {
                 evidence: vec![evidence.as_str().to_string()],
                 created_ts: "2026-12-05T16:23:07.412Z".to_string(),
                 allowlisted: false,
+                rules: Vec::new(),
             })
             .unwrap();
         (dir, store)
@@ -1929,6 +1944,7 @@ mod tests {
                 evidence: vec![evidence.as_str().to_string()],
                 created_ts: "2026-12-05T16:23:07.412Z".to_string(),
                 allowlisted: false,
+                rules: Vec::new(),
             })
             .unwrap();
         (dir, home, store)

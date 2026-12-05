@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-222 done — §6's snooze runs: `snooze.add` mutes a rule or a project for 1–7 days with a reason, a covered finding stores nothing and `snooze.list`/`status.snoozes` show the mute with the second it ends while Settings lists it; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 166/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-223 done — §6's merge: a relay written back while a credential goes out is one incident carrying both rules, one evidence set and one alert; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 167/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-223 | Incident merge (§6): overlapping episodes of related rules become one incident with several evidence ids, via `detect::verdict::merge_verdicts`; alerts per real incident ≤ 1.3 (§9) | M | todo |
+| T-190 | §8's retention runs: prune at start and at the next due deadline, `storage.retention.*` defaults, evictions recorded in `evicted_events` so `verify` counts a trim | M | todo |
 
 ## Next
 
-1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B done (T-185–T-188) → C exfil (T-200 ✓, T-201 ✓, T-202 ✓, T-203 ✓, T-204 ⚠️, T-205 ✓, T-206 ✓, T-207 ✓, T-208 ✓, T-209 ✓, T-210 ✓, T-211 ✓, T-212 ✓, T-213 ✓, T-214 ✓, T-215 ✓, T-216 ✓) → D v0.1 rules → E anti-FP (T-191 ✓, T-217 ✓, T-218 ✓, T-219–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
+1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B done (T-185–T-188) → C exfil (T-200 ✓, T-201 ✓, T-202 ✓, T-203 ✓, T-204 ⚠️, T-205 ✓, T-206 ✓, T-207 ✓, T-208 ✓, T-209 ✓, T-210 ✓, T-211 ✓, T-212 ✓, T-213 ✓, T-214 ✓, T-215 ✓, T-216 ✓) → D v0.1 rules → E anti-FP (T-191 ✓, T-217 ✓, T-218 ✓, T-219–T-223 ✓) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
 2. The user's decisions are in backlog.md's M6.10 intro (`main` = T-182, IDLE gating kept with T-186/T-187, unprivileged-first reads, preset = depth/permission profile); do not reopen them.
 
 ## Blocked
@@ -27,10 +27,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-223 | incident merge: `Merge` beside the run's session asks `detect::verdict::merge_verdicts` whether a finding joins a card, and a joined finding extends that card's evidence, rules and max score through `Store::extend_incident` — no second row, no second spool, no second alert; `incident.get` and the timeline carry `rules`, and a process this daemon never attributed keeps its own key so it cannot be folded in | 2026-12-05 |
 | T-222 | snooze: `snooze.add`/`snooze.list` over an append-only `snooze` table (scope rule/project, 1–7 days, required reason), a covered finding stored as evidence and never paged, the mute listed with its end second in `status.get` and a Settings panel, and the rule firing again once it lapses | 2026-12-05 |
 | T-221 | learn mode: `detect::baseline`'s `LearnEngine` in the daemon — a family's profile from the rows no rule cited, D3/D4 withheld only inside it (destination + volume), D1/D2 never, one `baseline ready` notice per family after seven days, a version bump resets that family only, `status.get.learn` = *Learning (day n of 7)* | 2026-12-05 |
 | T-220 | allowlist in the daemon: `allowlist.add`/`allowlist.list` over an append-only `allowlist` table and an `allowlist.add` event; AI-REL-001 does not fire for an allowed gateway, D3/D4 findings about an allowed destination or path are stored as evidence and never paged, D1/D2 untouched; the Incident screen owns the reason field | 2026-12-05 |
-| T-219 | docs: §6's allowlist — an entry is an origin or path with a mandatory reason, `who` and `when`, in an append-only `allowlist` table edited by `allowlist.add`/`allowlist.list`, audited as an `allowlist.add` event; D1/D2 are never suppressed | 2026-12-05 |
 
 ## Facts a resuming agent needs
 
