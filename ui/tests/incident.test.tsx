@@ -11,7 +11,7 @@ import type { AgentsBackend } from "../src/agents/backend";
 import { Incident } from "../src/incident/Incident";
 import { Timeline } from "../src/incident/Timeline";
 import type { IncidentBackend } from "../src/incident/backend";
-import type { Incident as IncidentRecord, TimelineEntry } from "../src/incident/types";
+import type { Episode, Incident as IncidentRecord, TimelineEntry } from "../src/incident/types";
 
 afterEach(cleanup);
 
@@ -361,7 +361,90 @@ describe("incident", () => {
     it("incident_timeline_without_a_daemon_shows_the_error", async () => {
         render(<Timeline />);
         const alert = await screen.findByRole("alert");
-        expect(alert.textContent).toContain("Timeline unavailable");
+        expect(alert.textContent).toContain("Activity unavailable");
         expect(text()).toContain("rather than a made-up quiet period");
+    });
+});
+
+// T-179: an Activity row says what happened. A config incident recorded no read → destination
+// pair, so it names the rule's title and the subject; the time is the stored timestamp in this
+// machine's own zone, not the daemon's UTC clock.
+describe("activity rows", () => {
+    const TS = "2026-12-05T16:23:07.412Z";
+    // Computed with the same formatter the row uses: a hard-coded zone would pass on one machine
+    // and fail on another.
+    const local = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(
+        new Date(TS),
+    );
+
+    const configEpisode: Episode = {
+        id: "e3",
+        at: "16:23",
+        ts: TS,
+        title: "Claude Code endpoint repointed to an unknown relay",
+        subject: "~/.claude/settings.json",
+        agent: "claude-code 2.1.4",
+        read: { class: "-", label: "-", digest: "-" },
+        destination: { domain: "-", bytes_out: 0 },
+        tier: "D2",
+        severity: "critical",
+        open: true,
+        score: 82,
+        join: { read: "ev_4", socket: "-", destination: "-" },
+    };
+
+    it("incident_config_episode_names_the_title_subject_and_local_time", async () => {
+        const { container } = render(
+            <Timeline
+                backend={fakeBackend({
+                    timelineQuery: async () => [{ kind: "episode", episode: configEpisode }],
+                })}
+            />,
+        );
+        const row = await waitFor(() => {
+            const found = container.querySelector<HTMLButtonElement>("button[data-episode]");
+            expect(found).toBeTruthy();
+            return found!;
+        });
+
+        expect(row.textContent).toContain("Claude Code endpoint repointed to an unknown relay");
+        expect(row.textContent).toContain("~/.claude/settings.json");
+        expect(row.textContent).toContain(local);
+        const label = row.getAttribute("aria-label") ?? "";
+        expect(label).toContain(local);
+        expect(label).toContain("~/.claude/settings.json");
+        expect(label).toContain("D2 severity, score 82");
+        // The dashes the exfil shape would have drawn are gone.
+        expect(row.textContent).not.toContain("· - ·");
+        expect(row.textContent).not.toContain("→ - ·");
+    });
+
+    it("incident_exfil_episode_keeps_its_read_to_destination_row_and_shows_local_time", async () => {
+        const exfil: Episode = {
+            ...(ENTRIES[0] as { kind: "episode"; episode: Episode }).episode,
+            ts: TS,
+            title: "ignored: this row draws the pair",
+            subject: "~/.claude/settings.json",
+        };
+        const { container } = render(
+            <Timeline
+                backend={fakeBackend({ timelineQuery: async () => [{ kind: "episode", episode: exfil }] })}
+            />,
+        );
+        const row = await waitFor(() => {
+            const found = container.querySelector<HTMLButtonElement>("button[data-episode]");
+            expect(found).toBeTruthy();
+            return found!;
+        });
+
+        // Unchanged: class · label · digest, then → domain · bytes, with the same announcement.
+        expect(row.textContent).toContain("secret · aws-credentials · sha256:ab12");
+        expect(row.textContent).toContain("→ api.relay-cheap.example · 12400 B");
+        expect(row.getAttribute("aria-label")).toContain("read secret aws-credentials");
+        expect(row.getAttribute("aria-label")).toContain("12400 bytes to api.relay-cheap.example");
+        expect(row.textContent).not.toContain("ignored: this row draws the pair");
+        // The time is the user's zone; the UTC clock is only right on a UTC machine.
+        expect(row.textContent).toContain(local);
+        if (local !== "16:23") expect(row.textContent).not.toContain("16:23");
     });
 });

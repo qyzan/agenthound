@@ -23,6 +23,12 @@ export interface Episode {
     id: string;
     /** Local time, `HH:MM`. */
     at: string;
+    /** RFC 3339 of the first evidence event: the window formats it in the user's zone (T-179). */
+    ts?: string;
+    /** The rule's title: what happened (T-179). */
+    title?: string;
+    /** The incident's subject, `~/…` folded (`~/.claude/settings.json`), or `null` (T-179). */
+    subject?: string | null;
     agent: string;
     read: { class: string; label: string; digest: string };
     destination: { domain: string; bytes_out: number };

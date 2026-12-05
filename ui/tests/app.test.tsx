@@ -102,7 +102,7 @@ describe("app", () => {
 
         for (const [label, marker] of [
             ["Agents", "Agent inventory unavailable"],
-            ["Activity", "Timeline unavailable"],
+            ["Activity", "Activity unavailable"],
             ["Health", "Doctor unavailable"],
             ["Settings", "Settings unavailable"],
         ] as const) {

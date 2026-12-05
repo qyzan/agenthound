@@ -132,7 +132,7 @@ describe("a11y", () => {
 
         // §6: tray → open → list → incident → action.
         expect(KEYBOARD_PATH[0]).toContain("Tray");
-        expect(KEYBOARD_PATH[1]).toContain("Timeline");
+        expect(KEYBOARD_PATH[1]).toContain("Activity");
         expect(KEYBOARD_PATH[2]).toContain("incident");
         expect(KEYBOARD_PATH[3]).toContain("remediation");
 

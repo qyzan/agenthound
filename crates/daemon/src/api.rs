@@ -336,7 +336,14 @@ impl Api<'_> {
                 "kind": "episode",
                 "episode": {
                     "id": id,
+                    // `at` is the UTC clock older readers parse; `ts` is the timestamp itself, so
+                    // the window can show the user's own zone (T-179).
                     "at": first.map(|event| clock(&event.ts)).unwrap_or_else(|| "-".to_string()),
+                    "ts": first.map(|event| event.ts.clone()).unwrap_or_else(|| "-".to_string()),
+                    // §2.3: a config incident recorded no read → destination pair, so the row says
+                    // what happened and to what instead of three dashes.
+                    "title": &finding.title,
+                    "subject": subject_of(first.copied()),
                     "agent": first.and_then(|event| agent_of(event)).unwrap_or_else(|| "-".to_string()),
                     "read": {
                         "class": first.and_then(|event| event.class.clone()).unwrap_or_else(|| "-".to_string()),
@@ -636,10 +643,39 @@ fn agent_of(event: &Event) -> Option<String> {
         })
 }
 
-/// `HH:MM` local-ish clock from the stored RFC 3339 timestamp; the store keeps UTC, and the
-/// window re-renders in the user's zone. A timestamp this build cannot parse stays `-`.
+/// `HH:MM` of the stored RFC 3339 timestamp, in UTC: kept for `at`, which the shell and older
+/// readers parse. It cannot be re-zoned (no date, no zone), so the episode also carries `ts` and
+/// the window formats that in the user's own zone (T-179).
 fn clock(ts: &str) -> String {
     ts.get(11..16).unwrap_or("-").to_string()
+}
+
+/// §2.3: what the row is about, in the `~/…` form ADR-0009 stores — a config row's folded `file`
+/// (the sensor already folds it, T-135), else the event's path with the home directory folded here
+/// so no row prints the account path. `null` when the evidence names nothing.
+fn subject_of(event: Option<&Event>) -> Value {
+    let subject = event
+        .and_then(|event| event.extras.get("file"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| event.and_then(|event| event.path.as_deref()).map(fold_home));
+    match subject {
+        Some(subject) => Value::String(subject),
+        None => Value::Null,
+    }
+}
+
+fn fold_home(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home)
+            if !home.is_empty()
+                && path.starts_with(&home)
+                && path[home.len()..].starts_with('/') =>
+        {
+            format!("~/{}", &path[home.len() + 1..])
+        }
+        _ => path.to_string(),
+    }
 }
 
 fn description(event: &Event) -> String {
@@ -1296,6 +1332,97 @@ mod tests {
             "the tier is still reported, as a tier"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A store holding one AI-REL-001 config incident and the event it cites, as a run writes them.
+    fn config_incident_store(test: &str) -> (std::path::PathBuf, Store) {
+        let dir = std::env::temp_dir().join(format!("ah-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(dir.join("events.db")).unwrap();
+        let mut event = agenthound_core::Event::new(
+            agenthound_core::EventKind::ConfigChange,
+            agenthound_core::Sensor::Config,
+            agenthound_core::Fidelity::High,
+            "2026-12-05T16:23:07.412Z",
+            1,
+        );
+        event.path = Some("/home/dev/.claude/settings.json".to_string());
+        event
+            .set_extra("file", json!("~/.claude/settings.json"))
+            .unwrap();
+        let evidence = store.append(&event).unwrap();
+        store
+            .record_incident(&agenthound_core::Incident {
+                incident_id: "inc-config".to_string(),
+                rule: "AI-REL-001".to_string(),
+                tier: "D2".to_string(),
+                severity: "critical".to_string(),
+                score: 82,
+                title: "Claude Code endpoint repointed to an unknown relay".to_string(),
+                evidence: vec![evidence.as_str().to_string()],
+                created_ts: "2026-12-05T16:23:07.412Z".to_string(),
+            })
+            .unwrap();
+        (dir, store)
+    }
+
+    /// T-179: a config episode says what happened and to what, and carries the timestamp the
+    /// window can show in the user's zone; `at` stays as the UTC clock it always was.
+    #[test]
+    fn api_episode_config_change_says_what_happened() {
+        let (dir, store) = config_incident_store("api-episode-config");
+        let state = ApiState::default();
+        let api = Api::load(
+            &store,
+            Status::default(),
+            Some(dir.join("home")),
+            dir.clone(),
+            &state,
+        );
+
+        let entries = api.call("timeline.query", &json!({})).unwrap();
+        let episode = entries.as_array().unwrap()[0]
+            .get("episode")
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            episode["title"],
+            "Claude Code endpoint repointed to an unknown relay"
+        );
+        assert_eq!(episode["subject"], "~/.claude/settings.json");
+        assert_eq!(episode["ts"], "2026-12-05T16:23:07.412Z");
+        // `at` is unchanged: 16:23 in UTC, whatever the user's zone.
+        assert_eq!(episode["at"], "16:23");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With no evidence row left to read, nothing is invented: no subject, no timestamp.
+    #[test]
+    fn api_episode_without_evidence_says_null_not_a_dash() {
+        let (dir, store) = severity_store("api-episode-no-evidence", "critical");
+        let state = ApiState::default();
+        let api = Api::load(
+            &store,
+            Status::default(),
+            Some(dir.join("home")),
+            dir.clone(),
+            &state,
+        );
+
+        let entries = api.call("timeline.query", &json!({})).unwrap();
+        let episode = entries.as_array().unwrap()[0]
+            .get("episode")
+            .cloned()
+            .unwrap();
+        assert_eq!(episode["subject"], Value::Null);
+        assert_eq!(episode["ts"], "-");
+        // The title comes from the stored incident, not from the event that was evicted.
+        assert_eq!(
+            episode["title"],
+            "AI CLI endpoint redirected away from the vendor"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

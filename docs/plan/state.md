@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.8 re-audit findings open · **Updated:** 2026-12-05 (T-178 landed: severity is the incident's own; board 130/137)
+**Milestone:** M6.8 re-audit findings open · **Updated:** 2026-12-05 (T-179 landed: an Activity row says what happened; board 131/137)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-179 | ui: an Activity row says what happened — rule title, folded subject, local time (today UTC `HH:MM`) | M | todo |
+| T-180 | daemon: `incident.get` stops contradicting itself — `do_next` names the first remediation step, `where`/`path` use the folded `~/…` form | S | todo |
 
 ## Next
 
-1. M6.8 from the re-audit (`docs/plan/audit-2026-12-05-ulang.md`): T-179 → T-180 → T-181 → T-182. T-183 (§6.4 IDLE gating) is `L` and waits for the user to agree that non-agent processes stop being recorded; split it first.
+1. M6.8 from the re-audit (`docs/plan/audit-2026-12-05-ulang.md`): T-180 → T-181 → T-182. T-183 (§6.4 IDLE gating) is `L` and waits for the user to agree that non-agent processes stop being recorded; split it first.
 2. Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names; the §7 window budget (T-173). §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
 
 ## Blocked
@@ -25,10 +25,10 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-179 | daemon+ui: episodes carry `title`/`subject`/`ts`; a config row names them, time is local, screen is *Activity* | 2026-12-05 |
 | T-178 | daemon+ui: severity is the incident's own word; `open` drives badge, tray and hero | 2026-12-05 |
 | T-177 | daemon: `Needs attention` while an incident is open — one `is_open` rule, in-memory set | 2026-12-05 |
 | T-176 | ui: a batch refreshes the open screen in place — Settings keeps a draft and its focus | 2026-12-05 |
-| T-175 | ui: both theme blocks top-level, so the default dark theme applies (the test reads the applied value) | 2026-12-05 |
 
 ## Facts a resuming agent needs
 
@@ -55,7 +55,7 @@
 - Sensors: `sensor-file` and `sensor-config` watch their *directories* with `notify` (T-158), so a rename-over is seen: a path is reported once then on a stamp change, ≤ 1 per 200 ms (`.env`/creds `Secret` 30 d, agent config `D1`, else `Raw`); `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, `net.sample_gap`); `sensor-process` polls every 1 s, prefers netlink.
 - `append` rejects a sealed event with no `prev`; `open` resumes a stored head, or restarts at genesis if the last row has no id (`replay` flags it).
 - Unmatched files are `Candidate`s, never `Install`s; `counts.installs` is distinct `(family, scope)`; checkpoints in `<home>/.inventory_scan_checkpoints.db`, fingerprint = one `stat` (mtime+ctime s+ns, size, inode).
-- Tray (T-054/T-155): red = critical, amber = degraded/pause; badge counts open critical/high by the episode's own `severity` and `open` flag (T-178: a tier is not a severity; the timeline and `incident.get` both send the word, `null` when none was stored); pause 15 m/1 h/4 h resumes itself; menu ids dispatch through `trayAction` and the icon tone/badge go to the shell via `set_tray_state`; hidden freezes the webview; tray off = quit (0 MB).
+- Tray (T-054/T-155): red = critical, amber = degraded/pause; badge counts open critical/high by the episode's own `severity` and `open` flag (T-178: a tier is not a severity; the timeline and `incident.get` both send the word, `null` when none was stored); an episode also carries `title`, the folded `subject` and the RFC 3339 `ts`, so the Activity row dates itself in the user's own zone and, without a read → destination pair, names the title and subject (T-179); pause 15 m/1 h/4 h resumes itself; menu ids dispatch through `trayAction` and the icon tone/badge go to the shell via `set_tray_state`; hidden freezes the webview; tray off = quit (0 MB).
 - Wizard (T-051): step 2 calls `scan.start`; only a finished scan earns "Monitoring now active", and a real run stops in step 2 today.
 - Supply chain (T-061): `deny.toml` allows ten licenses, denies wildcards/foreign registries, no advisory ignores; `cargo audit` clean; `scripts/sbom.sh` writes CycloneDX per package.
 - Release (T-060): dist targets the host (`--artifacts local`); app bundles, other OSes and cosign are in `release-app.yml`.

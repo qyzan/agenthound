@@ -20,7 +20,7 @@ export const SHORTCUTS: Shortcut[] = [
 /** The path §6 promises, in order: each step is what the keyboard lands on. */
 export const KEYBOARD_PATH: string[] = [
     "Tray → Open (or Ctrl+Shift+A): the app window takes focus",
-    "Timeline: j / k or Tab to the episode row, Enter expands it",
+    "Activity: j / k or Tab to the episode row, Enter expands it",
     "Enter on the incident link opens the incident",
     "Tab to the remediation step, Enter runs the reversible action",
 ];

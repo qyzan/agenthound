@@ -1,7 +1,10 @@
 // `docs/desktop.md` §2.3 in the Calm look: episodes newest first as a calm list — time, agent, what
-// was read (class, label, digest), where it went (domain, bytes out), tier and score. Expanding
-// shows the read → socket → destination join as evidence ids; never file contents, never commands.
-// Suspend/resume gaps are inline and hatched, so a quiet hour can be told apart from a blind one.
+// was read (class, label, digest), where it went (domain, bytes out), tier and score. A config
+// incident recorded no such pair, so its row names the rule's title and the subject instead (T-179).
+// The time is the stored timestamp in the user's own zone: the daemon's `at` is UTC and cannot be
+// re-zoned. Expanding shows the read → socket → destination join as evidence ids; never file
+// contents, never commands. Suspend/resume gaps are inline and hatched, so a quiet hour can be told
+// apart from a blind one.
 
 import React, { useEffect, useState } from "react";
 
@@ -15,6 +18,14 @@ export interface TimelineProps {
     onOpenIncident?: (id: string) => void;
     /** Bumped by every event batch: the screen re-reads in place (T-176). */
     revision?: number;
+}
+
+/** The stored RFC 3339 `ts` in the user's own zone; the daemon's `at` is a UTC `HH:MM`. */
+export function localTime(ts: string | undefined): string {
+    if (!ts) return "";
+    const date = new Date(ts);
+    if (Number.isNaN(date.getTime())) return "";
+    return new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(date);
 }
 
 export function Timeline({
@@ -36,9 +47,9 @@ export function Timeline({
     if (error) {
         return (
             <div className="ah-activity">
-                <h1 className="ah-screen-title">Timeline</h1>
+                <h1 className="ah-screen-title">Activity</h1>
                 <p role="alert" className="ah-banner">
-                    Timeline unavailable: {error}
+                    Activity unavailable: {error}
                 </p>
                 <p className="ah-muted">No rows are shown rather than a made-up quiet period.</p>
             </div>
@@ -48,7 +59,7 @@ export function Timeline({
     if (!entries) {
         return (
             <div className="ah-activity">
-                <h1 className="ah-screen-title">Timeline</h1>
+                <h1 className="ah-screen-title">Activity</h1>
                 <p className="ah-muted">Loading episodes…</p>
             </div>
         );
@@ -57,7 +68,7 @@ export function Timeline({
     if (entries.length === 0) {
         return (
             <div className="ah-activity">
-                <h1 className="ah-screen-title">Timeline</h1>
+                <h1 className="ah-screen-title">Activity</h1>
                 <p className="ah-muted">
                     No episodes yet. Nothing is happening, or nothing is watching.
                 </p>
@@ -67,7 +78,7 @@ export function Timeline({
 
     return (
         <div className="ah-activity">
-            <h1 className="ah-screen-title">Timeline</h1>
+            <h1 className="ah-screen-title">Activity</h1>
             <ol className="ah-activity-list">
                 {entries.map((entry, index) =>
                     entry.kind === "gap" ? (
@@ -109,6 +120,12 @@ function EpisodeRow({
     onToggle: () => void;
     onOpenIncident?: (id: string) => void;
 }) {
+    // §2.3: without a read → destination pair the row would be three dashes, so it says what
+    // happened and to what instead (T-179). The exfil row is unchanged.
+    const pair = entry.read.class !== "-" || entry.destination.domain !== "-";
+    const when = localTime(entry.ts) || entry.at;
+    const what = entry.title ?? "-";
+    const where = entry.subject ?? "-";
     return (
         <li className="ah-episode">
             <button
@@ -116,16 +133,32 @@ function EpisodeRow({
                 onClick={onToggle}
                 data-episode={entry.id}
                 aria-expanded={expanded}
-                aria-label={`${entry.at}, ${entry.agent} read ${entry.read.class} ${entry.read.label}, ${entry.destination.bytes_out} bytes to ${entry.destination.domain}, ${entry.tier} severity, score ${entry.score}`}
+                aria-label={
+                    pair
+                        ? `${when}, ${entry.agent} read ${entry.read.class} ${entry.read.label}, ${entry.destination.bytes_out} bytes to ${entry.destination.domain}, ${entry.tier} severity, score ${entry.score}`
+                        : `${when}, ${entry.agent} ${what} at ${where}, ${entry.tier} severity, score ${entry.score}`
+                }
             >
-                <span className="ah-episode-time">{entry.at}</span>
+                <span className="ah-episode-time">{when}</span>
                 <span className="ah-episode-agent">{entry.agent}</span>
-                <span className="ah-episode-read">
-                    {entry.read.class} · {entry.read.label} · <code>{entry.read.digest}</code>
-                </span>
-                <span className="ah-episode-dest">
-                    → {entry.destination.domain} · {entry.destination.bytes_out} B
-                </span>
+                {pair ? (
+                    <>
+                        <span className="ah-episode-read">
+                            {entry.read.class} · {entry.read.label} ·{" "}
+                            <code>{entry.read.digest}</code>
+                        </span>
+                        <span className="ah-episode-dest">
+                            → {entry.destination.domain} · {entry.destination.bytes_out} B
+                        </span>
+                    </>
+                ) : (
+                    <>
+                        <span className="ah-episode-what">{what}</span>
+                        <span className="ah-episode-where">
+                            <code>{where}</code>
+                        </span>
+                    </>
+                )}
                 <span className="ah-episode-tier">
                     {entry.tier} · {entry.score}
                 </span>
@@ -133,8 +166,9 @@ function EpisodeRow({
             {expanded && (
                 <div className="ah-join">
                     <div>
-                        read <code>{entry.join.read}</code> → socket <code>{entry.join.socket}</code>{" "}
-                        → destination <code>{entry.join.destination}</code>
+                        read <code>{entry.join.read}</code> → socket{" "}
+                        <code>{entry.join.socket}</code> → destination{" "}
+                        <code>{entry.join.destination}</code>
                     </div>
                     <div className="ah-muted">
                         Ids only: the join has no file contents and no command line.
