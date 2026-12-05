@@ -1774,3 +1774,214 @@ fn runtime_no_egress_keeps_the_file_sink_and_cuts_the_webhook() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The two egress tests watch the same machine: one daemon would record the other's agent line
+/// and sample its sockets, so they take turns.
+static EGRESS_TESTS: Mutex<()> = Mutex::new(());
+
+/// A shell under `name`, so the tree the daemon sees has the `comm` the test is about.
+fn shell(dir: &Path, name: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    fs::copy("/bin/bash", &path).expect("copy the host shell");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// A local listener that acknowledges everything it is sent, so the sender's kernel counters
+/// have real numbers to report, plus the byte count it read.
+fn listener() -> (u16, Arc<AtomicUsize>, std::thread::JoinHandle<()>) {
+    let socket = TcpListener::bind("127.0.0.1:0").expect("bind a loopback listener");
+    let port = socket.local_addr().unwrap().port();
+    let received = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&received);
+    let handle = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = socket.accept() {
+            let mut buf = [0u8; 4096];
+            loop {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => {
+                        counter.fetch_add(read, Ordering::SeqCst);
+                    }
+                }
+            }
+        }
+    });
+    (port, received, handle)
+}
+
+/// `20 000` bytes to the loopback listener, then the socket stays open for two seconds — long
+/// enough for a 250 ms sampler to see it, which §2 makes the precondition for any row.
+fn sender_script(port: u16) -> String {
+    format!("exec 3<>/dev/tcp/127.0.0.1/{port}; head -c 20000 /dev/zero >&3; sleep 2")
+}
+
+fn egress_rows(dir: &Path) -> Vec<agenthound_core::Event> {
+    let Ok(store) = Store::open(dir.join("events.db")) else {
+        return Vec::new();
+    };
+    store
+        .read_all()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|event| event.kind == EventKind::NetEgress)
+        .collect()
+}
+
+/// T-201 (positive): a connection a session pid opens while the session is open becomes one
+/// `net.egress` row when it closes — with where it went, the bytes the socket itself counted,
+/// how long it was seen open, and the pid's agent family.
+#[test]
+fn runtime_egress_a_session_connection_becomes_a_row() {
+    let _serial = EGRESS_TESTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = temp_dir("egress-session");
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let (port, received, listener) = listener();
+    let agent = shell(&dir, "claude");
+    let sender = shell(&dir, "senderx");
+    // §6.7's dwell is five seconds: the agent has to outlive it before anything is sampled.
+    let script = format!(
+        "sleep 6; {} -c \"{}\"; sleep 2",
+        sender.display(),
+        sender_script(port)
+    );
+    let mut config = config(&dir, Vec::new());
+    config.home = Some(home.clone());
+    config.run_for = Some(Duration::from_millis(15_000));
+    let runner = std::thread::spawn(move || run(&config));
+    // The sensor seeds its table when it starts: an agent already running before that is a
+    // baseline entry with no exec to store, so the agent starts after the daemon.
+    std::thread::sleep(Duration::from_secs(1));
+    let mut child = std::process::Command::new(&agent)
+        .args(["-c", &script])
+        .env("HOME", &home)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start the agent");
+
+    let deadline = Instant::now() + Duration::from_secs(14);
+    let mut rows = Vec::new();
+    while Instant::now() < deadline {
+        rows = egress_rows(&dir);
+        if !rows.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    assert_eq!(rows.len(), 1, "one connection, one row: {rows:?}");
+    let row = &rows[0];
+    let proc = row.proc.as_ref().expect("the row names its process");
+    assert_eq!(
+        proc.agent.as_ref().map(|agent| agent.family.as_str()),
+        Some("claude-code"),
+        "the socket belonged to the agent's line"
+    );
+    assert_eq!(
+        row.extras.get("dst").and_then(|dst| dst.as_str()),
+        Some(format!("127.0.0.1:{port}").as_str()),
+        "the row says where the bytes went"
+    );
+    let bytes_out = row
+        .extras
+        .get("bytes_out")
+        .and_then(|bytes| bytes.as_u64())
+        .unwrap_or(0);
+    assert!(
+        bytes_out >= 20_000,
+        "the socket counted what it sent: {bytes_out}"
+    );
+    let duration = row
+        .extras
+        .get("duration_ms")
+        .and_then(|duration| duration.as_u64())
+        .unwrap_or(0);
+    assert!(
+        duration >= 1_000,
+        "the socket was open for the sender's two seconds: {duration} ms"
+    );
+    assert_eq!(
+        received.load(Ordering::SeqCst),
+        20_000,
+        "the listener read what the row counted"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = runner.join();
+    let _ = listener.join();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// T-201 (negative): the same send from a process outside the session's line is real traffic
+/// with no row — §6.4's sampler walks the session's tree, not the process table.
+#[test]
+fn runtime_egress_a_strangers_connection_is_not_recorded() {
+    let _serial = EGRESS_TESTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = temp_dir("egress-stranger");
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let (port, received, listener) = listener();
+    let agent = shell(&dir, "claude");
+    let stranger = shell(&dir, "strangerx");
+    let mut config = config(&dir, Vec::new());
+    config.home = Some(home.clone());
+    config.run_for = Some(Duration::from_millis(16_000));
+    let runner = std::thread::spawn(move || run(&config));
+    std::thread::sleep(Duration::from_secs(1));
+    let mut child = std::process::Command::new(&agent)
+        .args(["-c", "sleep 18; true"])
+        .env("HOME", &home)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start the agent");
+
+    // Past the dwell, so the session is open and its tree is what the sampler walks.
+    std::thread::sleep(Duration::from_secs(7));
+    let store = Store::open(dir.join("events.db")).unwrap();
+    assert!(
+        store
+            .read_all()
+            .unwrap()
+            .iter()
+            .any(|event| event.kind == EventKind::ProcExec
+                && event.proc.as_ref().is_some_and(|proc| proc.agent.is_some())),
+        "the session is open, so the sampler is running"
+    );
+
+    let mut other = std::process::Command::new(&stranger)
+        .args(["-c", &sender_script(port)])
+        .env("HOME", &home)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start the stranger");
+    std::thread::sleep(Duration::from_secs(4));
+
+    assert_eq!(
+        received.load(Ordering::SeqCst),
+        20_000,
+        "the stranger's bytes really reached the listener"
+    );
+    assert!(
+        egress_rows(&dir).is_empty(),
+        "no agent in the line, no sampled socket, no row: {:?}",
+        egress_rows(&dir)
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = other.kill();
+    let _ = other.wait();
+    let _ = runner.join();
+    let _ = listener.join();
+    let _ = fs::remove_dir_all(&dir);
+}

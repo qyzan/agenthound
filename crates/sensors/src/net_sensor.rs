@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::sock_diag;
+
 /// The sampling period of `sensor-net` (backlog T-022): one `/proc` socket snapshot per tick.
 pub const SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -24,6 +26,26 @@ pub struct NetEvent {
     pub event_type: NetEventType,
     /// Whether this event indicates a sampling gap
     pub sample_gap: bool,
+    /// Bytes this side sent, from the socket's own kernel counters (T-201). Zero on
+    /// `Created`: the counters are reported once, with the row that closes the connection.
+    pub bytes_out: u64,
+    /// Bytes this side received (T-201). Zero on `Created`.
+    pub bytes_in: u64,
+    /// How long the sampler saw the socket open, in milliseconds (T-201). Zero on `Created`.
+    pub duration_ms: u64,
+}
+
+/// A socket the sampler has seen and not yet reported as gone, with the last counters it read
+/// (T-201). The close row carries these: a connection's counters are cumulative, so the last
+/// sighting before the kernel drops the socket holds its final numbers.
+#[derive(Clone, Debug)]
+struct LiveSocket {
+    local: SocketAddr,
+    remote: SocketAddr,
+    pid: u32,
+    first_seen: Instant,
+    bytes_out: u64,
+    bytes_in: u64,
 }
 
 /// Net event type enum.
@@ -84,8 +106,9 @@ pub struct SensorNet {
     running: Arc<AtomicBool>,
     /// Pids whose sockets are sampled (the session's set).
     session_pids: Arc<Mutex<Vec<u32>>>,
-    /// Inodes already reported, so one connection yields one sample, not one per tick.
-    seen: Arc<Mutex<HashSet<u64>>>,
+    /// Sockets seen and not yet closed, so one connection yields one `Created` and one
+    /// `Closed`, and the close carries the last counters read (T-201).
+    live: Arc<Mutex<HashMap<u64, LiveSocket>>>,
     /// Sampling period; a tick that takes longer than this is a gap.
     interval: Duration,
     /// Wakes the loop when the session set changes or `stop` is called, so a sensor with nothing to
@@ -102,7 +125,7 @@ impl SensorNet {
             tx,
             running: Arc::new(AtomicBool::new(false)),
             session_pids: Arc::new(Mutex::new(Vec::new())),
-            seen: Arc::new(Mutex::new(HashSet::new())),
+            live: Arc::new(Mutex::new(HashMap::new())),
             interval: SAMPLE_INTERVAL,
             wake_tx: Arc::new(Mutex::new(wake_tx)),
             wake_rx: Arc::new(Mutex::new(wake_rx)),
@@ -115,11 +138,36 @@ impl SensorNet {
     }
 
     /// Replace the session's pid set. Only sockets owned by these pids are ever reported.
+    ///
+    /// An empty set is the episode closing: sockets the sampler still has open are reported as
+    /// closed then, with the counters from their last sighting, rather than being dropped
+    /// because the session ended first (T-201).
     pub fn set_session_pids(&self, pids: Vec<u32>) {
+        if pids.is_empty() {
+            self.close_live();
+        }
         if let Ok(mut current) = self.session_pids.lock() {
             *current = pids;
         }
         self.wake();
+    }
+
+    /// Report every socket the sampler still holds as closed, and forget them.
+    fn close_live(&self) -> usize {
+        let live = {
+            let Ok(mut live) = self.live.lock() else {
+                return 0;
+            };
+            std::mem::take(&mut *live)
+        };
+        let now = Instant::now();
+        let mut emitted = 0;
+        for socket in live.into_values() {
+            if self.tx.send(closed_event(&socket, now)).is_ok() {
+                emitted += 1;
+            }
+        }
+        emitted
     }
 
     /// Nudge the sampling loop: a session opened, closed, or `stop` was called.
@@ -179,8 +227,9 @@ impl SensorNet {
         }
     }
 
-    /// Take one snapshot of the session's sockets and emit a `Created` event for each socket
-    /// not reported before. Returns the number of events sent.
+    /// Take one snapshot of the session's sockets: a `Created` for each socket not reported
+    /// before, the current counters for one already open, and a `Closed` — with the counters
+    /// from its last sighting — for one that left the table. Returns the number of events sent.
     pub fn sample_once(&self) -> usize {
         let pids = self.session_pids();
         if pids.is_empty() {
@@ -188,7 +237,10 @@ impl SensorNet {
         }
 
         let pid_by_inode = inode_pid_map(&pids);
+        let counters = sock_diag::tcp_bytes().unwrap_or_default();
+        let now = Instant::now();
         let mut emitted = 0;
+        let mut present: HashSet<u64> = HashSet::new();
 
         for row in read_tcp_rows() {
             let Some(&pid) = pid_by_inode.get(&row.inode) else {
@@ -198,24 +250,70 @@ impl SensorNet {
             if row.remote.port() == 0 {
                 continue;
             }
+            present.insert(row.inode);
+            let bytes = counters.get(&row.inode).copied().unwrap_or_default();
 
-            let first_sight = match self.seen.lock() {
-                Ok(mut seen) => seen.insert(row.inode),
-                Err(_) => return emitted,
+            let first_sight = {
+                let Ok(mut live) = self.live.lock() else {
+                    return emitted;
+                };
+                match live.get_mut(&row.inode) {
+                    Some(socket) => {
+                        socket.bytes_out = bytes.out;
+                        socket.bytes_in = bytes.r#in;
+                        None
+                    }
+                    None => {
+                        live.insert(
+                            row.inode,
+                            LiveSocket {
+                                local: row.local,
+                                remote: row.remote,
+                                pid,
+                                first_seen: now,
+                                bytes_out: bytes.out,
+                                bytes_in: bytes.r#in,
+                            },
+                        );
+                        Some((row.local, row.remote, pid))
+                    }
+                }
             };
-            if !first_sight {
+            let Some((local_addr, remote_addr, pid)) = first_sight else {
                 continue;
-            }
+            };
 
             let event = NetEvent {
-                timestamp: Instant::now(),
-                local_addr: row.local,
-                remote_addr: row.remote,
+                timestamp: now,
+                local_addr,
+                remote_addr,
                 pid,
                 event_type: NetEventType::Created,
                 sample_gap: false,
+                bytes_out: 0,
+                bytes_in: 0,
+                duration_ms: 0,
             };
             if self.tx.send(event).is_ok() {
+                emitted += 1;
+            }
+        }
+
+        let closed = {
+            let Ok(mut live) = self.live.lock() else {
+                return emitted;
+            };
+            let gone: Vec<u64> = live
+                .keys()
+                .filter(|inode| !present.contains(*inode))
+                .copied()
+                .collect();
+            gone.into_iter()
+                .filter_map(|inode| live.remove(&inode))
+                .collect::<Vec<LiveSocket>>()
+        };
+        for socket in closed {
+            if self.tx.send(closed_event(&socket, now)).is_ok() {
                 emitted += 1;
             }
         }
@@ -236,8 +334,28 @@ impl SensorNet {
             pid: 0,
             event_type: NetEventType::SampleGap,
             sample_gap: true,
+            bytes_out: 0,
+            bytes_in: 0,
+            duration_ms: 0,
         };
         self.tx.send(event).is_ok()
+    }
+}
+
+/// The row that closes a connection: where it went, how much it moved, how long it was seen
+/// open. A connection shorter than one period is never seen at all (§2), which is why this is
+/// a sighting, not a log of every connection.
+fn closed_event(socket: &LiveSocket, now: Instant) -> NetEvent {
+    NetEvent {
+        timestamp: now,
+        local_addr: socket.local,
+        remote_addr: socket.remote,
+        pid: socket.pid,
+        event_type: NetEventType::Closed,
+        sample_gap: false,
+        bytes_out: socket.bytes_out,
+        bytes_in: socket.bytes_in,
+        duration_ms: now.saturating_duration_since(socket.first_seen).as_millis() as u64,
     }
 }
 
@@ -309,6 +427,9 @@ mod tests {
             pid: 1,
             event_type: NetEventType::Created,
             sample_gap: false,
+            bytes_out: 0,
+            bytes_in: 0,
+            duration_ms: 0,
         };
         assert!(event.pid > 0);
         assert_eq!(event.event_type, NetEventType::Created);
@@ -324,6 +445,9 @@ mod tests {
             pid: 0,
             event_type: NetEventType::SampleGap,
             sample_gap: true,
+            bytes_out: 0,
+            bytes_in: 0,
+            duration_ms: 0,
         };
         assert!(event.sample_gap);
         assert_eq!(event.event_type, NetEventType::SampleGap);

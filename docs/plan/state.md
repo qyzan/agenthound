@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-200 done — `proc.exec` carries `proc.agent.family`, inherited down the pid line; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 143/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-201 done — an observed connection becomes one `net.egress` row with its bytes; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 144/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-201 | `net.egress` rows exist (§1.1): during a session, each connection of a session pid becomes one row when it closes or at episode end, with `dst`, `bytes_out`/`bytes_in` from `sock_diag` `tcp_info`, `duration_ms` | M | todo |
+| T-202 | First-seen destinations (§2): a per-host table of destinations seen in the last 30 days, persisted in the store; `dst_first_seen` is true only for a destination absent from it **and** after 7 days of observation (before that, false); `status.get` reports the observation start | M | todo |
 
 ## Next
 
-1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B done (T-185–T-188) → C exfil (T-200 ✓, T-201–T-208) → C exfil (T-200–T-208) → D v0.1 rules (T-209–T-216) → E anti-FP (T-191, T-217–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
+1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B done (T-185–T-188) → C exfil (T-200 ✓, T-201 ✓, T-202–T-208) → D v0.1 rules (T-209–T-216) → E anti-FP (T-191, T-217–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
 2. The user's decisions are in backlog.md's M6.10 intro (`main` = T-182, IDLE gating kept with T-186/T-187, unprivileged-first reads, preset = depth/permission profile); do not reopen them.
 
 ## Blocked
@@ -28,8 +28,8 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-201 | daemon: an observed connection becomes one `net.egress` row on close or at episode end — `dst`, `bytes_out`/`bytes_in` from `sock_diag` `tcp_info`, `duration_ms`, agent family; `drain_net` stores them, the sampler walks only an agent's line | 2026-12-05 |
 | T-200 | daemon: `proc.exec` carries `proc.agent.family` from the registry's `binaries`, inherited through the pid line; no agent ancestor, no family | 2026-12-05 |
-| T-187 | daemon: a pending agent's first seconds are held through §6.7's dwell and stored when the session opens; a running agent opens one at start | 2026-12-05 |
 | T-185 | `idle_budget`: realistic home (`~/.claude/settings.json`, `~/.codex/config.toml`) + empty-home control, busiest threads named; budget still red | 2026-12-05 |
 | T-194 | daemon: `alerts.no_egress` / `up --no-egress` gates every remote sink and the heartbeat, live, and `status.get` says so | 2026-12-05 |
 
@@ -54,7 +54,7 @@
 - `agenthoundd` binds its socket before the sensors and polls it non-blocking each tick; `status.get` reports
   the started sensors, rows enter the 250 ms coalescer, its verdict is `Needs attention` while any incident is open (`api::is_open` over an in-memory set loaded at start, T-177), else §8's `Coverage incomplete`, else clean, shutdown removes socket + token (`AGENTHOUNDD_SOCKET`). `status.get.no_egress` is the cord `alerts.no_egress`/`up --no-egress` set: while it is on, every non-file sink answers `Ok` without posting (T-194).
 - Detect stage (T-129/T-157): one `Detection` holds the shipped detectors and is fed only the rows each tick appended; its buffer keeps the longest rule window (300 s) by `mono`, and one envelope per new finding is spooled (`install`/`binary_hash` `-`, version `1`, incident = alert id).
-- Sensors: `sensor-file` and `sensor-config` watch their *directories* with `notify` (T-158), so a rename-over is seen: a path is reported once then on a stamp change, ≤ 1 per 200 ms (`.env`/creds `Secret` 30 d, agent config `D1`, else `Raw`), and only `Create`/`Modify(Data|Name|Any)`/`Remove` are forwarded — an `Access` read no longer wakes the sensor (T-184); `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, `net.sample_gap`); `sensor-process` polls every 1 s, prefers netlink; `proc.exec` carries `proc.agent.family` — the registry's `binaries` name it and the whole pid line inherits it (T-200).
+- Sensors: `sensor-file` and `sensor-config` watch their *directories* with `notify` (T-158), so a rename-over is seen: a path is reported once then on a stamp change, ≤ 1 per 200 ms (`.env`/creds `Secret` 30 d, agent config `D1`, else `Raw`), and only `Create`/`Modify(Data|Name|Any)`/`Remove` are forwarded — an `Access` read no longer wakes the sensor (T-184); `sensor-net` samples pids every 250 ms (`/proc/net/tcp` + fds, `net.sample_gap`, byte counters from a `NETLINK_SOCK_DIAG` dump, one `Closed` per connection with the last counters read, T-201); `sensor-process` polls every 1 s, prefers netlink; `proc.exec` carries `proc.agent.family` — the registry's `binaries` name it and the whole pid line inherits it (T-200).
 - `append` rejects a sealed event with no `prev`; `open` resumes a stored head, or restarts at genesis if the last row has no id (`replay` flags it).
 - Unmatched files are `Candidate`s, never `Install`s; `counts.installs` is distinct `(family, scope)`; checkpoints in `<home>/.inventory_scan_checkpoints.db`, fingerprint = one `stat` (mtime+ctime s+ns, size, inode).
 - Tray (T-054/T-155): red = critical, amber = degraded/pause; badge counts open critical/high by the episode's own `severity` and `open` flag (T-178: a tier is not a severity; the timeline and `incident.get` both send the word, `null` when none was stored); an episode also carries `title`, the folded `subject` and the RFC 3339 `ts`, so the Activity row dates itself in the user's own zone and, without a read → destination pair, names the title and subject (T-179); pause 15 m/1 h/4 h resumes itself; menu ids dispatch through `trayAction` and the icon tone/badge go to the shell via `set_tray_state`; hidden freezes the webview; tray off = quit (0 MB).

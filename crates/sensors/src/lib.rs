@@ -13,6 +13,7 @@ pub mod net_sensor;
 pub mod proc_connector;
 pub mod process_sensor;
 pub mod sensor_file;
+pub mod sock_diag;
 
 pub use canary_sensor::{CanaryChannel, CanarySensor, CanaryTouchEvent, CanaryWhere};
 pub use config_sensor::{

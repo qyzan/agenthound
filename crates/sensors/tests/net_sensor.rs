@@ -13,6 +13,9 @@ fn net_event_creation() {
         pid: 1,
         event_type: NetEventType::Created,
         sample_gap: false,
+        bytes_out: 0,
+        bytes_in: 0,
+        duration_ms: 0,
     };
     assert!(event.pid > 0);
     assert_eq!(event.event_type, NetEventType::Created);
@@ -28,6 +31,9 @@ fn net_event_sample_gap() {
         pid: 0,
         event_type: NetEventType::SampleGap,
         sample_gap: true,
+        bytes_out: 0,
+        bytes_in: 0,
+        duration_ms: 0,
     };
     assert!(event.sample_gap);
     assert_eq!(event.event_type, NetEventType::SampleGap);

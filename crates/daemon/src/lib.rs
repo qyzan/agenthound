@@ -378,7 +378,14 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             net.set_session_pids(sampling.clone());
             sampled = sampling;
         }
-        drain_net(&net_rx, &mut gaps);
+        appended += drain_net(
+            &net_rx,
+            &store,
+            &mut tick_rows,
+            ipc.as_ref(),
+            &session,
+            &mut gaps,
+        )?;
         detect_into(
             &mut detection,
             tick_rows,
@@ -1553,7 +1560,9 @@ fn drain_processes(
             }
             continue;
         }
-        if !session_pids.contains(&event.pid) {
+        // §2: the sampler walks the session's own tree. A process stored while the session is
+        // open but outside it (no agent in its line) is a row, never sampled traffic (T-201).
+        if family.is_some() && !session_pids.contains(&event.pid) {
             // Bounded: the set the sampler walks every 250 ms must stay the size of a
             // session, not the size of the process table.
             if session_pids.len() >= NET_SESSION_MAX {
@@ -1639,19 +1648,74 @@ fn is_exec(event_type: &ProcessEventType) -> bool {
     )
 }
 
-/// Collect `net.sample_gap` from the sensor: a tick that overran its window means the sampler
-/// cannot claim coverage, and `status.get` has to say so.
+/// Collect the sampler's events: `net.sample_gap` when a tick overran its window (the sampler
+/// cannot claim coverage, and `status.get` has to say so), and one `net.egress` row for each
+/// connection the sampler saw close or still open when the episode ended (T-201).
 ///
-/// Connection events are not stored yet: this run loop has no bytes or first-seen state to put
-/// on a `net.egress` row, and a row without them would be a weaker claim than no row.
-fn drain_net(rx: &Receiver<NetEvent>, gaps: &mut Vec<String>) {
+/// §2: a row is evidence of a sighting, so it carries the pid the socket belonged to and that
+/// pid's agent family — the sampler only ever walks the session's own tree.
+fn drain_net(
+    rx: &Receiver<NetEvent>,
+    store: &Store,
+    observed: &mut Vec<Value>,
+    ipc: Option<&IpcServer>,
+    session: &Session,
+    gaps: &mut Vec<String>,
+) -> Result<usize, RuntimeError> {
+    let mut appended = 0;
     while let Ok(event) = rx.try_recv() {
-        if event.event_type == NetEventType::SampleGap
-            && !gaps.iter().any(|gap| gap == "net.sample_gap")
-        {
-            gaps.push("net.sample_gap".to_string());
+        match event.event_type {
+            NetEventType::SampleGap => {
+                if !gaps.iter().any(|gap| gap == "net.sample_gap") {
+                    gaps.push("net.sample_gap".to_string());
+                }
+            }
+            NetEventType::Closed => {
+                let id = store
+                    .append(&egress_event(&event, session))
+                    .map_err(|error| RuntimeError::Append { error })?;
+                record_stored(store, ipc, &id, observed)?;
+                appended += 1;
+            }
+            NetEventType::Created => {}
         }
     }
+    Ok(appended)
+}
+
+/// One observed connection as §1.1's `net.egress`: where it went, how much it moved, how long
+/// it was seen open, and which process (and agent family) owned the socket.
+fn egress_event(event: &NetEvent, session: &Session) -> Event {
+    let mut row = Event::new(
+        EventKind::NetEgress,
+        Sensor::Net,
+        Fidelity::High,
+        now_ts(),
+        mono_now(),
+    );
+    row.proc = Some(Proc {
+        pid: event.pid,
+        ppid: session.parents.get(&event.pid).copied().unwrap_or(0),
+        exe: None,
+        image_sha256: None,
+        cmdline: Vec::new(),
+        cwd: None,
+        lineage: Vec::new(),
+        agent: session.family_of(event.pid).map(|family| ProcAgent {
+            family,
+            version: None,
+            surface: None,
+        }),
+    });
+    row.set_extra("dst", serde_json::json!(event.remote_addr.to_string()))
+        .expect("dst is not an envelope key");
+    row.set_extra("bytes_out", serde_json::json!(event.bytes_out))
+        .expect("bytes_out is not an envelope key");
+    row.set_extra("bytes_in", serde_json::json!(event.bytes_in))
+        .expect("bytes_in is not an envelope key");
+    row.set_extra("duration_ms", serde_json::json!(event.duration_ms))
+        .expect("duration_ms is not an envelope key");
+    row
 }
 
 /// One `config.change` row per changed leaf: the only place this process appends one.
@@ -2569,6 +2633,9 @@ mod tests {
             pid: 0,
             sample_gap: kind == NetEventType::SampleGap,
             event_type: kind,
+            bytes_out: 0,
+            bytes_in: 0,
+            duration_ms: 0,
         }
     }
 
@@ -2579,8 +2646,17 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let mut gaps = Vec::new();
 
+        let store = verdict_store("net-gap");
         tx.send(net_event(NetEventType::SampleGap)).unwrap();
-        drain_net(&rx, &mut gaps);
+        drain_net(
+            &rx,
+            &store,
+            &mut Vec::new(),
+            None,
+            &Session::default(),
+            &mut gaps,
+        )
+        .unwrap();
 
         assert_eq!(gaps, vec!["net.sample_gap".to_string()]);
         let status = status_from(vec!["sensor-net".to_string()], false, &gaps, "", 0);
@@ -2594,8 +2670,22 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let mut gaps = Vec::new();
 
+        let store = verdict_store("net-created");
         tx.send(net_event(NetEventType::Created)).unwrap();
-        drain_net(&rx, &mut gaps);
+        drain_net(
+            &rx,
+            &store,
+            &mut Vec::new(),
+            None,
+            &Session::default(),
+            &mut gaps,
+        )
+        .unwrap();
+        assert_eq!(
+            store.read_all().unwrap().len(),
+            0,
+            "a creation is not a row: only the connection's close is"
+        );
 
         assert!(gaps.is_empty(), "no overrun, no gap: {gaps:?}");
         assert_eq!(verdict(false, &gaps), "Watching, nothing suspicious");
