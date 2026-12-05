@@ -3,18 +3,18 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.8 re-audit findings open · **Updated:** 2026-12-05 (T-183b: the loop sleeps until work, 1.397 → 0.449 wakeups/s, CPU now 0.050 %; see Blocked; board 135/137)
+**Milestone:** M6.9 third-audit findings open · **Updated:** 2026-12-05 (third audit filed T-184–T-197: idle budget holds only for an empty home, only AI-REL-001 fires at runtime, `no_egress` and retention have no reader; board 135/151)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-183b | daemon: idle budget — the loop blocks in `poll(2)` on the ipc listener and a wake pipe that sensors and the signal handler ring; still 0.449/s from the 5 s procfs poll and idle rows (see Blocked) | M | partial |
+| T-184 | sensors: a read is not a change — `watch_dir` drops open/access events, so the config sensor stops re-reading `settings.json` 5×/s (25.9 wakeups/s on a real home) | S | todo |
 
 ## Next
 
-1. T-183b still wakes 0.449/s: the process sensor's 5 s unprivileged procfs poll is 0.2/s and idle rows add the rest (disk 31.8 MB/h, budget 1) — the connector needs privilege, and the disk term is untouched by the loop.
-2. Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names; the §7 window budget (T-173). §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
+1. T-194 (`no_egress` actually cuts remote sinks), then T-185 → T-191, T-195, T-196 (`backlog.md` M6.9).
+2. Waiting on the user (`audit-2026-12-05-ketiga.md` §10, §14): merge `main` up to T-182; T-183's "non-agent processes are not recorded"; planning cards T-192 (exfil sources, privilege level), T-193 (§5/§6 FP machinery), T-197 (settings with no reader); REL-001 title per branch; `alerts.jsonl` rotation; §7 window budget.
 
 ## Blocked
 
