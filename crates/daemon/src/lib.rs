@@ -735,9 +735,12 @@ fn envelope_from(finding: &Finding, events: &[Value]) -> AlertEnvelope {
 fn subject_from(evidence: &[&Value]) -> SubjectInfo {
     for event in evidence {
         if let Some(path) = event.get("path").and_then(Value::as_str) {
+            // Config rows carry the `~`-folded `file`: the subject uses it so a remote sink at
+            // `standard` names the file without the account path (`docs/alerting.md` §6, T-153).
+            let value = event.get("file").and_then(Value::as_str).unwrap_or(path);
             return SubjectInfo {
                 kind: "path".to_string(),
-                value: path.to_string(),
+                value: value.to_string(),
                 first_seen: event_ts(event),
                 allowlisted: false,
             };

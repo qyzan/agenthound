@@ -242,7 +242,7 @@ impl WebhookSink {
                 "rule": { "id": envelope.rule.id, "version": envelope.rule.version },
                 "title": envelope.title,
                 "agent": { "family": envelope.agent.family, "version": envelope.agent.version },
-                "subject": { "kind": envelope.subject.kind, "value": envelope.subject.value, "first_seen": envelope.subject.first_seen, "allowlisted": envelope.subject.allowlisted },
+                "subject": { "kind": envelope.subject.kind, "value": subject_value(envelope), "first_seen": envelope.subject.first_seen, "allowlisted": envelope.subject.allowlisted },
                 "evidence_count": envelope.evidence.len(),
                 "privacy": envelope.privacy,
                 "machine": { "host": envelope.machine.host, "os": envelope.machine.os, "ah_version": envelope.machine.ah_version },
@@ -287,7 +287,7 @@ impl SlackSink {
             single_line(&envelope.agent.family),
             single_line(&envelope.agent.version),
             single_line(&install),
-            single_line(&envelope.subject.value),
+            single_line(&subject_value(envelope)),
             single_line(&envelope.subject.first_seen),
             single_line(&envelope.rule.id),
             envelope.evidence.len(),
@@ -350,7 +350,7 @@ impl TelegramSink {
             single_line(&envelope.agent.family),
             single_line(&envelope.agent.version),
             single_line(&install),
-            single_line(&envelope.subject.value),
+            single_line(&subject_value(envelope)),
             single_line(&envelope.subject.first_seen),
             single_line(&envelope.rule.id),
             envelope.evidence.len(),
@@ -365,6 +365,44 @@ impl TelegramSink {
             five_line
         )
     }
+}
+
+/// §6: at `minimal` a path subject travels as its class, never as the path itself.
+fn subject_value(envelope: &AlertEnvelope) -> String {
+    if envelope.privacy == PrivacyLevel::Minimal && envelope.subject.kind == "path" {
+        path_class(&envelope.subject.value).to_string()
+    } else {
+        envelope.subject.value.clone()
+    }
+}
+
+/// The class §6 lets leave the machine for a path subject: a credential store is
+/// `secret-scope`, anything else the daemon reports as a path is `config`.
+fn path_class(value: &str) -> &'static str {
+    let name = value
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(value)
+        .to_ascii_lowercase();
+    let secret = name.starts_with(".env")
+        || name.ends_with(".key")
+        || name.ends_with(".pem")
+        || name.ends_with(".p12")
+        || name.ends_with(".pfx")
+        || matches!(
+            name.as_str(),
+            ".credentials.json"
+                | "auth.json"
+                | "credentials.json"
+                | ".netrc"
+                | ".npmrc"
+                | ".pgpass"
+                | "id_rsa"
+                | "id_dsa"
+                | "id_ecdsa"
+                | "id_ed25519"
+        );
+    if secret { "secret-scope" } else { "config" }
 }
 
 // ---------------------------------------------------------------------------
@@ -1601,6 +1639,76 @@ mod tests {
                     "{name} render carries the capitalised variant {variant}: {render}"
                 );
             }
+        }
+    }
+
+    /// T-153: §6 keeps a path on this machine at `minimal`; a remote sink gets its class.
+    #[test]
+    fn privacy_minimal_replaces_path_subjects_with_their_class() {
+        for (path, class) in [
+            ("/home/fakeuser/.codex/config.toml", "config"),
+            ("/home/fakeuser/.ssh/id_rsa", "secret-scope"),
+        ] {
+            let mut envelope = make_envelope(Severity::High, "priv-001");
+            envelope.privacy = PrivacyLevel::Minimal;
+            envelope.agent.install = "/home/fakeuser/.local/bin/claude".to_string();
+            envelope.subject.kind = "path".to_string();
+            envelope.subject.value = path.to_string();
+
+            let renders = [
+                (
+                    "webhook",
+                    WebhookSink::new("https://example.com/webhook").render(&envelope),
+                ),
+                (
+                    "slack",
+                    SlackSink::new("https://hooks.slack.com/test").render(&envelope),
+                ),
+                (
+                    "telegram",
+                    TelegramSink::new("bot_token", "chat_id").render(&envelope),
+                ),
+            ];
+            for (name, render) in renders {
+                assert!(
+                    render.contains(class),
+                    "{name} should name the class {class}: {render}"
+                );
+                assert!(
+                    !render.contains("fakeuser"),
+                    "{name} leaks the user name at minimal: {render}"
+                );
+            }
+        }
+    }
+
+    /// Negative: at `standard` the daemon's folded path is what travels.
+    #[test]
+    fn privacy_minimal_standard_keeps_the_folded_path() {
+        let mut envelope = make_envelope(Severity::High, "priv-002");
+        envelope.privacy = PrivacyLevel::Standard;
+        envelope.subject.kind = "path".to_string();
+        envelope.subject.value = "~/.codex/config.toml".to_string();
+
+        let renders = [
+            (
+                "webhook",
+                WebhookSink::new("https://example.com/webhook").render(&envelope),
+            ),
+            (
+                "slack",
+                SlackSink::new("https://hooks.slack.com/test").render(&envelope),
+            ),
+            (
+                "telegram",
+                TelegramSink::new("bot_token", "chat_id").render(&envelope),
+            ),
+        ];
+        for (name, render) in renders {
+            assert!(
+                render.contains("~/.codex/config.toml"),
+                "{name} should keep the folded path at standard: {render}"
+            );
         }
     }
 }

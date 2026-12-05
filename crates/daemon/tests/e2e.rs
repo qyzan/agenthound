@@ -164,8 +164,8 @@ fn e2e_a_settings_change_reaches_the_file_sink_within_two_seconds() {
         );
     }
     assert!(
-        line.contains(&daemon.home.display().to_string()),
-        "the envelope should name the watched file under the fake home: {line}"
+        line.contains("~/.claude/settings.json"),
+        "the envelope should name the watched file in the daemon's folded form: {line}"
     );
 
     let _ = fs::remove_dir_all(&dir);
