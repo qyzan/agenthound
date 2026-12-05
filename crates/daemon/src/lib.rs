@@ -22,7 +22,7 @@ use agenthound_core::ipc::{IpcConnection, Request, Response, handle_request_with
 
 use agenthound_core::settings::{Document, Settings, Sink, config_path};
 use agenthound_core::{
-    Event, EventKind, Fidelity, IpcServer, Proc, Sensor, Status, Store, StoreError,
+    Event, EventKind, Fidelity, Incident, IpcServer, Proc, Sensor, Status, Store, StoreError,
 };
 use alert::{
     AgentInfo, AlertEnvelope, AlertSink, BoundedSpool, Confidence, DeliveryLoop, DeliveryStatus,
@@ -288,7 +288,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         appended += drain_configs(&config_rx, &store, &mut observed, ipc.as_ref())?;
         net.set_session_pids(session_pids.clone());
         drain_net(&net_rx, &mut gaps);
-        detect_into(&observed, &mut alerted, &mut delivery);
+        detect_into(&observed, &store, &mut alerted, &mut delivery);
         if let Some(server) = &ipc {
             server.set_status(live_status(
                 &files, &process, &configs, &net, &gaps, &posture,
@@ -637,9 +637,11 @@ fn serve_connection(
 /// `detect::run` re-reports every firing on each tick, so an incident already spooled is skipped
 /// by its id: the next tick must not repeat an alert the delivery loop has not sent yet, while a
 /// second firing of the same rule (another file, another key, minutes later) is a new incident
-/// and must be spooled (T-150).
+/// and must be spooled (T-150). A new incident is also written to the store's `incidents` table
+/// under the same id, so the timeline outlives the evidence rows (T-163).
 fn detect_into(
     events: &[Value],
+    store: &Store,
     alerted: &mut HashSet<String>,
     delivery: &mut DeliveryLoop<SinkSet>,
 ) {
@@ -651,6 +653,19 @@ fn detect_into(
         let envelope = envelope_from(&finding, events);
         match delivery.manager.spool.enqueue(envelope) {
             Ok(()) => {
+                let incident = Incident {
+                    incident_id: incident_id.clone(),
+                    rule: finding.rule.clone(),
+                    tier: finding.tier.clone(),
+                    severity: finding.severity.clone(),
+                    score: finding.score,
+                    title: finding.title.clone(),
+                    evidence: finding.evidence.clone(),
+                    created_ts: now_ts(),
+                };
+                if let Err(error) = store.record_incident(&incident) {
+                    eprintln!("agenthoundd: incident {incident_id} was not stored: {error}");
+                }
                 alerted.insert(incident_id);
             }
             Err(error) => {

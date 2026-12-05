@@ -95,6 +95,23 @@ pub struct Triage {
     pub snoozed_until: Option<i64>,
 }
 
+/// One stored finding: the incident as it was when the rule fired (T-163).
+///
+/// ARCHITECTURE §8 keeps derived `incidents` for 90 days. The row exists so the alert and the
+/// timeline share one id, and so an incident outlives the evidence rows a cap eviction removes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Incident {
+    pub incident_id: String,
+    pub rule: String,
+    pub tier: String,
+    pub severity: String,
+    pub score: i64,
+    pub title: String,
+    /// Event ids, in the order the rule cited them.
+    pub evidence: Vec<String>,
+    pub created_ts: String,
+}
+
 pub struct Store {
     path: PathBuf,
     conn: Mutex<Connection>,
@@ -163,6 +180,21 @@ impl Store {
                 incident_id TEXT PRIMARY KEY,\
                 acknowledged INTEGER NOT NULL DEFAULT 0,\
                 snoozed_until INTEGER\
+             );",
+        )?;
+        // A finding is a fact about the past, so the incident is stored when it is spooled
+        // instead of being re-derived from events eviction may remove (T-163). `evidence` is a
+        // JSON array of event ids; `created_ts` is RFC 3339 like every other timestamp.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS incidents (\
+                incident_id TEXT PRIMARY KEY,\
+                rule TEXT NOT NULL,\
+                tier TEXT NOT NULL,\
+                severity TEXT NOT NULL,\
+                score INTEGER NOT NULL,\
+                title TEXT NOT NULL,\
+                evidence TEXT NOT NULL,\
+                created_ts TEXT NOT NULL\
              );",
         )?;
         // The pragma above only takes effect on a new file; an existing store has to
@@ -333,6 +365,63 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))?;
         Ok(n as usize)
+    }
+
+    // ---- incidents (T-163) ----
+
+    /// Record one incident as the daemon spooled it.
+    ///
+    /// The id is the alert envelope's `incident_id`, so a restart that re-detects the same
+    /// firing is the same row rather than a duplicate.
+    pub fn record_incident(&self, incident: &Incident) -> Result<(), StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let evidence = serde_json::to_string(&incident.evidence)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO incidents \
+             (incident_id, rule, tier, severity, score, title, evidence, created_ts) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                incident.incident_id,
+                incident.rule,
+                incident.tier,
+                incident.severity,
+                incident.score,
+                incident.title,
+                evidence,
+                incident.created_ts
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Every stored incident, newest first.
+    ///
+    /// Row order, not `created_ts`: two firings can share a timestamp, and the timeline must
+    /// still show them newest first.
+    pub fn incidents(&self) -> Result<Vec<Incident>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT incident_id, rule, tier, severity, score, title, evidence, created_ts \
+             FROM incidents ORDER BY rowid DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let evidence: String = row.get(6)?;
+            Ok(Incident {
+                incident_id: row.get(0)?,
+                rule: row.get(1)?,
+                tier: row.get(2)?,
+                severity: row.get(3)?,
+                score: row.get(4)?,
+                title: row.get(5)?,
+                evidence: serde_json::from_str(&evidence).unwrap_or_default(),
+                created_ts: row.get(7)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     /// Main DB file, without the WAL companions.

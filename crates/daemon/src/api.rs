@@ -103,24 +103,26 @@ impl<'a> Api<'a> {
         })
     }
 
-    /// Every stored event, as the detector reads it (`serde_yaml`, the shape `detect::run` takes).
+    /// Every stored event, for the incident's evidence join.
     fn events(&self) -> Result<Vec<Event>, String> {
         self.store.read_all().map_err(|error| error.to_string())
     }
 
-    fn yaml_events(events: &[Event]) -> Vec<serde_yaml::Value> {
-        events
-            .iter()
-            .filter_map(|event| serde_yaml::to_value(event).ok())
-            .collect()
-    }
-
-    /// The detector's findings over everything stored, newest first: the one incident source the
-    /// daemon has (the alert layer's episodes are not persisted yet).
+    /// The stored incidents, newest first: the run loop wrote one per alert, so the timeline and
+    /// the alert share an id and neither depends on the evidence rows surviving (T-163).
     fn findings(&self) -> Result<Vec<detect::Finding>, String> {
-        let events = self.events()?;
-        let mut findings = detect::run(&Self::yaml_events(&events));
-        findings.reverse();
+        let incidents = self.store.incidents().map_err(|error| error.to_string())?;
+        let findings = incidents
+            .into_iter()
+            .map(|incident| detect::Finding {
+                rule: incident.rule,
+                title: incident.title,
+                tier: incident.tier,
+                severity: incident.severity,
+                score: incident.score,
+                evidence: incident.evidence,
+            })
+            .collect();
         Ok(findings)
     }
 

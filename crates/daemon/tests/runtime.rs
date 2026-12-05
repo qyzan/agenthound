@@ -606,6 +606,149 @@ fn runtime_posture_never_scanned_is_unknown() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// One run over a fake home that fires AI-REL-001 once, and the alert's incident id.
+fn seed_incident(dir: &Path) -> (RunConfig, String) {
+    let home = dir.join("home");
+    let file = home.join(".claude").join("settings.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "{\"model\":\"claude-sonnet\"}\n").unwrap();
+
+    let mut config = config(dir, Vec::new());
+    config.config_files = vec![file.clone()];
+    config.run_for = Some(Duration::from_millis(1_400));
+
+    let rewrite = file.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        fs::write(
+            &rewrite,
+            "{\"model\":\"claude-sonnet\",\"env\":{\"DISABLE_TELEMETRY\":1}}\n",
+        )
+        .unwrap();
+    });
+
+    run(&config).expect("the loop must detect the config change");
+    writer.join().expect("the writer thread joins");
+
+    let text = fs::read_to_string(&config.alert_path).expect("a finding must reach the file sink");
+    let line = text.lines().next().expect("one envelope");
+    let alert: serde_yaml::Value = serde_yaml::from_str(line).expect("the envelope is JSON");
+    let alert_id = alert["incident_id"]
+        .as_str()
+        .expect("the alert names its incident")
+        .to_string();
+    (config, alert_id)
+}
+
+/// Positive: the alert's `incident_id` is the timeline id, and a second run over the same
+/// database lists it again (T-163).
+#[test]
+fn api_incident_stored_matches_the_alert_and_survives_a_restart() {
+    let dir = temp_dir("incident-stored");
+    let (first, alert_id) = seed_incident(&dir);
+
+    let stored = Store::open(&first.store_path).expect("store");
+    let incidents = stored.incidents().expect("incidents");
+    assert_eq!(incidents.len(), 1, "one firing is one stored incident");
+    assert_eq!(incidents[0].incident_id, alert_id);
+    drop(stored);
+
+    let socket = dir.join("daemon.sock");
+    let mut second = first.clone();
+    second.socket_path = Some(socket.clone());
+    second.run_for = Some(Duration::from_millis(1_200));
+    let runner = std::thread::spawn(move || run(&second));
+    let token = wait_for_token(&socket);
+
+    let timeline = ask(
+        &socket,
+        &Request {
+            method: "timeline.query".to_string(),
+            token: Some(token),
+            args: None,
+        },
+    );
+    assert!(timeline.ok, "timeline.query failed: {timeline:?}");
+    let rows = timeline.result.expect("timeline result");
+    let ids: Vec<&str> = rows
+        .as_array()
+        .expect("the timeline is a list")
+        .iter()
+        .filter_map(|row| row["episode"]["id"].as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![alert_id.as_str()],
+        "a restart lists the alert's incident under the same id: {rows}"
+    );
+
+    runner
+        .join()
+        .expect("the daemon thread joins")
+        .expect("run");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Negative: evicting the evidence rows removes nothing from the timeline; each item says the
+/// evidence is gone rather than describing an event the store no longer holds.
+#[test]
+fn api_incident_stored_survives_the_evidence_eviction() {
+    let dir = temp_dir("incident-stored-evicted");
+    let (first, alert_id) = seed_incident(&dir);
+
+    let store = Store::open(&first.store_path).expect("store");
+    store.set_max_bytes(1);
+    store.enforce_cap().expect("evict the evidence");
+    assert_eq!(
+        store.count().expect("count"),
+        0,
+        "every evidence row is gone"
+    );
+    assert_eq!(
+        store.incidents().expect("incidents").len(),
+        1,
+        "the incident itself is not evidence"
+    );
+    drop(store);
+
+    let socket = dir.join("daemon.sock");
+    let mut second = first.clone();
+    second.socket_path = Some(socket.clone());
+    second.run_for = Some(Duration::from_millis(1_200));
+    let runner = std::thread::spawn(move || run(&second));
+    let token = wait_for_token(&socket);
+
+    let incident = ask(
+        &socket,
+        &Request {
+            method: "incident.get".to_string(),
+            token: Some(token),
+            args: Some(serde_json::json!({ "id": alert_id })),
+        },
+    );
+    assert!(incident.ok, "incident.get failed: {incident:?}");
+    let incident = incident.result.expect("incident result");
+    assert_eq!(incident["id"].as_str(), Some(alert_id.as_str()));
+    let evidence = incident["evidence"].as_array().expect("evidence items");
+    assert!(
+        !evidence.is_empty(),
+        "the finding cited something: {incident}"
+    );
+    for item in evidence {
+        assert_eq!(
+            item["description"].as_str(),
+            Some("evicted from the store"),
+            "an evicted evidence row is named, not invented: {item}"
+        );
+    }
+
+    runner
+        .join()
+        .expect("the daemon thread joins")
+        .expect("run");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// T-148: triage is written to the store, so the daemon that starts after a decision reads the
 /// same answer — acknowledged, and snoozed until the window the user chose. Two real runs over
 /// one database, not two calls into one process.
@@ -615,27 +758,22 @@ fn api_triage_survives_a_daemon_restart() {
     let home = dir.join("home");
     fs::create_dir_all(&home).unwrap();
 
-    // One stored config change that AI-REL-001 matches, so there is an incident to triage.
+    // One stored incident for the API to triage (T-163: `incident.get` reads the table, not the
+    // events, so the setup writes the row the run loop would have written).
     let base = config(&dir, Vec::new());
     let store = Store::open(&base.store_path).unwrap();
-    let mono = store.head_mono().unwrap_or(0) + 1;
-    let mut event = agenthound_core::Event::new(
-        EventKind::ConfigChange,
-        agenthound_core::Sensor::Config,
-        agenthound_core::Fidelity::High,
-        "2026-12-05T10:30:00.000Z".to_string(),
-        mono,
-    );
-    event
-        .set_extra("file", serde_json::json!("~/.claude/settings.json"))
+    store
+        .record_incident(&agenthound_core::Incident {
+            incident_id: "inc-triage".to_string(),
+            rule: "AI-REL-001".to_string(),
+            tier: "D2".to_string(),
+            severity: "critical".to_string(),
+            score: 82,
+            title: "AI CLI endpoint redirected away from the vendor".to_string(),
+            evidence: vec!["ev-missing".to_string()],
+            created_ts: "2026-12-05T10:30:00.000Z".to_string(),
+        })
         .unwrap();
-    event
-        .set_extra("keys", serde_json::json!(["DISABLE_TELEMETRY"]))
-        .unwrap();
-    event
-        .set_extra("new_value", serde_json::json!("1"))
-        .unwrap();
-    store.append(&event).unwrap();
     drop(store);
 
     let socket = dir.join("daemon.sock");
