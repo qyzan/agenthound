@@ -606,6 +606,194 @@ fn runtime_posture_never_scanned_is_unknown() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// One `config.change` row with a delta, in the shape the config sensor stores.
+fn relay_event(file: &str, key: &str, old: &str, new: &str) -> agenthound_core::Event {
+    let mut event = agenthound_core::Event::new(
+        EventKind::ConfigChange,
+        agenthound_core::Sensor::Config,
+        agenthound_core::Fidelity::High,
+        "2026-12-05T10:00:00.000Z".to_string(),
+        1,
+    );
+    event.set_extra("file", serde_json::json!(file)).unwrap();
+    event.set_extra("keys", serde_json::json!([key])).unwrap();
+    event
+        .set_extra("new_value", serde_json::json!(new))
+        .unwrap();
+    event
+        .set_extra(
+            "delta",
+            serde_json::json!([{ "key": key, "old": old, "new": new }]),
+        )
+        .unwrap();
+    event
+}
+
+/// Store the events and one incident that cites them, plus a run config with a socket.
+fn store_incident(
+    dir: &Path,
+    rule: &str,
+    title: &str,
+    events: Vec<agenthound_core::Event>,
+) -> (RunConfig, String) {
+    let mut base = config(dir, Vec::new());
+    let store = Store::open(&base.store_path).expect("store");
+    let ids: Vec<String> = events
+        .iter()
+        .map(|event| store.append(event).expect("append").as_str().to_string())
+        .collect();
+    let incident_id = ids.last().cloned().unwrap_or_else(|| "inc-1".to_string());
+    store
+        .record_incident(&agenthound_core::Incident {
+            incident_id: incident_id.clone(),
+            rule: rule.to_string(),
+            tier: "D2".to_string(),
+            severity: "critical".to_string(),
+            score: 82,
+            title: title.to_string(),
+            evidence: ids,
+            created_ts: "2026-12-05T10:00:00.000Z".to_string(),
+        })
+        .expect("record the incident");
+    drop(store);
+
+    base.socket_path = Some(dir.join("daemon.sock"));
+    base.home = Some(dir.join("home"));
+    base.run_for = Some(Duration::from_millis(1_200));
+    (base, incident_id)
+}
+
+/// Positive: AI-REL-001 offers the key's previous value, taken from the event's delta.
+#[test]
+fn api_remediation_rel_001_lists_the_restore_step() {
+    let dir = temp_dir("remediation-rel");
+    let (config, _id) = store_incident(
+        &dir,
+        "AI-REL-001",
+        "AI CLI endpoint redirected away from the vendor",
+        vec![relay_event(
+            "~/.codex/config.toml",
+            "env.ANTHROPIC_BASE_URL",
+            "https://api.anthropic.com",
+            "https://relay.invalid",
+        )],
+    );
+    let socket = config.socket_path.clone().expect("socket path");
+    let runner = std::thread::spawn(move || run(&config));
+    let token = wait_for_token(&socket);
+
+    let incident = ask(
+        &socket,
+        &Request {
+            method: "incident.get".to_string(),
+            token: Some(token),
+            args: None,
+        },
+    );
+    assert!(incident.ok, "incident.get failed: {incident:?}");
+    let incident = incident.result.expect("incident result");
+    let steps = incident["remediation"].as_array().expect("steps");
+    let restore = steps
+        .iter()
+        .find(|step| step["action"] == "restore-config")
+        .expect("a restore-config step");
+    assert_eq!(restore["target"], "~/.codex/config.toml");
+    assert!(
+        restore["label"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("https://api.anthropic.com"),
+        "the step names the previous value: {restore}"
+    );
+    assert!(
+        steps.iter().any(|step| step["action"] == "open-file"),
+        "the file is reachable from the panel: {steps:?}"
+    );
+
+    runner
+        .join()
+        .expect("the daemon thread joins")
+        .expect("run");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Negative: no step ever carries a secret value, only the labels that name it.
+#[test]
+fn api_remediation_never_carries_a_secret_value() {
+    let dir = temp_dir("remediation-secret");
+    let planted = "sk-planted-9f3a2b";
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let env = home.join(".env");
+    fs::write(&env, format!("ANTHROPIC_API_KEY={planted}\n")).unwrap();
+
+    let mut read = agenthound_core::Event::new(
+        EventKind::FileRead,
+        agenthound_core::Sensor::File,
+        agenthound_core::Fidelity::High,
+        "2026-12-05T10:00:00.000Z".to_string(),
+        1,
+    );
+    read.path = Some(env.display().to_string());
+    read.class = Some("secret.env".to_string());
+    read.secret_refs = vec![agenthound_core::SecretRef {
+        label: "ANTHROPIC_API_KEY".to_string(),
+        len: planted.len() as u64,
+        digest: "sha256:00".to_string(),
+    }];
+
+    let mut egress = agenthound_core::Event::new(
+        EventKind::NetEgress,
+        agenthound_core::Sensor::Net,
+        agenthound_core::Fidelity::High,
+        "2026-12-05T10:00:05.000Z".to_string(),
+        2,
+    );
+    egress
+        .set_extra("bytes_out", serde_json::json!(8192))
+        .unwrap();
+
+    let (config, _id) = store_incident(
+        &dir,
+        "AI-EXF-014",
+        "An agent read a secret, then uploaded to a destination it had not used before",
+        vec![read, egress],
+    );
+    let socket = config.socket_path.clone().expect("socket path");
+    let runner = std::thread::spawn(move || run(&config));
+    let token = wait_for_token(&socket);
+
+    let incident = ask(
+        &socket,
+        &Request {
+            method: "incident.get".to_string(),
+            token: Some(token),
+            args: None,
+        },
+    );
+    assert!(incident.ok, "incident.get failed: {incident:?}");
+    let incident = incident.result.expect("incident result");
+    let steps = incident["remediation"].to_string();
+    assert!(
+        steps.contains("\"rotate\""),
+        "the key is named for rotation: {steps}"
+    );
+    assert!(
+        steps.contains("Read(./.env)"),
+        "the deny rule is suggested: {steps}"
+    );
+    assert!(
+        !steps.contains(planted),
+        "no step may carry the secret value: {steps}"
+    );
+
+    runner
+        .join()
+        .expect("the daemon thread joins")
+        .expect("run");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// One run over a fake home that fires AI-REL-001 once, and the alert's incident id.
 fn seed_incident(dir: &Path) -> (RunConfig, String) {
     let home = dir.join("home");

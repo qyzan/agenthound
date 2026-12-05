@@ -351,13 +351,101 @@ impl Api<'_> {
                 "do_next": "Review the evidence; the shipped rules carry no remediation steps yet.",
             },
             "evidence": evidence,
-            // §2.4's remediation list is rule data (§7 "do next"), and the shipped rules have
-            // none: an empty list is the honest answer, not a fabricated step.
-            "remediation": [],
+            "remediation": remediation_steps(finding, &by_id),
             "acknowledged": triage.acknowledged,
             "snoozed_until": triage.snoozed_until,
         })
     }
+}
+
+/// §2.4's remediation checklist, as data the window renders.
+///
+/// A step describes an action and never runs it (ADR-0004), and it carries labels and paths —
+/// never a secret value (§6, T-174). A rule with nothing concrete to say gets an empty list.
+fn remediation_steps(finding: &detect::Finding, by_id: &BTreeMap<String, &Event>) -> Vec<Value> {
+    let events: Vec<&Event> = finding
+        .evidence
+        .iter()
+        .filter_map(|id| by_id.get(id).copied())
+        .collect();
+    match finding.rule.as_str() {
+        "AI-REL-001" => restore_steps(&events),
+        "AI-EXF-014" => rotate_steps(&events),
+        _ => Vec::new(),
+    }
+}
+
+/// AI-REL-001: put the one key back the way it was, from the event's own delta.
+fn restore_steps(events: &[&Event]) -> Vec<Value> {
+    for event in events {
+        let Some(delta) = event.extras.get("delta").and_then(Value::as_array) else {
+            continue;
+        };
+        let Some(first) = delta.first() else {
+            continue;
+        };
+        let key = first.get("key").and_then(Value::as_str).unwrap_or("-");
+        let old = first.get("old").and_then(Value::as_str).unwrap_or_default();
+        let target = event
+            .extras
+            .get("file")
+            .and_then(Value::as_str)
+            .or(event.path.as_deref())
+            .unwrap_or("-")
+            .to_string();
+        let label = if old.is_empty() {
+            format!("Remove {key}, which was not set before this change")
+        } else {
+            format!("Restore {key} to {old}")
+        };
+        return vec![
+            json!({ "action": "restore-config", "label": label, "target": target }),
+            json!({
+                "action": "open-file",
+                "label": format!("Open {target} to review the change"),
+                "target": target,
+            }),
+        ];
+    }
+    Vec::new()
+}
+
+/// AI-EXF-014: rotate the keys the read named, by label; then close the door that let it in.
+fn rotate_steps(events: &[&Event]) -> Vec<Value> {
+    let mut steps = Vec::new();
+    let mut named: Vec<String> = Vec::new();
+    for event in events {
+        for secret in &event.secret_refs {
+            if named.contains(&secret.label) {
+                continue;
+            }
+            named.push(secret.label.clone());
+            steps.push(json!({
+                "action": "rotate",
+                "label": format!("Rotate {}", secret.label),
+                "target": secret.label,
+            }));
+        }
+    }
+    if steps.is_empty() {
+        // Nothing parsed a key name: name the file the read came from, still not its contents.
+        let path = events
+            .iter()
+            .filter_map(|event| event.path.as_deref())
+            .find(|path| path.contains(".env"))
+            .unwrap_or("-");
+        steps.push(json!({
+            "action": "rotate",
+            "label": format!("Rotate the keys in {path}"),
+            "target": path,
+        }));
+    }
+    steps.push(json!({
+        "action": "remove-config",
+        "label": "Add Read(./.env) to permissions.deny so Claude Code cannot read the file",
+        "target": "~/.claude/settings.json",
+    }));
+    steps
 }
 
 /// The incident id the alert envelope also uses: the last evidence id.

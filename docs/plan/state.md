@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.7 audit findings + M8 redesign open · **Updated:** 2026-12-05 (T-164 done, now T-154; board 110/128)
+**Milestone:** M6.7 audit findings + M8 redesign open · **Updated:** 2026-12-05 (T-174 done, now T-154; board 111/128)
 
 ## Now
 
@@ -24,11 +24,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-174 | api: AI-REL-001 and AI-EXF-014 answer real remediation steps | 2026-12-05 |
 | T-164 | daemon: a snooze window hides the incident from the badge and stops the re-alert | 2026-12-05 |
 | T-163 | store/daemon: incidents are stored rows, so a restart and an eviction keep them | 2026-12-05 |
 | T-153 | alert: `minimal` replaces a path subject with its class in every remote render | 2026-12-05 |
 | T-152 | alert: the envelope's severity, confidence and privacy serialize lower case | 2026-12-05 |
-| T-162 | sensors: filling an empty table is one change, not an addition plus a removal | 2026-12-05 |
 
 ## Facts a resuming agent needs
 
