@@ -130,7 +130,7 @@ fn fixtures_ai_can_002() {
 ///
 /// The rules this card's log entry names as not built yet: their fixtures exist, their detector
 /// does not, and until one lands they are reported as pending here rather than skipped.
-const NOT_BUILT_YET: [&str; 2] = ["AI-CAN-001", "AI-CAN-002"];
+const NOT_BUILT_YET: [&str; 1] = ["AI-CAN-002"];
 
 /// Positive: every fixture of a rule the shipped set carries fires that rule through
 /// `detect::run` — the same `shipped_detectors()` the daemon runs — at its expected tier and
@@ -186,7 +186,23 @@ fn fixtures_run_through_the_shipped_detectors() {
         let (mut positives, mut negatives) = (0usize, 0usize);
         for path in &files {
             let fixture = Fixture::load(path).expect("load fixture");
+            if fixture.schema != "agenthound.fixture/v1" {
+                // The registry a rule's cases share (`canaries.json`): data, not a case.
+                continue;
+            }
             let case = fixture.case.clone().expect("a fixture names its case");
+            // §3.5: the canary rule matches this install's markers, so a case names the
+            // registry file it planted them in.
+            let canaries = match fixture.canaries.as_ref().and_then(|value| value.as_str()) {
+                Some(name) => {
+                    let text = std::fs::read_to_string(dir.join(name))
+                        .expect("a fixture's canaries file is next to it");
+                    let document: serde_json::Value =
+                        serde_json::from_str(&text).expect("the registry parses");
+                    detect::CanaryRegistry::from_json(&document)
+                }
+                None => detect::CanaryRegistry::new(),
+            };
             let expect = fixture
                 .expect
                 .as_ref()
@@ -196,7 +212,7 @@ fn fixtures_run_through_the_shipped_detectors() {
                 .iter()
                 .map(|event| serde_yaml::to_value(event).expect("event to yaml"))
                 .collect();
-            let findings = detect::run(&events);
+            let findings = detect::run_with(&events, &canaries);
             let stem = path
                 .file_stem()
                 .and_then(|stem| stem.to_str())
@@ -230,10 +246,25 @@ fn fixtures_run_through_the_shipped_detectors() {
                 }
             } else if stem.starts_with("negative-") {
                 negatives += 1;
+                // A negative case may still expect *another* rule — a read that is not a canary
+                // hit is AI-EXF-014 (§3.5) — but never the rule it is negative for.
                 assert!(
-                    expect.findings.is_empty(),
-                    "{case}: a negative case has to expect no finding"
+                    !expect.findings.iter().any(|wanted| wanted.rule == rule),
+                    "{case}: a negative case cannot expect its own rule"
                 );
+                for wanted in &expect.findings {
+                    assert!(
+                        findings.iter().any(|finding| {
+                            finding.rule == wanted.rule
+                                && finding.tier == wanted.tier
+                                && finding.score == wanted.score
+                        }),
+                        "{case}: expected {} at {} score {}, got {findings:?}",
+                        wanted.rule,
+                        wanted.tier,
+                        wanted.score
+                    );
+                }
                 assert!(
                     !findings.iter().any(|finding| finding.rule == rule),
                     "{case}: {rule} has a detector, so its negative case must stay silent: {findings:?}"

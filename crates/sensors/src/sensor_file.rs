@@ -422,6 +422,9 @@ pub const CLASS_SSH: &str = "secret.ssh";
 pub const CLASS_ENV: &str = "secret.env";
 pub const CLASS_CREDENTIALS: &str = "agent.credentials";
 
+/// A planted decoy (§3.5): the file holds the marker, and a read of it is intent, not a leak.
+pub const CLASS_CANARY: &str = "canary.decoy";
+
 /// One read of a secret path, as the watcher saw it. There is no pid: inotify reports the
 /// path, not who opened it, which is why the row says `reader: session` (T-203).
 #[derive(Clone, Debug)]
@@ -520,6 +523,19 @@ impl SensorSecrets {
             tid: Arc::new(AtomicI32::new(0)),
             // A `cat` is one open and one read; the second lands inside this window.
             interval_ms: 1_000,
+        }
+    }
+
+    /// Watch the decoy files the canary sensor planted (T-213). They are ordinary files an
+    /// agent may open, so they go through the same read watcher rather than a second one; the
+    /// class is what tells the daemon this read is a `canary.touch`, not a secret leak.
+    pub fn watch_decoys(&mut self, decoys: &[PathBuf]) {
+        for decoy in decoys {
+            self.roots.push(SecretRoot {
+                path: decoy.clone(),
+                kind: RootKind::File,
+                class: CLASS_CANARY,
+            });
         }
     }
 
@@ -644,6 +660,14 @@ fn is_access(kind: &notify::EventKind) -> bool {
 
 /// The class a read of `path` carries, or `None` when it is outside every watched root.
 fn class_of(roots: &[SecretRoot], path: &Path) -> Option<&'static str> {
+    // A planted decoy is an exact file root whatever it is called: `.env.decoy` is one, and
+    // §3.5's read of it is a `canary.touch`, not a secret-dir `.env` (T-213).
+    if let Some(root) = roots
+        .iter()
+        .find(|root| root.kind == RootKind::File && path == root.path)
+    {
+        return Some(root.class);
+    }
     let name = path
         .file_name()
         .and_then(|name| name.to_str())

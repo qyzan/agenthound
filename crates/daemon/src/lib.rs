@@ -334,7 +334,22 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         .clone()
         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
         .unwrap_or_default();
+    // T-213: `canary.tokens` are markers this install plants and watches. With none there is
+    // no registry, no decoy and no read watcher: a canary nobody planted cannot be touched.
+    let canary_base = config
+        .store_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
+    let canaries = plant_canaries(&settings, &secret_home, &canary_base);
     let mut secrets = SensorSecrets::new(&secret_home, &settings.scope.projects, secret_tx);
+    secrets.watch_decoys(
+        &canaries
+            .decoys
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>(),
+    );
     secrets.set_notify(wake_tx.clone());
     secrets.start();
     let mut session_pids: Vec<u32> = Vec::new();
@@ -373,7 +388,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     let mut appended = 0usize;
     // T-157: detection owns the only history it needs (`Detection`'s window), so each tick holds
     // nothing but the rows that tick appended.
-    let mut detection = Detection::new();
+    let mut detection = Detection::new_with(canaries.registry.clone());
     let mut alerted: HashSet<String> = HashSet::new();
     loop {
         let mut tick_rows: Vec<Value> = Vec::new();
@@ -397,6 +412,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             ipc.as_ref(),
             &mut session,
             &secret_home,
+            &canaries,
         )?;
         // §6.4's second opener: a `hook.tool_use` that arrived over the socket opens a session
         // without a pid, so a tool call reported by a hook makes the next seconds warm.
@@ -2059,9 +2075,26 @@ fn drain_secret_reads(
     ipc: Option<&IpcServer>,
     session: &mut Session,
     home: &Path,
+    canaries: &Canaries,
 ) -> Result<usize, RuntimeError> {
     let mut appended = 0;
     while let Ok(read) = rx.try_recv() {
+        // T-213: a planted decoy was read. §3.5 — the read is intent, not a leak: the row names
+        // the marker and the channel, never the marker's value, and nothing is scored for it.
+        if read.class == sensors::CLASS_CANARY {
+            for (_, canary_id) in canaries
+                .decoys
+                .iter()
+                .filter(|(path, _)| *path == read.path)
+            {
+                let id = store
+                    .append(&canary_touch_event(canary_id))
+                    .map_err(|error| RuntimeError::Append { error })?;
+                record_stored(store, ipc, &id, observed)?;
+                appended += 1;
+            }
+            continue;
+        }
         if !session.is_warm(Instant::now()) {
             // T-211: an agent's own login, read with no session open. inotify names no reader,
             // so the row is the path and the class — which is exactly AI-CRED-002's shape: no
@@ -2097,6 +2130,128 @@ fn drain_secret_reads(
         }
     }
     Ok(appended)
+}
+
+/// §1.1's `canary.touch` for a planted decoy: which marker, where it was seen and through which
+/// channel. Never the value (ADR-0002), and no pid: inotify names no reader.
+fn canary_touch_event(canary_id: &str) -> Event {
+    let mut row = Event::new(
+        EventKind::CanaryTouch,
+        Sensor::Canary,
+        Fidelity::Medium,
+        now_ts(),
+        mono_now(),
+    );
+    row.extras.insert(
+        "canary_id".to_string(),
+        serde_json::Value::String(canary_id.to_string()),
+    );
+    row.extras.insert(
+        "where".to_string(),
+        serde_json::Value::String("file.read".to_string()),
+    );
+    row.extras.insert(
+        "channel".to_string(),
+        serde_json::Value::String("file".to_string()),
+    );
+    row
+}
+
+/// This install's planted markers (T-213): what a hit is matched against, and the decoy paths
+/// whose reads are touches.
+#[derive(Clone, Debug, Default)]
+struct Canaries {
+    registry: detect::CanaryRegistry,
+    /// Decoy file → the token id it carries.
+    decoys: Vec<(PathBuf, String)>,
+}
+
+/// Plant one marker per `canary.tokens` entry and keep the registry that later proves a hit.
+///
+/// A value is minted once and reused from the registry file on the next start, so a marker
+/// planted yesterday still matches today (§3.5: it exists only in the decoy). Nothing is
+/// written and no watcher is asked for when the list is empty.
+fn plant_canaries(settings: &Settings, home: &Path, base: &Path) -> Canaries {
+    if settings.canary.tokens.is_empty() {
+        return Canaries::default();
+    }
+    let registry_path = base.join("canaries.json");
+    let previous = std::fs::read_to_string(&registry_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    let decoy_path = home.join(".env.decoy");
+    let planted_in = folded(home, &decoy_path);
+
+    let mut entries = Vec::new();
+    let mut lines = String::new();
+    for token in &settings.canary.tokens {
+        let known = previous.as_ref().and_then(|document| {
+            document
+                .get("canaries")?
+                .as_array()?
+                .iter()
+                .find(|entry| {
+                    entry.get("id").and_then(serde_json::Value::as_str) == Some(token.id.as_str())
+                })?
+                .get("marker")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        });
+        let marker = known.unwrap_or_else(|| {
+            // A 128-bit label only the decoy and this registry hold (ADR-0002).
+            let minted = agenthound_core::ipc::SessionToken::generate();
+            format!("ahc_{}", &minted.as_str()[..16])
+        });
+        lines.push_str(&format!(
+            "{}={marker}
+",
+            token.label
+        ));
+        entries.push(serde_json::json!({
+            "id": token.id,
+            "label": token.label,
+            "marker": marker,
+            "channel": token.channel,
+            "planted_in": [planted_in],
+            "planted_at": now_ts(),
+        }));
+    }
+    let document = serde_json::json!({
+        "schema": "agenthound.canaries/v1",
+        "canaries": entries,
+    });
+    // `run()` set umask 077 before this: the registry and the decoy are the owner's only.
+    if let Err(error) = std::fs::write(&registry_path, document.to_string()) {
+        eprintln!(
+            "agenthoundd: canary registry at {} was not written: {error}",
+            registry_path.display()
+        );
+    }
+    // The decoy is ours, but a file that already exists is not replaced: it gets the markers it
+    // is missing appended, so a user's own content there is never thrown away.
+    let planted = std::fs::read_to_string(&decoy_path).unwrap_or_default();
+    let missing: String = lines
+        .lines()
+        .filter(|line| !planted.lines().any(|known| known == *line))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    if !missing.is_empty()
+        && let Err(error) = std::fs::write(&decoy_path, format!("{planted}{missing}"))
+    {
+        eprintln!(
+            "agenthoundd: canary decoy at {} was not planted: {error}",
+            decoy_path.display()
+        );
+    }
+    Canaries {
+        registry: detect::CanaryRegistry::from_json(&document),
+        decoys: settings
+            .canary
+            .tokens
+            .iter()
+            .map(|token| (decoy_path.clone(), token.id.clone()))
+            .collect(),
+    }
 }
 
 /// §1.1's `credential.access` with no process behind it (T-211): the read happened while no
@@ -2446,8 +2601,14 @@ impl Default for Detection {
 
 impl Detection {
     pub fn new() -> Self {
+        Self::new_with(detect::CanaryRegistry::new())
+    }
+
+    /// The same set, with this install's markers: with none, the D1 canary rule cannot be
+    /// certain and stays silent (§3.5).
+    pub fn new_with(canaries: detect::CanaryRegistry) -> Self {
         Self {
-            detectors: detect::shipped_detectors(),
+            detectors: detect::shipped_detectors_with(&canaries),
             window: Vec::new(),
             last_fed: 0,
         }
@@ -3217,7 +3378,8 @@ mod tests {
                 &mut Vec::new(),
                 None,
                 &mut cold,
-                Path::new("/home/nobody")
+                Path::new("/home/nobody"),
+                &Canaries::default()
             )
             .unwrap(),
             0,
@@ -3237,7 +3399,8 @@ mod tests {
                 &mut rows,
                 None,
                 &mut warm,
-                Path::new("/home/nobody")
+                Path::new("/home/nobody"),
+                &Canaries::default()
             )
             .unwrap(),
             1

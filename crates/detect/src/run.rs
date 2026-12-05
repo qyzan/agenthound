@@ -1,22 +1,24 @@
 //! The detection entry point: an event stream in, findings out.
 //!
-//! The shipped set is seven detectors (`crate::rules`, ADR-0008), fed every stored event in
+//! The shipped set is eight detectors (`crate::rules`, ADR-0008), fed every stored event in
 //! stream order. Every firing is its own finding (T-150): merging firings of one rule would
 //! hand the alert layer one incident whose evidence keeps growing, and a second relay in
 //! another file would reuse the first incident's id (`detection-spec.md` §6).
 
 use serde_yaml::Value;
 
+use crate::canary::CanaryRegistry;
 use crate::rules::{
-    AgentEgress, ConfigRelay, CredentialRelay, CredentialStranger, Detector, PostinstallHarvest,
-    SecretThenEgress, VolumeUpload,
+    AgentEgress, CanaryEgress, ConfigRelay, CredentialRelay, CredentialStranger, Detector,
+    PostinstallHarvest, SecretThenEgress, VolumeUpload,
 };
 
 /// The shipped rule data (`rules/detection/*.toml`).
 ///
 /// Embedded rather than read from disk: the daemon has no rule-bundle path yet
 /// (`detection-spec.md` §8 step 6), so the four v0.1 rules travel with the code that ships them.
-const SHIPPED_DATA: [&str; 7] = [
+const SHIPPED_DATA: [&str; 8] = [
+    include_str!("../../../rules/detection/AI-CAN-001.toml"),
     include_str!("../../../rules/detection/AI-CRED-002.toml"),
     include_str!("../../../rules/detection/AI-EXF-014.toml"),
     include_str!("../../../rules/detection/AI-EXF-020.toml"),
@@ -29,14 +31,20 @@ const SHIPPED_DATA: [&str; 7] = [
 /// The shipped detector set. A rule whose data does not parse is a build defect, not a runtime
 /// condition: `cargo test -p detect` parses the same text.
 pub fn shipped_detectors() -> Vec<Box<dyn Detector>> {
+    shipped_detectors_with(&CanaryRegistry::new())
+}
+
+/// The same set, with this install's planted markers handed to the one rule that reads them.
+pub fn shipped_detectors_with(canaries: &CanaryRegistry) -> Vec<Box<dyn Detector>> {
     vec![
-        Box::new(parse_data::<CredentialStranger>(SHIPPED_DATA[0])),
-        Box::new(parse_data::<SecretThenEgress>(SHIPPED_DATA[1])),
-        Box::new(parse_data::<VolumeUpload>(SHIPPED_DATA[2])),
-        Box::new(parse_data::<AgentEgress>(SHIPPED_DATA[3])),
-        Box::new(parse_data::<ConfigRelay>(SHIPPED_DATA[4])),
-        Box::new(parse_data::<CredentialRelay>(SHIPPED_DATA[5])),
-        Box::new(parse_data::<PostinstallHarvest>(SHIPPED_DATA[6])),
+        Box::new(parse_data::<CanaryEgress>(SHIPPED_DATA[0]).with_canaries(canaries.clone())),
+        Box::new(parse_data::<CredentialStranger>(SHIPPED_DATA[1])),
+        Box::new(parse_data::<SecretThenEgress>(SHIPPED_DATA[2])),
+        Box::new(parse_data::<VolumeUpload>(SHIPPED_DATA[3])),
+        Box::new(parse_data::<AgentEgress>(SHIPPED_DATA[4])),
+        Box::new(parse_data::<ConfigRelay>(SHIPPED_DATA[5])),
+        Box::new(parse_data::<CredentialRelay>(SHIPPED_DATA[6])),
+        Box::new(parse_data::<PostinstallHarvest>(SHIPPED_DATA[7])),
     ]
 }
 
@@ -65,7 +73,13 @@ pub struct Finding {
 /// Two firings of the same rule are two findings: their evidence is what made each one fire, so
 /// the alert layer can key an incident on it without a later firing rewriting the earlier id.
 pub fn run(events: &[Value]) -> Vec<Finding> {
-    let mut detectors = shipped_detectors();
+    run_with(events, &CanaryRegistry::new())
+}
+
+/// The same run, with this install's markers: no registry, no D1 canary finding — a rule that
+/// cannot be certain must not claim certainty (§3.5).
+pub fn run_with(events: &[Value], canaries: &CanaryRegistry) -> Vec<Finding> {
+    let mut detectors = shipped_detectors_with(canaries);
     let mut findings: Vec<Finding> = Vec::new();
 
     for event in events {

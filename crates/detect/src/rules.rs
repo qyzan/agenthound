@@ -292,6 +292,79 @@ impl Detector for VolumeUpload {
 }
 
 // ---------------------------------------------------------------------------
+// AI-CAN-001 — the marker seen where it proves egress (§3.5)
+// ---------------------------------------------------------------------------
+
+/// §3.5's D1 rule: the marker observed in a name or in plaintext, which is the only observation
+/// that *proves* egress. A file read is intent, not a leak, so nothing here fires on `file.read`
+/// or on `canary.touch` with `channel: file` — that row raises the session and arms this rule.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CanaryEgress {
+    meta: RuleMeta,
+    /// §3.5's gates are gates, not field reads: with no name visibility a name proves nothing,
+    /// and with no plaintext visibility a body cannot be claimed.
+    name_visibility: bool,
+    plaintext_visibility: bool,
+    /// What this install planted; empty means no marker can be certain.
+    #[serde(skip)]
+    canaries: crate::canary::CanaryRegistry,
+}
+
+impl CanaryEgress {
+    /// Hand the rule this install's markers (the daemon's registry file, the fixture's
+    /// `canaries.json`).
+    pub fn with_canaries(mut self, canaries: crate::canary::CanaryRegistry) -> Self {
+        self.canaries = canaries;
+        self
+    }
+
+    /// The first marker a plaintext-capable sensor reported on this row, by id.
+    fn payload_marker(&self, event: &Value) -> Option<String> {
+        event
+            .get("markers")?
+            .as_sequence()?
+            .iter()
+            .find_map(|marker| {
+                if marker.get("kind").and_then(scalar_text).as_deref() != Some("canary") {
+                    return None;
+                }
+                let id = marker.get("canary_id").and_then(scalar_text)?;
+                self.canaries.knows(&id).then_some(id)
+            })
+    }
+}
+
+impl Detector for CanaryEgress {
+    fn id(&self) -> &str {
+        &self.meta.id
+    }
+
+    fn feed(&mut self, event: &Value) -> Option<Finding> {
+        if self.canaries.is_empty() {
+            return None;
+        }
+        let hit = match text(event, "kind")? {
+            "dns.query" if self.name_visibility => self.canaries.carries(text(event, "name")?),
+            "net.connect" if self.name_visibility => self.canaries.carries(text(event, "dst.sni")?),
+            // A body's bytes are only ever visible to a sensor that says so: the gate is the
+            // sensor's own report, never an assumption from the profile (§3.5).
+            "net.egress"
+                if self.plaintext_visibility
+                    && event
+                        .get("plaintext_visible")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false) =>
+            {
+                self.payload_marker(event).is_some()
+            }
+            _ => false,
+        };
+        hit.then(|| self.meta.finding(event_id(event).into_iter().collect()))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // AI-CRED-002 — a process outside the agent read its credentials
 // ---------------------------------------------------------------------------
 

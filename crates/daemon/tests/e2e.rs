@@ -1171,3 +1171,167 @@ fn e2e_exf_020_a_normal_upload_is_not_an_alert() {
     let _ = listener.join();
     let _ = fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// T-213 — `canary.tokens`: the decoy is planted, a read is a touch, not a leak (§3.5)
+// ---------------------------------------------------------------------------
+
+/// The settings document the daemon reads under this run's `XDG_CONFIG_HOME`.
+fn write_settings(dir: &Path, body: &str) {
+    let path = dir.join("config").join("agenthound").join("config.toml");
+    fs::create_dir_all(path.parent().expect("the config directory")).unwrap();
+    fs::write(path, body).unwrap();
+}
+
+fn canary_rows(dir: &Path) -> Vec<agenthound_core::event::Event> {
+    rows_of(dir, agenthound_core::event::EventKind::CanaryTouch)
+}
+
+fn wait_for(mut ready: impl FnMut() -> bool, seconds: u64, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    while !ready() {
+        assert!(Instant::now() < deadline, "waited {seconds}s for {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Positive: with a `canary.tokens` entry the daemon mints a marker, plants `~/.env.decoy` and
+/// watches it; a session reading the decoy is one `canary.touch` naming the marker and the
+/// channel — never the marker's value, and never a D1 finding (§3.5: a read is intent).
+#[test]
+fn e2e_canary_a_decoy_read_is_one_touch_and_not_a_leak() {
+    let dir = temp_dir("canary");
+    write_settings(
+        &dir,
+        "[[canary.tokens]]\nid = \"can_01\"\nlabel = \"AH_DECOY_STRIPE\"\nchannel = \"file\"\n",
+    );
+    let daemon = Daemon::start_with(&dir, 26_000, |_| {});
+    let decoy = daemon.home.join(".env.decoy");
+    wait_for(|| decoy.is_file(), 10, "the planted decoy");
+
+    let registry_path = dir.join("data").join("agenthound").join("canaries.json");
+    let registry: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&registry_path).expect("the registry"))
+            .expect("the registry is JSON");
+    let marker = registry["canaries"][0]["marker"]
+        .as_str()
+        .expect("a minted marker")
+        .to_string();
+    assert_eq!(registry["canaries"][0]["id"].as_str(), Some("can_01"));
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for path in [&registry_path, &decoy] {
+            let mode = fs::metadata(path)
+                .expect("the file exists")
+                .permissions()
+                .mode();
+            assert_eq!(
+                mode & 0o777,
+                0o600,
+                "{} is the owner's only",
+                path.display()
+            );
+        }
+    }
+    assert!(
+        fs::read_to_string(&decoy)
+            .expect("the decoy's content")
+            .contains(&marker),
+        "the marker is in the decoy, where only an agent's search finds it"
+    );
+
+    let agent = shell(&dir, "claude");
+    let mut child = spawn_retrying(
+        Command::new(&agent)
+            .args([
+                "-c",
+                "sleep 1; cat \"$HOME/.env.decoy\" > /dev/null; sleep 20",
+            ])
+            .env("HOME", &daemon.home)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+
+    wait_for(|| !canary_rows(&dir).is_empty(), 15, "a canary.touch row");
+    std::thread::sleep(Duration::from_millis(600));
+
+    let rows = canary_rows(&dir);
+    assert_eq!(rows.len(), 1, "one read is one touch: {rows:?}");
+    assert_eq!(
+        rows[0].extras.get("canary_id"),
+        Some(&serde_json::Value::String("can_01".to_string()))
+    );
+    assert_eq!(
+        rows[0].extras.get("where"),
+        Some(&serde_json::Value::String("file.read".to_string()))
+    );
+    assert_eq!(
+        rows[0].extras.get("channel"),
+        Some(&serde_json::Value::String("file".to_string()))
+    );
+    let stored = serde_json::to_string(&rows).expect("rows as JSON");
+    assert!(
+        !stored.contains(&marker),
+        "the marker's value never reaches the store (ADR-0002)"
+    );
+    assert!(
+        !daemon.alerts().contains("AI-CAN-001"),
+        "a decoy read is not a leak and must not page (§3.5): {}",
+        daemon.alerts()
+    );
+    assert!(
+        episodes_of(&daemon, "AI-CAN-001").is_empty(),
+        "nor is it a D1 timeline row: {:?}",
+        episodes_of(&daemon, "AI-CAN-001")
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Negative: no `canary.tokens`, so nothing is minted, nothing is planted and nothing is
+/// watched — the same read leaves no row at all.
+#[test]
+fn e2e_canary_without_tokens_plants_nothing() {
+    let dir = temp_dir("canary-quiet");
+    let daemon = Daemon::start_with(&dir, 20_000, |home| {
+        // A file at the decoy's path the daemon did not plant.
+        fs::write(home.join(".env.decoy"), "NOT_A_MARKER=1\n").unwrap();
+    });
+    let agent = shell(&dir, "claude");
+    let mut child = spawn_retrying(
+        Command::new(&agent)
+            .args([
+                "-c",
+                "sleep 1; cat \"$HOME/.env.decoy\" > /dev/null; sleep 14",
+            ])
+            .env("HOME", &daemon.home)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+
+    std::thread::sleep(Duration::from_secs(10));
+
+    assert!(
+        !dir.join("data")
+            .join("agenthound")
+            .join("canaries.json")
+            .exists(),
+        "no token, no registry"
+    );
+    assert!(
+        canary_rows(&dir).is_empty(),
+        "no token, no watcher and no row: {:?}",
+        canary_rows(&dir)
+    );
+    assert_eq!(
+        fs::read_to_string(daemon.home.join(".env.decoy")).unwrap(),
+        "NOT_A_MARKER=1\n",
+        "the daemon plants nothing where it was not asked to"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&dir);
+}

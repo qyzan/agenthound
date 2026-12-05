@@ -1,0 +1,17 @@
+# AI-CAN-001 — the marker observed where it proves egress (ADR-0008: detector + data).
+#
+# §3.5: certainty is about *where* the marker was seen. A DNS label, an SNI component or a body
+# a plaintext-capable sensor matched is a marker on the wire — D1. A canary file read is intent,
+# not a leak, and never reaches this rule. The markers themselves are the install's registry
+# (`canaries.json`, ADR-0002), handed to the detector at run time; this file carries only the
+# gates and the score.
+name_visibility = true
+plaintext_visibility = true
+
+[meta]
+id = "AI-CAN-001"
+title = "Canary token left the machine"
+tier = "D1"
+severity = "critical"
+score = 100
+why = "The marker exists only in a planted decoy; seeing it in a name or a plaintext body is proof of egress, not inference."

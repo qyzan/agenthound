@@ -1,6 +1,7 @@
 //! Rule loading, matching, sequences, scoring, and baselines.
 
 pub mod baseline;
+pub mod canary;
 pub mod fixture;
 pub mod gate;
 pub mod rules;
@@ -8,6 +9,7 @@ pub mod run;
 pub mod scoring;
 pub mod verdict;
 pub use baseline::*;
+pub use canary::*;
 pub use fixture::*;
 pub use gate::*;
 pub use rules::*;
