@@ -49,6 +49,9 @@ enum Command {
         /// Comma-separated sinks to deliver to: `file`, `slack`, `telegram`, `webhook`.
         #[arg(long, value_name = "LIST")]
         sink: Option<String>,
+        /// Cut egress: every remote sink and the heartbeat stay off; only `file` remains.
+        #[arg(long = "no-egress")]
+        no_egress: bool,
     },
 }
 
@@ -120,6 +123,7 @@ fn up(
     headless: bool,
     socket: Option<PathBuf>,
     sink: Option<String>,
+    no_egress: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if !headless {
         return Err("up needs --headless: the desktop window belongs to the app".into());
@@ -146,6 +150,9 @@ fn up(
     }
 
     let mut config = daemon::RunConfig::from_env();
+    if no_egress {
+        config.no_egress = true;
+    }
     config.sinks = sinks;
     if let Some(path) = socket {
         config.socket_path = Some(path);
@@ -164,7 +171,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             headless,
             socket,
             sink,
-        } => return up(headless, socket, sink),
+            no_egress,
+        } => return up(headless, socket, sink, no_egress),
         Command::Agents { home } => {
             let home = match home {
                 Some(home) => home,

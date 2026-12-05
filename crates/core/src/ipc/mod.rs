@@ -92,6 +92,10 @@ pub struct Status {
     pub posture: String,
     pub sensors: Vec<String>,
     pub gaps: Vec<String>,
+    /// `alerts.no_egress` / `--no-egress`: every remote sink and the heartbeat are off, only the
+    /// audit log remains (T-194). `false` when the field is absent from an older answer.
+    #[serde(default)]
+    pub no_egress: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

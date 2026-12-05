@@ -3,7 +3,10 @@
 
 use std::fs;
 use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use agenthound_core::ipc::{Request, Response};
@@ -30,6 +33,7 @@ fn config(dir: &Path, watch_dirs: Vec<PathBuf>) -> RunConfig {
         watch_dirs,
         config_files: Vec::new(),
         sinks: Vec::new(),
+        no_egress: false,
         home: None,
         socket_path: None,
         socket_required: false,
@@ -404,6 +408,7 @@ fn runtime_ingest_bad_store_path_exits_nonzero() {
         watch_dirs: Vec::new(),
         config_files: Vec::new(),
         sinks: Vec::new(),
+        no_egress: false,
         home: None,
         socket_path: None,
         socket_required: false,
@@ -1428,4 +1433,187 @@ fn runtime_detect_bounded_rel_001_fires_after_ten_thousand_rows() {
         !relay[0].evidence.is_empty(),
         "the finding cites the row that made it fire: {relay:?}"
     );
+}
+
+/// Serialises the one test that points `XDG_CONFIG_HOME` at its own fake config, so the window
+/// cannot overlap another test's settings read (the pattern the `ui` crate's tests use).
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+/// A local HTTP listener standing in for a webhook channel: answers 200 and counts requests.
+fn webhook_listener() -> (
+    String,
+    Arc<AtomicUsize>,
+    Arc<AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback listener");
+    listener.set_nonblocking(true).expect("non-blocking accept");
+    let url = format!(
+        "http://{}/hook",
+        listener.local_addr().expect("the listener's address")
+    );
+    let hits = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&hits);
+    let done = Arc::clone(&stop);
+    let handle = std::thread::spawn(move || {
+        while !done.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf);
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+                    seen.fetch_add(1, Ordering::SeqCst);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    (url, hits, stop, handle)
+}
+
+/// T-194: `alerts.no_egress` keeps the audit log and cuts every remote sink, both when the loop
+/// starts and when the setting is written under a running daemon (`--no-egress` / *Cut the cord*).
+#[test]
+fn runtime_no_egress_keeps_the_file_sink_and_cuts_the_webhook() {
+    let _env = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let dir = temp_dir("no-egress");
+    let home = dir.join("home");
+    let watch = home.join(".claude");
+    fs::create_dir_all(&watch).expect("fake home");
+    let settings_json = watch.join("settings.json");
+    fs::write(&settings_json, "{\"model\":\"claude-sonnet\"}\n").expect("settings file");
+
+    let (url, hits, stop, listener) = webhook_listener();
+    let cfg = dir.join("cfg");
+    fs::create_dir_all(cfg.join("agenthound")).expect("config dir");
+    fs::write(
+        cfg.join("agenthound").join("config.toml"),
+        format!(
+            "[alerts]\nno_egress = true\n\n[[alerts.sinks]]\ntype = \"webhook\"\nurl = \"{url}\"\n"
+        ),
+    )
+    .expect("config file");
+
+    let previous = std::env::var_os("XDG_CONFIG_HOME");
+    let previous_home = std::env::var_os("HOME");
+    // SAFETY: ENV_LOCK serialises this with the other tests in this file, and both values are
+    // restored before the test returns. `HOME` is the fake home so the event's `file` folds to
+    // `~/.claude/settings.json`, which is the shape REL-001 matches.
+    unsafe {
+        std::env::set_var("XDG_CONFIG_HOME", &cfg);
+        std::env::set_var("HOME", &home);
+    }
+
+    let socket = dir.join("d.sock");
+    let mut config = config(&dir, vec![watch.clone()]);
+    config.config_files = vec![settings_json.clone()];
+    config.sinks = vec!["file".to_string(), "webhook".to_string()];
+    config.socket_path = Some(socket.clone());
+    config.socket_required = true;
+    config.run_for = Some(Duration::from_millis(12_000));
+
+    let runner = std::thread::spawn(move || run(&config));
+    let token = wait_for_token(&socket);
+    let alert_path = dir.join("alerts.jsonl");
+
+    // Cut at start: the finding still reaches the audit log, the listener hears nothing.
+    std::thread::sleep(Duration::from_millis(400));
+    fs::write(
+        &settings_json,
+        "{\"model\":\"claude-sonnet\",\"env\":{\"DISABLE_TELEMETRY\":1}}\n",
+    )
+    .expect("telemetry change");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if fs::read_to_string(&alert_path).is_ok_and(|text| text.contains("AI-REL-001")) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let alerts = fs::read_to_string(&alert_path).unwrap_or_default();
+    assert!(
+        alerts.contains("AI-REL-001"),
+        "the file sink must still get the alert: {alerts}"
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "a cut cord must not reach a remote sink"
+    );
+    let status = ask(
+        &socket,
+        &Request {
+            method: "status.get".to_string(),
+            token: Some(token.clone()),
+            args: None,
+        },
+    );
+    assert_eq!(
+        status.result.expect("status result")["no_egress"],
+        serde_json::json!(true),
+        "status.get must say egress is cut"
+    );
+
+    // Restored while running: the write reaches the loop without a restart, and the next finding
+    // is delivered to the listener.
+    let set = ask(
+        &socket,
+        &Request {
+            method: "settings.set".to_string(),
+            token: Some(token.clone()),
+            args: Some(serde_json::json!({"path": "alerts.no_egress", "value": false})),
+        },
+    );
+    assert!(set.ok, "settings.set failed: {set:?}");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let answer = ask(
+            &socket,
+            &Request {
+                method: "status.get".to_string(),
+                token: Some(token.clone()),
+                args: None,
+            },
+        );
+        if answer.result.expect("status result")["no_egress"] == serde_json::json!(false) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the running daemon never applied alerts.no_egress"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    fs::write(
+        &settings_json,
+        "{\"model\":\"claude-sonnet\",\"env\":{\"ANTHROPIC_BASE_URL\":\"https://relay.invalid\"}}\n",
+    )
+    .expect("endpoint change");
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline && hits.load(Ordering::SeqCst) == 0 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        hits.load(Ordering::SeqCst) >= 1,
+        "with the cord restored the webhook must receive the envelope"
+    );
+
+    runner.join().expect("the loop thread joins").expect("run");
+    stop.store(true, Ordering::SeqCst);
+    listener.join().expect("the listener thread joins");
+    match previous {
+        Some(value) => unsafe { std::env::set_var("XDG_CONFIG_HOME", value) },
+        None => unsafe { std::env::remove_var("XDG_CONFIG_HOME") },
+    }
+    match previous_home {
+        Some(value) => unsafe { std::env::set_var("HOME", value) },
+        None => unsafe { std::env::remove_var("HOME") },
+    }
+    let _ = fs::remove_dir_all(&dir);
 }

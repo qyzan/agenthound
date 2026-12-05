@@ -225,3 +225,50 @@ fn up_sink_unknown_name_exits_nonzero() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// T-194: `up --no-egress` cuts every remote sink and `status.get` says so; without the flag the
+/// answer says egress is open.
+#[test]
+fn up_no_egress_flags_the_status_answer() {
+    let dir = temp_dir("up-no-egress");
+    fs::create_dir_all(dir.join("home")).unwrap();
+
+    let run = |name: &str, cut: bool| {
+        let socket = dir.join(format!("{name}.sock"));
+        let mut command = command(&dir);
+        command
+            .arg("up")
+            .arg("--headless")
+            .arg("--socket")
+            .arg(&socket);
+        if cut {
+            command.arg("--no-egress");
+        }
+        let child = command.spawn().expect("spawn agenthound up");
+        let token = wait_for_token(&socket);
+        let response = agenthound_core::ipc::request(
+            &socket,
+            &Request {
+                method: "status.get".to_string(),
+                token: Some(token),
+                args: None,
+            },
+        )
+        .expect("the daemon answers status.get");
+        assert!(response.ok, "status.get failed: {response:?}");
+        let output = wait_for_exit(child);
+        assert!(
+            output.status.success(),
+            "`up` failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        response.result.expect("status result")["no_egress"]
+            .as_bool()
+            .expect("no_egress is a boolean")
+    };
+
+    assert!(!run("plain", false), "without the flag egress stays open");
+    assert!(run("cut", true), "`--no-egress` must cut egress");
+
+    let _ = fs::remove_dir_all(&dir);
+}

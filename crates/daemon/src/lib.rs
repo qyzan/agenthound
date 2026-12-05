@@ -15,6 +15,7 @@ mod api;
 use std::collections::{BTreeMap, HashSet};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicI32;
 use std::sync::mpsc::{self, Receiver};
@@ -140,6 +141,9 @@ pub struct RunConfig {
     /// Sinks to deliver to, by name (`file`, `slack`, `telegram`, `webhook`). Empty means the
     /// default: the file sink the run already had.
     pub sinks: Vec<String>,
+    /// `--no-egress` (`docs/alerting.md` §9): every remote sink and the heartbeat stay off and
+    /// only the file sink remains. `alerts.no_egress` ORs with this (T-194).
+    pub no_egress: bool,
     /// Home whose persisted inventory report answers `status.get`'s `posture`. `None` reads
     /// `$HOME`; a test points it at a fake home (ADR-0010).
     pub home: Option<PathBuf>,
@@ -179,6 +183,7 @@ impl RunConfig {
             watch_dirs,
             config_files,
             sinks: Vec::new(),
+            no_egress: false,
             home: None,
             socket_path,
             socket_required: false,
@@ -232,6 +237,11 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     };
 
     let settings = load_settings();
+    // T-194: one cord, shared by the sink gate, `status.get` and the API that flips it. It starts
+    // cut when the flag or `alerts.no_egress` says so.
+    let api_state = ApiState::default();
+    api_state.set_no_egress(config.no_egress || settings.alerts.no_egress);
+    let cut = api_state.no_egress_flag();
     let mut sinks: Vec<Box<dyn AlertSink>> = Vec::new();
     let requested: Vec<String> = if config.sinks.is_empty() {
         vec!["file".to_string()]
@@ -239,7 +249,16 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         config.sinks.clone()
     };
     for name in &requested {
-        sinks.push(configured_sink(name, &settings, &config.alert_path)?);
+        let sink = configured_sink(name, &settings, &config.alert_path)?;
+        // Only the audit log survives a cut cord (`docs/alerting.md` §9).
+        if name == "file" {
+            sinks.push(sink);
+        } else {
+            sinks.push(Box::new(CutSink {
+                inner: sink,
+                cut: Arc::clone(&cut),
+            }));
+        }
     }
     let spool = BoundedSpool::new(SpoolConfig {
         max_total_bytes: SPOOL_MAX_BYTES,
@@ -300,8 +319,8 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
 
     let posture = posture_for(config);
     // §5's remaining methods read the same store the loop appends to, the settings document and
-    // the home the inventory walks (T-146).
-    let api_state = ApiState::default();
+    // the home the inventory walks (T-146). `api_state` was created before the sinks so the gate
+    // and the API share one cord flag (T-194).
     // §2.1: the open incidents are read here, once, and then kept current in memory — the status
     // tick below never reads SQLite (§6.9, T-177).
     api_state.load_open(&store);
@@ -356,7 +375,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             &api_state,
         );
         if let Some(server) = &ipc {
-            server.set_status(live_status(
+            let mut status = live_status(
                 &files,
                 &process,
                 &configs,
@@ -364,7 +383,10 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
                 &gaps,
                 &posture,
                 api_state.open_count(api::unix_now()),
-            ));
+            );
+            // T-194: the cord is a run-loop fact, not a sensor one.
+            status.no_egress = api_state.no_egress();
+            server.set_status(status);
             serve_connections(server, &store, &api_home, &api_base, &api_state);
         }
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -904,6 +926,7 @@ fn status_from(
         posture: posture.to_string(),
         sensors,
         gaps: gaps.to_vec(),
+        no_egress: false,
     }
 }
 
@@ -1417,6 +1440,26 @@ impl AlertSink for FileAlertSink {
         self.file
             .write_alert(envelope)
             .map_err(|_| DeliveryStatus::Retryable)
+    }
+}
+
+/// A remote sink behind the `--no-egress` cord (T-194).
+///
+/// While the cord is cut it answers `Ok` instead of posting, so the spool does not retry an
+/// alert the user asked this process not to send. The file sink is never wrapped: the audit log
+/// always gets the full record (`docs/alerting.md` §1).
+struct CutSink {
+    inner: Box<dyn AlertSink>,
+    cut: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl AlertSink for CutSink {
+    fn deliver(&mut self, envelope: &AlertEnvelope) -> Result<(), DeliveryStatus> {
+        if self.cut.load(std::sync::atomic::Ordering::SeqCst) {
+            Ok(())
+        } else {
+            self.inner.deliver(envelope)
+        }
     }
 }
 

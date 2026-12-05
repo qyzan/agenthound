@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use agenthound_core::ipc::Methods;
 use agenthound_core::settings::{Document, Settings, Sink, config_path};
@@ -154,12 +154,29 @@ pub struct ApiState {
     scan_cancel: AtomicBool,
     /// §2.1's verdict input; see [`OpenIncidents`].
     open: Mutex<OpenIncidents>,
+    /// `alerts.no_egress`, shared with the run loop's sink gate so the tray's *Cut the cord*
+    /// takes effect on the next delivery instead of the next start (T-194).
+    no_egress: Arc<AtomicBool>,
 }
 
 impl ApiState {
     /// Read the open incidents once, when the run loop starts.
     pub fn load_open(&self, store: &Store) {
         *self.open_incidents() = OpenIncidents::load(store);
+    }
+
+    /// Set the cord the sink gate reads. The run loop calls this at start; `settings.set` calls
+    /// it again whenever the document changes (T-194).
+    pub fn set_no_egress(&self, cut: bool) {
+        self.no_egress.store(cut, Ordering::SeqCst);
+    }
+
+    pub fn no_egress(&self) -> bool {
+        self.no_egress.load(Ordering::SeqCst)
+    }
+
+    pub fn no_egress_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.no_egress)
     }
 
     pub fn open_count(&self, now: i64) -> usize {
@@ -804,6 +821,11 @@ impl Api<'_> {
         let mut document = self.document.clone();
         document.set(key, &raw).map_err(|error| error.to_string())?;
         document.save(&path).map_err(|error| error.to_string())?;
+        if let Ok(effective) = document.effective() {
+            // T-194: the cord follows the document the write just validated, so the running loop
+            // and the next start cannot disagree.
+            self.state.set_no_egress(effective.alerts.no_egress);
+        }
         Ok(json!({ "path": path.display().to_string(), "key": key }))
     }
 

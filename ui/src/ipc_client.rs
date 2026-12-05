@@ -184,6 +184,7 @@ mod tests {
                 posture: "at-risk".into(),
                 sensors: vec!["net".into(), "file".into()],
                 gaps: vec!["dns-name-visibility".into()],
+                no_egress: false,
             },
         );
         let state = DaemonClient::new(&path).status();
@@ -300,6 +301,7 @@ mod tests {
             watch_dirs: Vec::new(),
             config_files: Vec::new(),
             sinks: Vec::new(),
+            no_egress: false,
             home: Some(home.clone()),
             socket_path: Some(socket.clone()),
             socket_required: true,
@@ -473,6 +475,7 @@ mod tests {
             watch_dirs: Vec::new(),
             config_files: Vec::new(),
             sinks: Vec::new(),
+            no_egress: false,
             home: Some(home.clone()),
             socket_path: Some(socket.clone()),
             socket_required: true,
