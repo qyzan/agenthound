@@ -41,7 +41,16 @@ impl fmt::Display for Tier {
 #[serde(deny_unknown_fields)]
 pub struct RuleMeta {
     pub id: String,
+    /// The rule's own name.
     pub title: String,
+    /// T-225: one title per branch of a multi-branch rule (§3.2). A single-branch rule names
+    /// none, and a branch with no title of its own falls back to this rule's `title`.
+    #[serde(default)]
+    pub title_endpoint: Option<String>,
+    #[serde(default)]
+    pub title_sandbox: Option<String>,
+    #[serde(default)]
+    pub title_telemetry: Option<String>,
     pub tier: String,
     pub severity: String,
     pub score: i64,
@@ -51,9 +60,24 @@ pub struct RuleMeta {
 
 impl RuleMeta {
     pub fn finding(&self, evidence: Vec<String>) -> Finding {
+        self.finding_titled(self.title.clone(), evidence)
+    }
+
+    /// The title of the branch that fired (§3.2, T-225), else the rule's own title.
+    pub fn branch_title(&self, branch: &str) -> String {
+        let named = match branch {
+            "endpoint" => self.title_endpoint.clone(),
+            "sandbox" => self.title_sandbox.clone(),
+            "telemetry" => self.title_telemetry.clone(),
+            _ => None,
+        };
+        named.unwrap_or_else(|| self.title.clone())
+    }
+
+    fn finding_titled(&self, title: String, evidence: Vec<String>) -> Finding {
         Finding {
             rule: self.id.clone(),
-            title: self.title.clone(),
+            title,
             tier: self.tier.clone(),
             severity: self.severity.clone(),
             score: self.score,
@@ -91,8 +115,26 @@ pub struct ConfigRelay {
     telemetry_truthy: Vec<String>,
 }
 
+/// Which of §3.2's three branches a `config.change` row belongs to; each carries its own title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Branch {
+    Endpoint,
+    Sandbox,
+    Telemetry,
+}
+
+impl Branch {
+    fn name(self) -> &'static str {
+        match self {
+            Branch::Endpoint => "endpoint",
+            Branch::Sandbox => "sandbox",
+            Branch::Telemetry => "telemetry",
+        }
+    }
+}
+
 impl ConfigRelay {
-    fn fires(&self, event: &Value) -> Option<()> {
+    fn fires(&self, event: &Value) -> Option<Branch> {
         if text(event, "kind")? != "config.change" {
             return None;
         }
@@ -125,7 +167,15 @@ impl ConfigRelay {
                 .any(|rule| rule == last_segment(key))
         }) && self.telemetry_truthy.iter().any(|on| on == &new_value);
 
-        (endpoint || sandbox || telemetry).then_some(())
+        if endpoint {
+            Some(Branch::Endpoint)
+        } else if sandbox {
+            Some(Branch::Sandbox)
+        } else if telemetry {
+            Some(Branch::Telemetry)
+        } else {
+            None
+        }
     }
 }
 
@@ -135,9 +185,10 @@ impl Detector for ConfigRelay {
     }
 
     fn feed(&mut self, event: &Value) -> Option<Finding> {
-        self.fires(event)?;
+        let branch = self.fires(event)?;
         let evidence = event_id(event).into_iter().collect();
-        Some(self.meta.finding(evidence))
+        let title = self.meta.branch_title(branch.name());
+        Some(self.meta.finding_titled(title, evidence))
     }
 }
 

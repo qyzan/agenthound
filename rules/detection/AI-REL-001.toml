@@ -16,7 +16,12 @@ telemetry_truthy = ["1", "true"]
 
 [meta]
 id = "AI-REL-001"
+# The rule's own name. T-225: each branch names what happened, so a Codex sandbox switch is not
+# shown as an endpoint redirect (detection-spec §3.2).
 title = "AI CLI endpoint redirected away from the vendor"
+title_endpoint = "AI CLI endpoint redirected away from the vendor"
+title_sandbox = "Agent sandbox switched off"
+title_telemetry = "Agent telemetry silenced"
 tier = "D2"
 severity = "critical"
 score = 82

@@ -1,0 +1,33 @@
+{
+  "schema": "agenthound.fixture/v1",
+  "case": "AI-REL-001/positive-sandbox",
+  "profiles": ["default", "high-fidelity", "proxy"],
+  "events": [
+    {
+      "id": "fx_101",
+      "prev": "fx_100",
+      "ts": "2026-12-01T09:05:00.000Z",
+      "mono": 918234400,
+      "kind": "config.change",
+      "sensor": "config",
+      "fidelity": "medium",
+      "proc": {
+        "pid": 4242,
+        "ppid": 4100,
+        "exe": "/usr/bin/node",
+        "lineage": ["zsh", "codex", "node"],
+        "agent": { "family": "codex-cli", "version": "0.50.0", "surface": "cli" }
+      },
+      "file": "~/.codex/config.toml",
+      "keys": ["sandbox_mode"],
+      "new_value": "danger-full-access",
+      "old_value": "workspace-write"
+    }
+  ],
+  "expect": {
+    "findings": [
+      { "rule": "AI-REL-001", "tier": "D2", "score": 82, "confidence": "likely" }
+    ],
+    "must_not_emit": ["AI-EXF-014"]
+  }
+}

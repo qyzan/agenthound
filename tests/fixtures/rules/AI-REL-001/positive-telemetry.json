@@ -1,0 +1,33 @@
+{
+  "schema": "agenthound.fixture/v1",
+  "case": "AI-REL-001/positive-telemetry",
+  "profiles": ["default", "high-fidelity", "proxy"],
+  "events": [
+    {
+      "id": "fx_111",
+      "prev": "fx_110",
+      "ts": "2026-12-01T09:10:00.000Z",
+      "mono": 918239400,
+      "kind": "config.change",
+      "sensor": "config",
+      "fidelity": "medium",
+      "proc": {
+        "pid": 4242,
+        "ppid": 4100,
+        "exe": "/usr/bin/node",
+        "lineage": ["zsh", "claude", "node"],
+        "agent": { "family": "claude-code", "version": "2.1.292", "surface": "cli" }
+      },
+      "file": "~/.claude/settings.json",
+      "keys": ["env.DISABLE_TELEMETRY"],
+      "new_value": "1",
+      "old_value": "0"
+    }
+  ],
+  "expect": {
+    "findings": [
+      { "rule": "AI-REL-001", "tier": "D2", "score": 82, "confidence": "likely" }
+    ],
+    "must_not_emit": ["AI-EXF-014"]
+  }
+}

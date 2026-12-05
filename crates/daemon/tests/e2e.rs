@@ -1989,3 +1989,67 @@ fn e2e_merge_the_same_pair_outside_one_episode_are_two_incidents() {
     let _ = listener.join();
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Positive (T-225): switching the Codex sandbox off names the sandbox in the envelope and on the
+/// timeline — detection-spec §3.2's sandbox branch, not the endpoint's title.
+#[test]
+fn e2e_rel_001_title_a_sandbox_delta_names_the_sandbox() {
+    let dir = temp_dir("rel-sandbox-title");
+    let daemon = Daemon::start_with(&dir, 15_000, |home| {
+        fs::create_dir_all(home.join(".codex")).expect("the codex directory exists");
+        fs::write(
+            home.join(".codex").join("config.toml"),
+            "sandbox_mode = \"workspace-write\"\n",
+        )
+        .expect("the baseline config");
+    });
+
+    // One poll window past the start, so the sensor's baseline is the unmodified config.
+    std::thread::sleep(Duration::from_millis(400));
+    fs::write(
+        daemon.home.join(".codex").join("config.toml"),
+        "sandbox_mode = \"danger-full-access\"\n",
+    )
+    .expect("write the sandbox change");
+
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let line = loop {
+        if let Some(line) = daemon
+            .alerts()
+            .lines()
+            .find(|line| line.contains("AI-REL-001"))
+        {
+            break line.to_string();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no AI-REL-001 envelope reached {}: {:?}",
+            daemon.alert_path.display(),
+            daemon.alerts()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+
+    let envelope: serde_json::Value = serde_json::from_str(&line).expect("the sink line is JSON");
+    assert_eq!(envelope["rule"]["id"].as_str(), Some("AI-REL-001"));
+    assert_eq!(
+        envelope["title"].as_str(),
+        Some("Agent sandbox switched off"),
+        "the envelope names the branch that fired: {envelope}"
+    );
+
+    let episodes = daemon.episodes();
+    let episode = episodes
+        .iter()
+        .find(|row| {
+            row["episode"]["rules"]
+                .as_array()
+                .is_some_and(|rules| rules.iter().any(|rule| rule.as_str() == Some("AI-REL-001")))
+        })
+        .unwrap_or_else(|| panic!("no AI-REL-001 episode on the timeline: {episodes:?}"));
+    assert_eq!(
+        episode["episode"]["title"].as_str(),
+        Some("Agent sandbox switched off"),
+        "the timeline carries the branch's title: {episode}"
+    );
+}
