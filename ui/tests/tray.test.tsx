@@ -71,12 +71,12 @@ describe("tray", () => {
         expect(trayTone(facts({ openCritical: 1, degradedSensors: 1 }))).toBe("red");
     });
 
-    it("tray_badge_counts_open_high_and_critical_and_clears_on_acknowledge", () => {
+    it("tray_badge_counts_open_high_and_critical_and_clears_when_closed", () => {
         const incidents = [
-            { severity: "critical" as const, acknowledged: false },
-            { severity: "high" as const, acknowledged: false },
-            { severity: "low" as const, acknowledged: false },
-            { severity: "high" as const, acknowledged: true },
+            { severity: "critical" as const, open: true },
+            { severity: "high" as const, open: true },
+            { severity: "low" as const, open: true },
+            { severity: "high" as const, open: false },
         ];
         expect(badgeCount(incidents)).toBe(2);
 
@@ -84,7 +84,7 @@ describe("tray", () => {
         expect(screen.getByLabelText("2 open incidents")).toBeTruthy();
         open.unmount();
 
-        renderTray({ incidents: incidents.map(i => ({ ...i, acknowledged: true })) });
+        renderTray({ incidents: incidents.map(i => ({ ...i, open: false })) });
         expect(screen.queryByLabelText(/open incidents/)).toBeNull();
     });
 

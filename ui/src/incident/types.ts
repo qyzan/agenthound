@@ -27,6 +27,10 @@ export interface Episode {
     read: { class: string; label: string; digest: string };
     destination: { domain: string; bytes_out: number };
     tier: string;
+    /** The incident's own severity word (`docs/alerting.md` §4), or `null` when none was stored. */
+    severity?: string | null;
+    /** The daemon's open flag: not acknowledged, not inside a snooze window (§4, T-178). */
+    open?: boolean;
     score: number;
     /** The read → socket → destination join, as evidence ids. */
     join: { read: string; socket: string; destination: string };
@@ -65,6 +69,8 @@ export interface Incident {
     id: string;
     rule: string;
     tier: string;
+    /** The incident's own severity word, or `null` when none was stored (T-178). */
+    severity?: string | null;
     score: number;
     /** The contribution that crossed the tier's threshold, and the threshold itself. */
     threshold: number;

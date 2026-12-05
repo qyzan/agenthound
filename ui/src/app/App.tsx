@@ -28,7 +28,7 @@ import { Overview } from "../overview/Overview";
 import { NAV, targetForLink, type Screen } from "./screens";
 import {
     badgeCount,
-    incidentsFromTiers,
+    openIncidents,
     isPaused,
     pauseUntil,
     trayAction,
@@ -112,16 +112,17 @@ export function App({
         return () => window.clearInterval(tick);
     }, []);
 
-    // The badge's input: the timeline's episodes name their incident and its tier.
+    // The badge's input: every episode's own severity and the daemon's `open` flag. Re-read on
+    // each batch, so an acknowledgement or a snooze made elsewhere clears the badge (T-178).
     useEffect(() => {
         backend
             .timelineQuery()
             .then(entries =>
                 setIncidents(
-                    incidentsFromTiers(
+                    openIncidents(
                         entries.flatMap(entry =>
-                            entry.kind === "episode" && entry.episode.incident_id
-                                ? [entry.episode.tier]
+                            entry.kind === "episode"
+                                ? [{ severity: entry.episode.severity, open: entry.episode.open }]
                                 : [],
                         ),
                     ),
@@ -129,7 +130,7 @@ export function App({
             )
             // A timeline that cannot answer leaves the badge empty rather than inventing one.
             .catch(() => setIncidents([]));
-    }, [backend]);
+    }, [backend, revision]);
 
     const goTo = (next: Screen) => {
         setIncidentId(null);
@@ -287,7 +288,9 @@ export function App({
     const facts: TrayFacts = {
         degradedSensors: liveStatus ? liveStatus.gaps.length : 0,
         failingSinks: 0,
-        openCritical: incidents.filter(incident => incident.severity === "critical").length,
+        openCritical: incidents.filter(
+            incident => incident.open && incident.severity === "critical",
+        ).length,
         pausedUntil,
         now,
     };
@@ -400,6 +403,7 @@ export function App({
                         <Overview
                             revision={revision}
                             status={state}
+                            incidents={backend}
                             onNavigate={setScreen}
                             onOpenIncident={id => {
                                 setScreen("timeline");

@@ -31,7 +31,9 @@ const EPISODE: TimelineEntry = {
         agent: "codex 0.58.0",
         read: { class: "config", label: "codex-config", digest: "sha256:ab12" },
         destination: { domain: "relay-cheap.example", bytes_out: 1200 },
-        tier: "D1",
+        tier: "D2",
+        severity: "critical",
+        open: true,
         score: 82,
         join: { read: "ev_1", socket: "ev_2", destination: "ev_3" },
         incident_id: "inc_9f2a",
@@ -41,7 +43,8 @@ const EPISODE: TimelineEntry = {
 const INCIDENT: Incident = {
     id: "inc_9f2a",
     rule: "AI-REL-001",
-    tier: "D1",
+    tier: "D2",
+    severity: "critical",
     score: 82,
     threshold: 60,
     five_lines: {

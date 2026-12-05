@@ -19,12 +19,19 @@ export interface IncidentProps {
     revision?: number;
 }
 
-const TIER_TONE: Record<string, Tone> = { D1: "critical", D2: "high", D3: "warn", D4: "warn" };
-const TIER_WORD: Record<string, string> = {
-    D1: "Critical",
-    D2: "High",
-    D3: "Medium",
-    D4: "Low",
+// §4's severity words, which the daemon sends with the incident; the tier is a detection band and
+// is never read as a severity here (AI-REL-001 is D2 with severity critical, T-178).
+const SEVERITY_TONE: Record<string, Tone> = {
+    critical: "critical",
+    high: "high",
+    medium: "warn",
+    low: "warn",
+};
+const SEVERITY_WORD: Record<string, string> = {
+    critical: "Critical",
+    high: "High",
+    medium: "Medium",
+    low: "Low",
 };
 
 /** The one config change a diff can be drawn from: the sensor's key, old value and new one. */
@@ -103,7 +110,8 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
         );
     }
 
-    const tone = TIER_TONE[incident.tier] ?? "warn";
+    const severity = incident.severity ?? "";
+    const tone = SEVERITY_TONE[severity] ?? "warn";
     const delta = deltaOf(incident.evidence);
 
     const ack = async () => {
@@ -139,7 +147,7 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
         <div className="ah-incident">
             <header className="ah-incident-header">
                 <div className="ah-incident-heading">
-                    <SeverityTag tone={tone} label={TIER_WORD[incident.tier] ?? incident.tier} />
+                    <SeverityTag tone={tone} label={SEVERITY_WORD[severity] ?? "Severity not reported"} />
                     <h1 className="ah-incident-title">{incident.five_lines.what_happened}</h1>
                     <p className="ah-muted">
                         Rule <code>{incident.rule}</code> · incident <code>{incident.id}</code>

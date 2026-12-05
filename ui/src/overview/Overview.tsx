@@ -27,7 +27,7 @@ export interface OverviewProps {
 }
 
 /** What the hero needs from the newest open incident, or why it has nothing to say. */
-type Hero = { id: string; sentence: string; tier: string } | { problem: string };
+type Hero = { id: string; sentence: string; severity: string | null } | { problem: string };
 
 /** A fix `doctor.report` reported, already in words. */
 interface Fix {
@@ -43,7 +43,13 @@ function parsePosture(posture: string): { band: string; score: number } | null {
     return { band: match[1], score: Number(match[2]) };
 }
 
-const TIER_TONE: Record<string, Tone> = { D1: "critical", D2: "high", D3: "warn", D4: "warn" };
+/** §4's severity words, not the detection tier: AI-REL-001 is D2 with severity critical (T-178). */
+const SEVERITY_TONE: Record<string, Tone> = {
+    critical: "critical",
+    high: "high",
+    medium: "warn",
+    low: "warn",
+};
 
 export function Overview({
     revision = 0,
@@ -65,23 +71,30 @@ export function Overview({
         incidents
             .timelineQuery()
             .then(async entries => {
+                // The newest incident the daemon still counts as open: an acknowledged or snoozed
+                // one is not something to ask the user about (§2.1, T-178).
                 const newest = entries.find(
-                    entry => entry.kind === "episode" && entry.episode.incident_id,
+                    entry =>
+                        entry.kind === "episode" &&
+                        entry.episode.incident_id &&
+                        entry.episode.open === true,
                 );
                 if (!newest || newest.kind !== "episode" || !newest.episode.incident_id) {
                     if (!cancelled) setHero({ problem: "No open incident was reported." });
                     return;
                 }
                 const id = newest.episode.incident_id;
-                const tier = newest.episode.tier;
+                const severity = newest.episode.severity ?? null;
                 try {
                     const incident = await incidents.incidentGet(id);
                     if (!cancelled) {
-                        setHero({ id, tier, sentence: incident.five_lines.what_happened });
+                        setHero({ id, severity, sentence: incident.five_lines.what_happened });
                     }
                 } catch {
                     // The id travelled but the record did not: name that, never a sentence of our own.
-                    if (!cancelled) setHero({ id, tier, sentence: "What happened was not reported." });
+                    if (!cancelled) {
+                        setHero({ id, severity, sentence: "What happened was not reported." });
+                    }
                 }
             })
             .catch(() => {
@@ -140,7 +153,7 @@ export function Overview({
     const heroText =
         hero === null ? "Asking the daemon…" : "sentence" in hero ? hero.sentence : hero.problem;
     const tone: Tone = incident
-        ? (TIER_TONE[incident.tier] ?? "warn")
+        ? (SEVERITY_TONE[incident.severity ?? ""] ?? "warn")
         : status.gaps.length > 0
           ? "warn"
           : "ok";

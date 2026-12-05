@@ -35,16 +35,28 @@ export function trayTone(facts: TrayFacts): TrayTone {
     return "calm";
 }
 
-export interface OpenIncident {
-    severity: "low" | "medium" | "high" | "critical";
-    acknowledged: boolean;
+/** §4's severity words, as the daemon sends them. */
+export type SeverityWord = "low" | "medium" | "high" | "critical";
+
+/** The word a daemon answer carries, or `null` when it sent none. */
+export function severityWord(value: unknown): SeverityWord | null {
+    return value === "low" || value === "medium" || value === "high" || value === "critical"
+        ? value
+        : null;
 }
 
-/** Open critical/high incidents; acknowledging clears the badge. */
+export interface OpenIncident {
+    /** The incident's own severity, or `null` when the daemon reported none. */
+    severity: SeverityWord | null;
+    /** The daemon's `open` flag: not acknowledged, not inside a snooze window (§4). */
+    open: boolean;
+}
+
+/** Open critical/high incidents. The daemon decides `open`; this only counts what it sent. */
 export function badgeCount(incidents: OpenIncident[]): number {
     return incidents.filter(
         incident =>
-            !incident.acknowledged && (incident.severity === "critical" || incident.severity === "high"),
+            incident.open && (incident.severity === "critical" || incident.severity === "high"),
     ).length;
 }
 
@@ -103,13 +115,16 @@ export function trayTooltip(tone: TrayTone, badge: number): string {
 }
 
 /**
- * The timeline's episodes carry a tier, not a severity; D1 is critical and D2 high
- * (`docs/alerting.md` §2). Nothing here is acknowledged — the timeline does not carry it — so the
- * badge is the conservative count.
+ * The badge's and the hero's input: each episode's own severity and `open` flag.
+ *
+ * A tier is a detection band, not a severity — AI-REL-001 is D2 with severity critical — so
+ * nothing here is derived from it (T-178); an episode without a severity has none.
  */
-export function incidentsFromTiers(tiers: string[]): OpenIncident[] {
-    return tiers.map(tier => ({
-        severity: tier === "D1" ? "critical" : tier === "D2" ? "high" : "medium",
-        acknowledged: false,
+export function openIncidents(
+    episodes: { severity?: string | null; open?: boolean }[],
+): OpenIncident[] {
+    return episodes.map(episode => ({
+        severity: severityWord(episode.severity),
+        open: episode.open === true,
     }));
 }

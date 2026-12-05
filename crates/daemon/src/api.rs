@@ -345,6 +345,9 @@ impl Api<'_> {
                     },
                     "destination": { "domain": "-", "bytes_out": 0 },
                     "tier": finding.tier,
+                    // §4: the incident's own severity. A tier is not a severity (AI-REL-001 is D2
+                    // with severity critical), so one that was not stored is `null` (T-178).
+                    "severity": reported(&finding.severity),
                     "score": score,
                     "open": open,
                     "snoozed_until": triage.snoozed_until,
@@ -459,6 +462,7 @@ impl Api<'_> {
             "id": id,
             "rule": finding.rule,
             "tier": finding.tier,
+            "severity": reported(&finding.severity),
             "score": score,
             "threshold": threshold,
             "five_lines": {
@@ -473,6 +477,18 @@ impl Api<'_> {
             "acknowledged": triage.acknowledged,
             "snoozed_until": triage.snoozed_until,
         })
+    }
+}
+
+/// A severity the stored incident carries, else `null`.
+///
+/// The window shows the word it was sent; it never derives one from the tier, because the tier is a
+/// detection band and the severity is the alerting word `docs/alerting.md` §4 names (T-178).
+fn reported(value: &str) -> Value {
+    if value.trim().is_empty() {
+        Value::Null
+    } else {
+        json!(value)
     }
 }
 
@@ -1198,6 +1214,86 @@ mod tests {
         assert!(
             reread["snoozed_until"].as_i64().unwrap_or(0) > unix_now(),
             "the snooze window is in the store: {reread}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A store holding one incident as a run would have written it, at the given severity.
+    fn severity_store(test: &str, severity: &str) -> (std::path::PathBuf, Store) {
+        let dir = std::env::temp_dir().join(format!("ah-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(dir.join("events.db")).unwrap();
+        store
+            .record_incident(&agenthound_core::Incident {
+                incident_id: "inc-severity".to_string(),
+                rule: "AI-REL-001".to_string(),
+                tier: "D2".to_string(),
+                severity: severity.to_string(),
+                score: 82,
+                title: "AI CLI endpoint redirected away from the vendor".to_string(),
+                evidence: vec!["ev-missing".to_string()],
+                created_ts: "2026-12-05T10:00:00.000Z".to_string(),
+            })
+            .unwrap();
+        (dir, store)
+    }
+
+    /// T-178: the episode carries the incident's own severity, so the window stops reading the
+    /// tier as one (AI-REL-001 is D2 with severity critical).
+    #[test]
+    fn api_episode_severity_is_the_incidents_own_word() {
+        let (dir, store) = severity_store("api-episode-severity", "critical");
+        let state = ApiState::default();
+        let api = Api::load(
+            &store,
+            Status::default(),
+            Some(dir.join("home")),
+            dir.clone(),
+            &state,
+        );
+
+        let entries = api.call("timeline.query", &json!({})).unwrap();
+        let episode = entries.as_array().unwrap()[0]
+            .get("episode")
+            .cloned()
+            .unwrap();
+        assert_eq!(episode["severity"], "critical");
+        // The band is still reported, as a band: D2 and critical are not interchangeable.
+        assert_eq!(episode["tier"], "D2");
+
+        let incident = api.call("incident.get", &json!({})).unwrap();
+        assert_eq!(
+            incident["severity"], "critical",
+            "the screen reads the same word"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An incident stored without a severity has none: it is not given its tier's word.
+    #[test]
+    fn api_episode_severity_is_null_when_none_was_stored() {
+        let (dir, store) = severity_store("api-episode-severity-none", "");
+        let state = ApiState::default();
+        let api = Api::load(
+            &store,
+            Status::default(),
+            Some(dir.join("home")),
+            dir.clone(),
+            &state,
+        );
+
+        let entries = api.call("timeline.query", &json!({})).unwrap();
+        let episode = entries.as_array().unwrap()[0]
+            .get("episode")
+            .cloned()
+            .unwrap();
+        assert_eq!(episode["severity"], Value::Null);
+        assert_eq!(
+            episode["tier"], "D2",
+            "the tier is still reported, as a tier"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

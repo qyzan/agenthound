@@ -167,7 +167,9 @@ const EPISODE: TimelineEntry = {
         agent: "claude-code 2.1.4",
         read: { class: "secret", label: "aws-credentials", digest: "sha256:ab12" },
         destination: { domain: "api.relay-cheap.example", bytes_out: 12400 },
-        tier: "D1",
+        tier: "D2",
+        severity: "critical",
+        open: true,
         score: 82,
         join: { read: "ev_1", socket: "ev_2", destination: "ev_3" },
         incident_id: "inc_9f2a",
@@ -177,7 +179,8 @@ const EPISODE: TimelineEntry = {
 const INCIDENT: IncidentRecord = {
     id: "inc_9f2a",
     rule: "AI-REL-001",
-    tier: "D1",
+    tier: "D2",
+    severity: "critical",
     score: 82,
     threshold: 60,
     five_lines: {
@@ -530,8 +533,10 @@ describe("app batches", () => {
             />,
         );
 
-        // The first answer is on screen: Home's hero has a sentence, whatever it turned out to be.
-        await waitFor(() => expect(text()).toContain("The timeline did not answer."));
+        // The first answer is on screen: the hero sentence the daemon sent for the open incident.
+        await waitFor(() =>
+            expect(text()).toContain("Claude Code endpoint repointed to an unknown relay"),
+        );
         expect(text()).not.toContain("Asking the daemon…");
         const hero = document.querySelector("[data-verdict]");
         expect(hero).toBeTruthy();
@@ -544,6 +549,84 @@ describe("app batches", () => {
             expect(document.querySelector("[data-verdict]")).toBe(hero);
             expect(text()).not.toContain("Asking the daemon…");
         }
-        expect(text()).toContain("The timeline did not answer.");
+        expect(text()).toContain("Claude Code endpoint repointed to an unknown relay");
+    });
+});
+
+// T-178: severity is the incident's own word, never read off the tier. AI-REL-001 is D2 with
+// severity critical, which the tier mapping showed as High and left the tray calm.
+describe("app severity", () => {
+    const openEpisode: TimelineEntry = {
+        kind: "episode",
+        episode: { ...EPISODE.episode, tier: "D2", severity: "critical", open: true },
+    };
+    const criticalIncident: IncidentRecord = { ...INCIDENT, tier: "D2", severity: "critical" };
+
+    function backendWith(episode: TimelineEntry): IncidentBackend {
+        return {
+            timelineQuery: async () => [episode],
+            incidentGet: async id => {
+                if (id !== criticalIncident.id) throw new Error(`no incident ${id}`);
+                return criticalIncident;
+            },
+            ack: vi.fn(async () => {}),
+            snooze: vi.fn(async () => {}),
+            exportBundle: async () => ({ path: "/tmp/agenthound-export.json" }),
+        };
+    }
+
+    it("app_severity_an_open_critical_is_red_counted_and_tagged_critical", async () => {
+        const { container } = render(
+            <App
+                loadStatus={async () => LIVE}
+                subscribeDeepLink={noDeepLinks}
+                backend={backendWith(openEpisode)}
+            />,
+        );
+
+        // The icon is red and the header counts one, from the severity the daemon sent: the D2
+        // tier would have left it calm.
+        await waitFor(() => expect(screen.getByRole("img", { name: "tray: red" })).toBeTruthy());
+        expect(text()).toContain("1 open");
+        // And Home's hero wears the same word.
+        await waitFor(() =>
+            expect(container.querySelector("[data-verdict]")?.className).toContain(
+                "ah-hero-critical",
+            ),
+        );
+
+        fireEvent.click(screen.getByRole("button", { name: "Activity" }));
+        const row = await waitFor(() => {
+            const found = container.querySelector<HTMLButtonElement>("button[data-episode]");
+            expect(found).toBeTruthy();
+            return found!;
+        });
+        fireEvent.click(row);
+        fireEvent.click(await screen.findByRole("button", { name: "Open incident" }));
+
+        await waitFor(() => expect(text()).toContain("AI-REL-001"));
+        // The tag is the stored severity, not the D2 tier's word.
+        expect(text()).toContain("Critical");
+        expect(text()).not.toContain("High");
+    });
+
+    it("app_severity_a_closed_incident_leaves_the_tray_calm_and_the_hero_empty", async () => {
+        const closed: TimelineEntry = {
+            kind: "episode",
+            episode: { ...openEpisode.episode, open: false },
+        };
+        render(
+            <App
+                loadStatus={async () => LIVE}
+                subscribeDeepLink={noDeepLinks}
+                backend={backendWith(closed)}
+            />,
+        );
+
+        await waitFor(() => expect(screen.getByRole("img", { name: "tray: calm" })).toBeTruthy());
+        // Nothing is open: no badge, and the hero does not offer the incident.
+        expect(screen.queryByLabelText(/open incidents/)).toBeNull();
+        await waitFor(() => expect(text()).toContain("No open incident was reported."));
+        expect(text()).not.toContain("Claude Code endpoint repointed to an unknown relay");
     });
 });
