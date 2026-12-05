@@ -1,0 +1,950 @@
+//! The rest of `docs/desktop.md` §5, served on the daemon's own socket (T-146).
+//!
+//! `status.get` and `events.subscribe` need only the [`IpcServer`]; every other method needs the
+//! store, the settings document and the inventory, so it lives here and `core::ipc` only keeps
+//! the token check and the dispatch (`Methods`). One rule holds for all of them: an answer is
+//! built from what this machine actually recorded, and a field nothing recorded is `null`/`-`
+//! rather than a plausible guess.
+//!
+//! [`IpcServer`]: agenthound_core::IpcServer
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use agenthound_core::ipc::Methods;
+use agenthound_core::settings::{Document, Settings, Sink, config_path};
+use agenthound_core::{Event, Status, Store};
+use alert::{
+    AgentInfo, AlertEnvelope, AlertSink, Confidence, DeliveryStatus, FileSink, MachineInfo,
+    PrivacyLevel, RuleRef, Severity, SlackSink, SubjectInfo, TelegramSink, WebhookSink,
+};
+use serde_json::{Value, json};
+
+/// §3's backing keys, in the order the settings window renders them.
+const SETTING_KEYS: [&str; 22] = [
+    "app.autostart",
+    "app.locale",
+    "app.theme",
+    "app.tray",
+    "app.log_level",
+    "app.config_path",
+    "scope.home",
+    "scope.projects",
+    "scope.extra",
+    "detect.preset",
+    "detect.shadow_agents",
+    "inventory.allow",
+    "sensors.high_fidelity",
+    "canary.tokens",
+    "alerts.sinks",
+    "alerts.default_privacy",
+    "alerts.digest",
+    "alerts.quiet_hours",
+    "alerts.heartbeat_url",
+    "alerts.no_egress",
+    "storage.export_dir",
+    "rules.channel",
+];
+
+/// State the methods keep for as long as this daemon runs.
+///
+/// Triage (`ack`, `snooze`) and a cancelled scan are session state: the store has no table for
+/// them and inventing one here would change the schema on a card that only implements the
+/// surface. They are reported as what they are — a decision for this run — and a restart forgets
+/// them, exactly like the alert spool.
+#[derive(Default)]
+pub struct ApiState {
+    acknowledged: Mutex<HashSet<String>>,
+    snoozed: Mutex<BTreeMap<String, i64>>,
+    scan_cancel: AtomicBool,
+}
+
+/// One process's implementation of §5, built per request so a `settings.set` is visible to the
+/// next one without a restart (§3.1 rule 4).
+pub struct Api<'a> {
+    store: &'a Store,
+    status: Status,
+    settings: Settings,
+    document: Document,
+    config: Option<PathBuf>,
+    home: Option<PathBuf>,
+    base: PathBuf,
+    state: &'a ApiState,
+}
+
+impl<'a> Api<'a> {
+    pub fn load(
+        store: &'a Store,
+        status: Status,
+        home: Option<PathBuf>,
+        base: PathBuf,
+        state: &'a ApiState,
+    ) -> Self {
+        let config = config_path().ok();
+        let document = config
+            .as_deref()
+            .and_then(|path| Document::load(path).ok())
+            .unwrap_or_else(Document::empty);
+        let settings = document.effective().unwrap_or_default();
+        Self {
+            store,
+            status,
+            settings,
+            document,
+            config,
+            home,
+            base,
+            state,
+        }
+    }
+
+    fn home(&self) -> Result<&Path, String> {
+        self.home.as_deref().ok_or_else(|| {
+            "no home directory is known, so the inventory cannot be read".to_string()
+        })
+    }
+
+    /// Every stored event, as the detector reads it (`serde_yaml`, the shape `detect::run` takes).
+    fn events(&self) -> Result<Vec<Event>, String> {
+        self.store.read_all().map_err(|error| error.to_string())
+    }
+
+    fn yaml_events(events: &[Event]) -> Vec<serde_yaml::Value> {
+        events
+            .iter()
+            .filter_map(|event| serde_yaml::to_value(event).ok())
+            .collect()
+    }
+
+    /// The detector's findings over everything stored, newest first: the one incident source the
+    /// daemon has (the alert layer's episodes are not persisted yet).
+    fn findings(&self) -> Result<Vec<detect::Finding>, String> {
+        let events = self.events()?;
+        let mut findings = detect::run(&Self::yaml_events(&events));
+        findings.reverse();
+        Ok(findings)
+    }
+
+    fn by_id(events: &[Event]) -> BTreeMap<String, &Event> {
+        events
+            .iter()
+            .filter_map(|event| event.id.as_ref().map(|id| (id.as_str().to_string(), event)))
+            .collect()
+    }
+}
+
+impl Methods for Api<'_> {
+    fn call(&self, method: &str, args: &Value) -> Result<Value, String> {
+        match method {
+            "agents.list" => self.agents_list(),
+            "timeline.query" => self.timeline_query(),
+            "incident.get" => self.incident_get(args),
+            "incident.ack" => self.incident_ack(args),
+            "incident.snooze" => self.incident_snooze(args),
+            "settings.get" => self.settings_get(),
+            "settings.set" => self.settings_set(args),
+            "settings.reset" => self.settings_reset(),
+            "scan.start" => self.scan_start(),
+            "scan.cancel" => self.scan_cancel(),
+            "sinks.test" => self.sinks_test(args),
+            "doctor.report" => self.doctor_report(),
+            "export.bundle" => self.export_bundle(args),
+            // `core` reports the same refusal for a method it does not delegate; keeping the text
+            // identical means the window's `unknown method` branch does not need to know which
+            // side answered.
+            _ => Err("unknown method".to_string()),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// agents.list
+// ---------------------------------------------------------------------------
+
+impl Api<'_> {
+    /// §2.2's rows: what the scanner found on this machine, never a family it did not see.
+    fn agents_list(&self) -> Result<Value, String> {
+        let installs = inventory::scan(self.home()?);
+        let allow = &self.settings.inventory.allow;
+        let rows: Vec<Value> = installs
+            .iter()
+            .map(|install| {
+                let family = install.family.clone().unwrap_or_default();
+                // A family absent from a *configured* allowlist is shadow; an empty allowlist
+                // means "not configured yet", not "every agent is shadow".
+                let shadow = !allow.is_empty() && !family.is_empty() && !allow.contains(&family);
+                json!({
+                    "family": family,
+                    "path": install.path.display().to_string(),
+                    // The scanner does not read versions; `null` is the recorded answer.
+                    "version": Value::Null,
+                    "shadow": shadow,
+                    "channel": install.scope,
+                })
+            })
+            .collect();
+        Ok(Value::Array(rows))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// timeline.query / incident.*
+// ---------------------------------------------------------------------------
+
+impl Api<'_> {
+    /// §2.3: episodes newest first. An episode is a rule firing at presentation `Info` or above
+    /// (`< 40` is evidence-only by §4). The read → socket → destination join is not recorded by
+    /// this build, so those fields say `-`/`0` instead of naming a path or host nothing observed.
+    fn timeline_query(&self) -> Result<Value, String> {
+        let events = self.events()?;
+        let by_id = Self::by_id(&events);
+        let mut entries = Vec::new();
+        for finding in self.findings()? {
+            let score = u32::try_from(finding.score).unwrap_or(0);
+            if score < 40 {
+                continue;
+            }
+            let id = incident_id(&finding);
+            let last = finding.evidence.last().and_then(|id| by_id.get(id));
+            let first = finding.evidence.first().and_then(|id| by_id.get(id));
+            entries.push(json!({
+                "kind": "episode",
+                "episode": {
+                    "id": id,
+                    "at": first.map(|event| clock(&event.ts)).unwrap_or_else(|| "-".to_string()),
+                    "agent": first.and_then(|event| agent_of(event)).unwrap_or_else(|| "-".to_string()),
+                    "read": {
+                        "class": first.and_then(|event| event.class.clone()).unwrap_or_else(|| "-".to_string()),
+                        "label": "-",
+                        "digest": "-",
+                    },
+                    "destination": { "domain": "-", "bytes_out": 0 },
+                    "tier": finding.tier,
+                    "score": score,
+                    "join": {
+                        "read": finding.evidence.first().cloned().unwrap_or_else(|| "-".to_string()),
+                        "socket": "-",
+                        "destination": last.and_then(|event| event.id.as_ref().map(|id| id.as_str().to_string()))
+                            .unwrap_or_else(|| "-".to_string()),
+                    },
+                    "incident_id": incident_id(&finding),
+                }
+            }));
+        }
+        Ok(Value::Array(entries))
+    }
+
+    /// §2.4: one incident, by id when the caller names one, else the newest.
+    fn incident_get(&self, args: &Value) -> Result<Value, String> {
+        let events = self.events()?;
+        let findings = self.findings()?;
+        let finding = select(&findings, args)?;
+        Ok(self.incident_json(finding, &events))
+    }
+
+    fn incident_ack(&self, args: &Value) -> Result<Value, String> {
+        let findings = self.findings()?;
+        let finding = select(&findings, args)?;
+        let id = incident_id(finding);
+        self.state
+            .acknowledged
+            .lock()
+            .map_err(|_| "triage state is poisoned".to_string())?
+            .insert(id.clone());
+        Ok(json!({ "id": id, "acknowledged": true }))
+    }
+
+    fn incident_snooze(&self, args: &Value) -> Result<Value, String> {
+        let findings = self.findings()?;
+        let finding = select(&findings, args)?;
+        let id = incident_id(finding);
+        let minutes = args
+            .get("minutes")
+            .and_then(Value::as_i64)
+            .filter(|minutes| *minutes > 0)
+            .unwrap_or(60);
+        let until = unix_now() + minutes * 60;
+        self.state
+            .snoozed
+            .lock()
+            .map_err(|_| "triage state is poisoned".to_string())?
+            .insert(id.clone(), until);
+        Ok(json!({ "id": id, "snoozed_until": until }))
+    }
+
+    /// The incident shape the window reads (`ui/src/incident/types.ts`).
+    fn incident_json(&self, finding: &detect::Finding, events: &[Event]) -> Value {
+        let by_id = Self::by_id(events);
+        let id = incident_id(finding);
+        let score = u32::try_from(finding.score).unwrap_or(0);
+        let threshold = threshold_for(score);
+        let evidence: Vec<Value> = finding
+            .evidence
+            .iter()
+            .map(|evidence_id| match by_id.get(evidence_id) {
+                Some(event) => json!({
+                    "id": evidence_id,
+                    "description": description(event),
+                    "metadata": metadata(event),
+                }),
+                // The rule cited an id the store no longer holds (retention evicted it): say so
+                // rather than describe an event that is not there.
+                None => json!({
+                    "id": evidence_id,
+                    "description": "evicted from the store",
+                    "metadata": {},
+                }),
+            })
+            .collect();
+        let agent = finding
+            .evidence
+            .iter()
+            .filter_map(|evidence_id| by_id.get(evidence_id))
+            .find_map(|event| agent_of(event))
+            .unwrap_or_else(|| "-".to_string());
+        let subject = finding
+            .evidence
+            .iter()
+            .filter_map(|evidence_id| by_id.get(evidence_id))
+            .find_map(|event| event.path.clone())
+            .or_else(|| {
+                finding
+                    .evidence
+                    .iter()
+                    .filter_map(|evidence_id| by_id.get(evidence_id))
+                    .find_map(|event| serde_json::to_value(event.kind).ok())
+                    .and_then(|kind| kind.as_str().map(str::to_string))
+            })
+            .unwrap_or_else(|| "-".to_string());
+        let acknowledged = self
+            .state
+            .acknowledged
+            .lock()
+            .map(|acked| acked.contains(&id))
+            .unwrap_or(false);
+
+        json!({
+            "id": id,
+            "rule": finding.rule,
+            "tier": finding.tier,
+            "score": score,
+            "threshold": threshold,
+            "five_lines": {
+                "what_happened": finding.title,
+                "who": agent,
+                "where": subject,
+                "why": format!("rule {} fired at tier {} with score {}", finding.rule, finding.tier, score),
+                "do_next": "Review the evidence; the shipped rules carry no remediation steps yet.",
+            },
+            "evidence": evidence,
+            // §2.4's remediation list is rule data (§7 "do next"), and the shipped rules have
+            // none: an empty list is the honest answer, not a fabricated step.
+            "remediation": [],
+            "acknowledged": acknowledged,
+        })
+    }
+}
+
+/// The incident id the alert envelope also uses: the last evidence id.
+fn incident_id(finding: &detect::Finding) -> String {
+    finding
+        .evidence
+        .last()
+        .cloned()
+        .unwrap_or_else(|| finding.rule.clone())
+}
+
+/// The score that put this incident in its presentation band (§4): 80, 60, 40, or 0.
+fn threshold_for(score: u32) -> u32 {
+    if score >= 80 {
+        80
+    } else if score >= 60 {
+        60
+    } else if score >= 40 {
+        40
+    } else {
+        0
+    }
+}
+
+/// The requested incident, or the newest one; no incidents at all is a refusal with a reason.
+fn select<'f>(
+    findings: &'f [detect::Finding],
+    args: &Value,
+) -> Result<&'f detect::Finding, String> {
+    if let Some(id) = args.get("id").and_then(Value::as_str) {
+        return findings
+            .iter()
+            .find(|finding| {
+                incident_id(finding) == id || finding.evidence.iter().any(|evidence| evidence == id)
+            })
+            .ok_or_else(|| format!("no incident {id} in the store"));
+    }
+    findings
+        .first()
+        .ok_or_else(|| "no incident has been recorded".to_string())
+}
+
+fn agent_of(event: &Event) -> Option<String> {
+    event
+        .proc
+        .as_ref()
+        .and_then(|proc| proc.agent.as_ref())
+        .map(|agent| match &agent.version {
+            Some(version) => format!("{} {version}", agent.family),
+            None => agent.family.clone(),
+        })
+}
+
+/// `HH:MM` local-ish clock from the stored RFC 3339 timestamp; the store keeps UTC, and the
+/// window re-renders in the user's zone. A timestamp this build cannot parse stays `-`.
+fn clock(ts: &str) -> String {
+    ts.get(11..16).unwrap_or("-").to_string()
+}
+
+fn description(event: &Event) -> String {
+    let kind = serde_json::to_value(event.kind)
+        .ok()
+        .and_then(|kind| kind.as_str().map(str::to_string))
+        .unwrap_or_else(|| "-".to_string());
+    let sensor = serde_json::to_value(event.sensor)
+        .ok()
+        .and_then(|sensor| sensor.as_str().map(str::to_string))
+        .unwrap_or_else(|| "-".to_string());
+    format!("{kind} reported by {sensor}")
+}
+
+/// Evidence metadata as strings only: the incident screen renders key/value pairs, and a
+/// nested value would be a claim it cannot show.
+fn metadata(event: &Event) -> Value {
+    let kind = serde_json::to_value(event.kind)
+        .ok()
+        .and_then(|kind| kind.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let sensor = serde_json::to_value(event.sensor)
+        .ok()
+        .and_then(|sensor| sensor.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let mut map = serde_json::Map::new();
+    map.insert("kind".to_string(), json!(kind));
+    map.insert("sensor".to_string(), json!(sensor));
+    map.insert("ts".to_string(), json!(event.ts));
+    if let Some(class) = &event.class {
+        map.insert("class".to_string(), json!(class));
+    }
+    if let Some(path) = &event.path {
+        map.insert("path".to_string(), json!(path));
+    }
+    Value::Object(map)
+}
+
+// ---------------------------------------------------------------------------
+// settings.*
+// ---------------------------------------------------------------------------
+
+impl Api<'_> {
+    /// §3.1 rule 1: the effective value of every key, and where it came from.
+    fn settings_get(&self) -> Result<Value, String> {
+        let mut values = serde_json::Map::new();
+        let mut sources = serde_json::Map::new();
+        for key in SETTING_KEYS {
+            values.insert(
+                key.to_string(),
+                self.settings.get(key).unwrap_or(Value::Null),
+            );
+            let source = if self.document.get(key).is_some() {
+                "file"
+            } else {
+                // Environment and policy overrides are not read by this build; claiming one
+                // would be a provenance the daemon does not have.
+                "default"
+            };
+            sources.insert(key.to_string(), json!(source));
+        }
+        Ok(json!({ "values": values, "sources": sources }))
+    }
+
+    /// §3.1 rule 3: the same schema the daemon loads validates the write, and an invalid edit is
+    /// discarded before it reaches disk.
+    fn settings_set(&self, args: &Value) -> Result<Value, String> {
+        let key = args
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "settings.set needs `path`".to_string())?;
+        let value = args
+            .get("value")
+            .ok_or_else(|| "settings.set needs `value`".to_string())?;
+        let raw = toml_literal(value)?;
+        let path = self.config_path()?;
+        let mut document = self.document.clone();
+        document.set(key, &raw).map_err(|error| error.to_string())?;
+        document.save(&path).map_err(|error| error.to_string())?;
+        Ok(json!({ "path": path.display().to_string(), "key": key }))
+    }
+
+    /// Reset the *settings document* to defaults. Recorded events are untouched: deleting them is
+    /// `storage.reset`, a separate destructive action behind a typed confirmation (§3 rule 6).
+    fn settings_reset(&self) -> Result<Value, String> {
+        let path = self.config_path()?;
+        let existed = path.exists();
+        if existed {
+            fs::remove_file(&path).map_err(|error| error.to_string())?;
+        }
+        Ok(json!({ "reset": true, "path": path.display().to_string(), "existed": existed }))
+    }
+
+    fn config_path(&self) -> Result<PathBuf, String> {
+        self.config
+            .clone()
+            .ok_or_else(|| "no config directory is available".to_string())
+    }
+}
+
+/// A JSON argument as the TOML literal `Document::set` parses. `null` is refused: it is not a
+/// value any §3 key can hold.
+fn toml_literal(value: &Value) -> Result<String, String> {
+    match value {
+        Value::Null => Err("null is not a settings value".to_string()),
+        Value::String(text) => {
+            serde_json::to_string(text).map_err(|error| format!("cannot quote string: {error}"))
+        }
+        other => Ok(other.to_string()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// scan.start / scan.cancel
+// ---------------------------------------------------------------------------
+
+impl Api<'_> {
+    /// The COLD pass over the home (T-142's collector included), persisted so the next
+    /// `status.get` has a real `posture` instead of `unknown`.
+    fn scan_start(&self) -> Result<Value, String> {
+        // A cancel from the previous pass is not a cancel of this one.
+        self.state.scan_cancel.store(false, Ordering::SeqCst);
+        let (installs, state) = inventory::orchestrate(self.home()?, false, true, false)?;
+        if self.state.scan_cancel.swap(false, Ordering::SeqCst) {
+            return Ok(json!({
+                "cancelled": true,
+                "agents": installs.len(),
+                "sensors": sensors_running(&self.status),
+                "gaps": self.status.gaps.len(),
+            }));
+        }
+        let agents = state
+            .report
+            .as_ref()
+            .map(|report| report.agents.len())
+            .unwrap_or(installs.len());
+        Ok(json!({
+            "cancelled": false,
+            "agents": agents,
+            "sensors": sensors_running(&self.status),
+            "gaps": self.status.gaps.len(),
+        }))
+    }
+
+    /// Best effort by design: the pass is one synchronous call, so the flag is observed at its
+    /// boundaries instead of interrupting the filesystem walk mid-way. What was found is kept
+    /// either way — a cancelled scan never discards data (§2.1).
+    fn scan_cancel(&self) -> Result<Value, String> {
+        self.state.scan_cancel.store(true, Ordering::SeqCst);
+        Ok(json!({ "cancelled": true }))
+    }
+}
+
+fn sensors_running(status: &Status) -> usize {
+    status
+        .sensors
+        .iter()
+        .filter(|sensor| !sensor.ends_with(":stopped"))
+        .count()
+}
+
+// ---------------------------------------------------------------------------
+// sinks.test
+// ---------------------------------------------------------------------------
+
+impl Api<'_> {
+    /// §3.2 *Send test*: one synthetic `critical` to the chosen channel, and its own result.
+    fn sinks_test(&self, args: &Value) -> Result<Value, String> {
+        let index = args.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let mut sink = match self.settings.alerts.sinks.get(index) {
+            Some(sink) => sink_of(sink)?,
+            // No configured channel: the local alert log is the sink the daemon already has.
+            None if index == 0 => Box::new(FileTarget {
+                file: FileSink::new(&self.base.join("alerts.jsonl"))
+                    .map_err(|error| format!("cannot open the alert log: {error}"))?,
+            }),
+            None => return Err(format!("no sink at index {index}")),
+        };
+        let envelope = synthetic_envelope();
+        match sink.deliver(&envelope) {
+            Ok(()) => Ok(json!({ "ok": true })),
+            Err(DeliveryStatus::Retryable) => Ok(json!({
+                "ok": false,
+                "error": "retryable: the channel did not answer",
+            })),
+            Err(DeliveryStatus::Misconfigured) => Ok(json!({
+                "ok": false,
+                "error": "misconfigured: the channel rejected the request",
+            })),
+        }
+    }
+}
+
+/// The local write sink; a failed local write is worth retrying, like the run loop's.
+struct FileTarget {
+    file: FileSink,
+}
+
+impl AlertSink for FileTarget {
+    fn deliver(&mut self, envelope: &AlertEnvelope) -> Result<(), DeliveryStatus> {
+        self.file
+            .write_alert(envelope)
+            .map_err(|_| DeliveryStatus::Retryable)
+    }
+}
+
+fn sink_of(sink: &Sink) -> Result<Box<dyn AlertSink>, String> {
+    match sink {
+        Sink::File { path, .. } => Ok(Box::new(FileTarget {
+            file: FileSink::new(Path::new(path))
+                .map_err(|error| format!("cannot open {path}: {error}"))?,
+        })),
+        Sink::Slack { webhook, .. } => Ok(Box::new(SlackSink::new(webhook))),
+        Sink::Telegram { token, chat_id, .. } => Ok(Box::new(TelegramSink::new(token, chat_id))),
+        Sink::Webhook { url, secret, .. } => {
+            let mut webhook = WebhookSink::new(url);
+            webhook.secret = secret.clone();
+            Ok(Box::new(webhook))
+        }
+        Sink::Exec { .. } => Err("the exec sink has no test path yet".to_string()),
+    }
+}
+
+fn synthetic_envelope() -> AlertEnvelope {
+    AlertEnvelope {
+        schema: alert::ENVELOPE_SCHEMA.to_string(),
+        alert_id: "synthetic-test".to_string(),
+        incident_id: "synthetic-test".to_string(),
+        created_at: time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default(),
+        severity: Severity::Critical,
+        score: 100,
+        tier: "D1".to_string(),
+        confidence: Confidence::Certain,
+        rule: RuleRef {
+            id: "TEST-000".to_string(),
+            version: 1,
+        },
+        title: "agenthound synthetic test alert".to_string(),
+        agent: AgentInfo {
+            family: "-".to_string(),
+            version: "-".to_string(),
+            install: "-".to_string(),
+            binary_hash: "-".to_string(),
+        },
+        subject: SubjectInfo {
+            kind: "test".to_string(),
+            value: "sinks.test".to_string(),
+            first_seen: String::new(),
+            allowlisted: false,
+        },
+        evidence: Vec::new(),
+        actions: Vec::new(),
+        privacy: PrivacyLevel::Minimal,
+        machine: MachineInfo {
+            host: std::env::var("HOSTNAME").unwrap_or_else(|_| "-".to_string()),
+            os: std::env::consts::OS.to_string(),
+            ah_version: env!("CARGO_PKG_VERSION").to_string(),
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// doctor.report
+// ---------------------------------------------------------------------------
+
+impl Api<'_> {
+    /// §2.5: the fidelity this run actually reached, and the degraded states in effect.
+    fn doctor_report(&self) -> Result<Value, String> {
+        let has = |name: &str| {
+            self.status
+                .sensors
+                .iter()
+                .any(|sensor| sensor.as_str() == name)
+        };
+        let capability = |id: &str, fidelity: &str, reason: &str| json!({ "id": id, "fidelity": fidelity, "reason": reason });
+        let capabilities = vec![
+            capability(
+                "process-tree",
+                if has("sensor-process") {
+                    "full"
+                } else {
+                    "none"
+                },
+                if has("sensor-process") {
+                    "exec and exit events are being read"
+                } else {
+                    "sensor-process is not running"
+                },
+            ),
+            capability(
+                "file-access",
+                if has("sensor-file") { "full" } else { "none" },
+                if has("sensor-file") {
+                    "inotify watches are attached"
+                } else {
+                    "sensor-file is not running"
+                },
+            ),
+            capability(
+                "per-pid-sockets",
+                if has("sensor-net") { "medium" } else { "none" },
+                if has("sensor-net") {
+                    "polling, scoped to the pids this run saw execute"
+                } else {
+                    "sensor-net is not running"
+                },
+            ),
+            capability(
+                "passive-sni",
+                "none",
+                "user-space capture is not built; the eBPF helper is an optional root process",
+            ),
+            capability(
+                "full-fidelity",
+                "none",
+                if self.settings.sensors.high_fidelity {
+                    "sensors.high_fidelity is on, but this build attaches polling sensors only"
+                } else {
+                    "polling only; no kernel helper is attached"
+                },
+            ),
+            capability(
+                "default-mode",
+                if self.status.verdict.is_empty() {
+                    "none"
+                } else {
+                    "full"
+                },
+                "the daemon is serving this socket",
+            ),
+        ];
+
+        let mut degraded = Vec::new();
+        for sensor in &self.status.sensors {
+            if let Some(name) = sensor.strip_suffix(":stopped") {
+                degraded.push(json!({
+                    "id": name,
+                    "title": format!("{name} stopped"),
+                    "detail": "the daemon started this sensor and it is not running",
+                    "consequence": "the timeline shows a gap, not silence (§8)",
+                    "fix": {
+                        "kind": "command",
+                        "value": "agenthound up",
+                        "why": "restart the sensor with the daemon",
+                    },
+                }));
+            }
+        }
+        for gap in &self.status.gaps {
+            degraded.push(json!({
+                "id": gap,
+                "title": gap,
+                "detail": "a sampling window overran its tick",
+                "consequence": "coverage is incomplete for that window",
+            }));
+        }
+        Ok(json!({ "capabilities": capabilities, "degraded": degraded }))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// export.bundle
+// ---------------------------------------------------------------------------
+
+impl Api<'_> {
+    /// §2.4 *Export*: the incident as a JSON file under `storage.export_dir` (else the data
+    /// directory). Paths and hosts are included only when the caller asked; the redacted form
+    /// replaces them, it does not drop the evidence row.
+    fn export_bundle(&self, args: &Value) -> Result<Value, String> {
+        let events = self.events()?;
+        let findings = self.findings()?;
+        let finding = select(&findings, args)?;
+        let include_paths = args
+            .get("include_paths")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut incident = self.incident_json(finding, &events);
+        if !include_paths {
+            redact_paths(&mut incident);
+        }
+        let directory = self
+            .settings
+            .storage
+            .export_dir
+            .as_ref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.base.join("exports"));
+        fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+        let id = incident_id(finding);
+        let safe: String = id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let path = directory.join(format!("incident-{safe}.json"));
+        let body = serde_json::to_string_pretty(&json!({
+            "schema": "agenthound.export.v1",
+            "exported_at": time::OffsetDateTime::now_utc()
+                .format(&time::format_description::well_known::Rfc3339)
+                .unwrap_or_default(),
+            "include_paths": include_paths,
+            "incident": incident,
+        }))
+        .map_err(|error| error.to_string())?;
+        write_private(&path, &body)?;
+        Ok(json!({ "path": path.display().to_string(), "redacted": !include_paths }))
+    }
+}
+
+fn redact_paths(incident: &mut Value) {
+    if let Some(evidence) = incident.get_mut("evidence").and_then(Value::as_array_mut) {
+        for item in evidence {
+            if let Some(metadata) = item.get_mut("metadata").and_then(Value::as_object_mut)
+                && metadata.contains_key("path")
+            {
+                metadata.insert("path".to_string(), json!("redacted"));
+            }
+        }
+    }
+    if let Some(Value::String(place)) = incident
+        .get_mut("five_lines")
+        .and_then(|f| f.get_mut("where"))
+        && place.starts_with('/')
+    {
+        *place = "redacted".to_string();
+    }
+}
+
+/// `0600`: a bundle can name a config path, which is a fact about the account, not a public one.
+fn write_private(path: &Path, body: &str) -> Result<(), String> {
+    fs::write(path, body).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_threshold_is_the_band_floor() {
+        assert_eq!(threshold_for(95), 80);
+        assert_eq!(threshold_for(80), 80);
+        assert_eq!(threshold_for(64), 60);
+        assert_eq!(threshold_for(41), 40);
+        assert_eq!(threshold_for(12), 0);
+    }
+
+    #[test]
+    fn api_toml_literal_quotes_strings_and_refuses_null() {
+        assert_eq!(toml_literal(&json!("id")).unwrap(), "\"id\"");
+        assert_eq!(toml_literal(&json!(true)).unwrap(), "true");
+        assert_eq!(toml_literal(&json!(["a", "b"])).unwrap(), "[\"a\",\"b\"]");
+        assert!(toml_literal(&Value::Null).is_err());
+    }
+
+    #[test]
+    fn api_clock_reads_hh_mm_from_rfc3339() {
+        assert_eq!(clock("2026-12-05T08:14:33.123Z"), "08:14");
+        assert_eq!(clock("not-a-time"), "-");
+    }
+
+    /// Every §5 method is dispatched here; only an invented name is `unknown method`.
+    #[test]
+    fn api_dispatches_every_section_five_method() {
+        let dir = std::env::temp_dir().join(format!("ah-api-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(dir.join("events.db")).unwrap();
+        let state = ApiState::default();
+        let api = Api::load(
+            &store,
+            Status::default(),
+            Some(dir.join("home")),
+            dir.clone(),
+            &state,
+        );
+        for method in [
+            "agents.list",
+            "timeline.query",
+            "incident.get",
+            "incident.ack",
+            "incident.snooze",
+            "settings.get",
+            "settings.set",
+            "settings.reset",
+            "scan.start",
+            "scan.cancel",
+            "sinks.test",
+            "doctor.report",
+            "export.bundle",
+        ] {
+            let answer = api.call(method, &json!({}));
+            if let Err(error) = &answer {
+                assert_ne!(error, "unknown method", "{method} is not dispatched");
+            }
+        }
+        assert_eq!(
+            api.call("invented.method", &json!({})).unwrap_err(),
+            "unknown method"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `settings.get` answers every §3 key with a value and a provenance, never `null` values
+    /// alone: the window needs to render each row.
+    #[test]
+    fn api_settings_get_covers_every_key() {
+        let dir = std::env::temp_dir().join(format!("ah-api-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(dir.join("events.db")).unwrap();
+        let state = ApiState::default();
+        let api = Api::load(&store, Status::default(), None, dir.clone(), &state);
+
+        let answer = api.settings_get().unwrap();
+        let values = answer.get("values").unwrap().as_object().unwrap();
+        let sources = answer.get("sources").unwrap().as_object().unwrap();
+
+        for key in SETTING_KEYS {
+            assert!(values.contains_key(key), "no effective value for {key}");
+            assert!(sources.contains_key(key), "no provenance for {key}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

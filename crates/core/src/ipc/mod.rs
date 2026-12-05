@@ -444,6 +444,36 @@ impl<T> Coalescer<T> {
 pub struct Request {
     pub method: String,
     pub token: Option<String>,
+    /// Method arguments (`docs/desktop.md` §5). Absent for the methods that need none, which is
+    /// what the window sends today through `daemon_request`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<serde_json::Value>,
+}
+
+impl Request {
+    /// A request without arguments, the shape every existing caller builds.
+    pub fn new(method: impl Into<String>, token: Option<String>) -> Self {
+        Self {
+            method: method.into(),
+            token,
+            args: None,
+        }
+    }
+
+    /// The arguments as an object, or an empty object when the request carried none.
+    pub fn arguments(&self) -> serde_json::Value {
+        self.args.clone().unwrap_or_else(|| serde_json::json!({}))
+    }
+}
+
+/// The methods a process serves on top of the two that need the [`IpcServer`]'s own state.
+///
+/// `core` owns the token check and the socket; the daemon owns the store, the settings reader
+/// and the inventory, so it implements this and `handle_request_with` delegates to it. A method
+/// that is not implemented here is still refused as `unknown method` — the surface never grows
+/// a silent success.
+pub trait Methods {
+    fn call(&self, method: &str, args: &serde_json::Value) -> Result<serde_json::Value, String>;
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -454,6 +484,16 @@ pub struct Response {
 }
 
 pub fn handle_request(server: &IpcServer, req: &Request) -> Response {
+    handle_request_with(server, req, None)
+}
+
+/// Serve one request, delegating every method beyond `status.get`/`events.subscribe` to
+/// `methods` (the daemon's implementation of `docs/desktop.md` §5).
+pub fn handle_request_with(
+    server: &IpcServer,
+    req: &Request,
+    methods: Option<&dyn Methods>,
+) -> Response {
     // The socket's `0600` and the `SO_PEERCRED` uid check only establish that a peer is
     // one of our processes; the per-session bearer token is the authentication
     // (ARCHITECTURE §15). Every method needs it — no tokenless handshake exists in
@@ -496,10 +536,24 @@ pub fn handle_request(server: &IpcServer, req: &Request) -> Response {
                 error: None,
             }
         }
-        _ => Response {
-            ok: false,
-            result: None,
-            error: Some("unknown method".to_string()),
+        method => match methods {
+            Some(methods) => match methods.call(method, &req.arguments()) {
+                Ok(result) => Response {
+                    ok: true,
+                    result: Some(result),
+                    error: None,
+                },
+                Err(error) => Response {
+                    ok: false,
+                    result: None,
+                    error: Some(error),
+                },
+            },
+            None => Response {
+                ok: false,
+                result: None,
+                error: Some("unknown method".to_string()),
+            },
         },
     }
 }

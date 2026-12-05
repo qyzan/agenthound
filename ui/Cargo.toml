@@ -29,6 +29,11 @@ tauri = { version = "2", optional = true, features = ["tray-icon"] }
 tauri-plugin-single-instance = { version = "2", optional = true }
 tauri-plugin-deep-link = { version = "2", optional = true }
 
+[dev-dependencies]
+# The real daemon run loop, so `ipc_*` tests can prove each §5 method on a live socket
+# instead of a stub server (T-146). Test-only: the shell never links the daemon.
+daemon = { version = "0.1.0", path = "../crates/daemon" }
+
 [build-dependencies]
 # Always a build dependency (Cargo has no optional build dependencies), but only used by
 # `build.rs` when the `desktop` feature is on — hence the `unused_dependencies` allowance.

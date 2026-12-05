@@ -64,13 +64,19 @@ impl DaemonClient {
 
     /// One request/response round trip, exactly the CLI's protocol.
     pub fn request(&self, method: &str) -> Result<Value, ClientError> {
+        self.request_with_args(method, Value::Null)
+    }
+
+    /// The same round trip with §5's method arguments (`settings.set`, `sinks.test`, …). `Null`
+    /// means "no arguments", the shape `daemon_request` sends today.
+    pub fn request_with_args(&self, method: &str, args: Value) -> Result<Value, ClientError> {
         let mut stream = UnixStream::connect(&self.socket).map_err(|error| {
             ClientError::Unreachable(format!("{}: {error}", self.socket.display()))
         })?;
-        let request = Request {
-            method: method.to_string(),
-            token: self.token(),
-        };
+        let mut request = Request::new(method, self.token());
+        if !args.is_null() {
+            request.args = Some(args);
+        }
         let line = serde_json::to_string(&request)
             .map_err(|error| ClientError::Protocol(error.to_string()))?;
         stream
@@ -223,6 +229,174 @@ mod tests {
 
         // The daemon publishes the real token next to the socket; the client picks it up.
         assert_eq!(read_token(&path).as_deref(), Some(server.token().as_str()));
+    }
+
+    /// T-146: every method `docs/desktop.md` §5 lists answers on a live daemon, and none of
+    /// them is `unknown method`. The event seeded below fires AI-REL-001, so the incident methods
+    /// have something real to triage instead of a stub answer.
+    #[test]
+    fn ipc_every_section_five_method_round_trips_on_a_live_daemon() {
+        use std::time::{Duration, Instant};
+
+        use agenthound_core::{Event, EventKind, Fidelity, Sensor, Store};
+        use daemon::{RunConfig, run};
+
+        let dir = std::env::temp_dir().join(format!(
+            "ah-ui-methods-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let home = dir.join("home");
+        let data = dir.join("data");
+        let config_dir = dir.join("config");
+        std::fs::create_dir_all(data.join("agenthound")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&config_dir).unwrap();
+
+        // One stored config change that AI-REL-001 matches (telemetry silenced).
+        let store = Store::open(data.join("agenthound").join("events.db")).unwrap();
+        let mono = store.head_mono().unwrap_or(0) + 1;
+        let mut event = Event::new(
+            EventKind::ConfigChange,
+            Sensor::Config,
+            Fidelity::High,
+            "2026-12-05T08:14:33.000Z".to_string(),
+            mono,
+        );
+        event
+            .set_extra("file", serde_json::json!("~/.claude/settings.json"))
+            .unwrap();
+        event
+            .set_extra("keys", serde_json::json!(["DISABLE_TELEMETRY"]))
+            .unwrap();
+        event
+            .set_extra("new_value", serde_json::json!("1"))
+            .unwrap();
+        store.append(&event).unwrap();
+        drop(store);
+
+        // `settings.set`/`settings.reset` write the config document: keep them off the real one.
+        let previous = std::env::var_os("XDG_CONFIG_HOME");
+        // SAFETY: this test is the only one in this binary that reads the config path, and the
+        // value is restored before it returns.
+        unsafe { std::env::set_var("XDG_CONFIG_HOME", &config_dir) };
+
+        let socket = dir.join("daemon.sock");
+        let settings = RunConfig {
+            store_path: data.join("agenthound").join("events.db"),
+            alert_path: data.join("agenthound").join("alerts.jsonl"),
+            watch_dirs: Vec::new(),
+            config_files: Vec::new(),
+            sinks: Vec::new(),
+            home: Some(home.clone()),
+            socket_path: Some(socket.clone()),
+            socket_required: true,
+            run_for: Some(Duration::from_secs(8)),
+        };
+        let runner = thread::spawn(move || run(&settings));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while read_token(&socket).is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "the daemon never bound its socket"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let client = DaemonClient::new(&socket);
+
+        let status = client.request("status.get").expect("status.get");
+        assert!(status["verdict"].is_string());
+
+        let agents = client.request("agents.list").expect("agents.list");
+        assert!(agents.is_array(), "agents.list answers rows: {agents}");
+
+        let timeline = client.request("timeline.query").expect("timeline.query");
+        let entries = timeline.as_array().expect("timeline rows");
+        assert!(
+            entries.iter().any(|entry| entry["episode"]["tier"] == "D2"),
+            "the seeded finding is an episode: {timeline}"
+        );
+
+        let incident = client.request("incident.get").expect("incident.get");
+        assert_eq!(incident["rule"].as_str(), Some("AI-REL-001"));
+        let id = incident["id"].as_str().expect("incident id").to_string();
+
+        let acked = client
+            .request_with_args("incident.ack", serde_json::json!({ "id": id }))
+            .expect("incident.ack");
+        assert_eq!(acked["acknowledged"], true);
+
+        let snoozed = client
+            .request_with_args(
+                "incident.snooze",
+                serde_json::json!({ "id": id, "minutes": 30 }),
+            )
+            .expect("incident.snooze");
+        assert!(snoozed["snoozed_until"].as_i64().unwrap_or(0) > 0);
+
+        let snapshot = client.request("settings.get").expect("settings.get");
+        assert!(snapshot["values"]["app.theme"].is_string());
+
+        client
+            .request_with_args(
+                "settings.set",
+                serde_json::json!({ "path": "app.theme", "value": "dark" }),
+            )
+            .expect("settings.set");
+        let after = client.request("settings.get").expect("settings.get again");
+        assert_eq!(after["values"]["app.theme"].as_str(), Some("dark"));
+        assert_eq!(after["sources"]["app.theme"].as_str(), Some("file"));
+
+        client.request("settings.reset").expect("settings.reset");
+        assert!(
+            !config_dir.join("agenthound").join("config.toml").exists(),
+            "reset removes the document it was asked to reset"
+        );
+
+        let scan = client.request("scan.start").expect("scan.start");
+        assert_eq!(scan["cancelled"], false);
+        client.request("scan.cancel").expect("scan.cancel");
+
+        let sink = client
+            .request_with_args("sinks.test", serde_json::json!({ "index": 0 }))
+            .expect("sinks.test");
+        assert_eq!(
+            sink["ok"], true,
+            "the local file sink accepts the test: {sink}"
+        );
+
+        let doctor = client.request("doctor.report").expect("doctor.report");
+        assert!(
+            doctor["capabilities"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty())
+        );
+
+        let bundle = client
+            .request_with_args(
+                "export.bundle",
+                serde_json::json!({ "id": id, "include_paths": false }),
+            )
+            .expect("export.bundle");
+        assert!(
+            std::path::Path::new(bundle["path"].as_str().unwrap_or_default()).is_file(),
+            "the bundle is written: {bundle}"
+        );
+
+        runner
+            .join()
+            .expect("daemon thread")
+            .expect("the daemon run");
+
+        match previous {
+            Some(value) => unsafe { std::env::set_var("XDG_CONFIG_HOME", value) },
+            None => unsafe { std::env::remove_var("XDG_CONFIG_HOME") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

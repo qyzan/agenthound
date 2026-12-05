@@ -4817,6 +4817,7 @@ name = "ui"
 version = "0.1.0"
 dependencies = [
  "core",
+ "daemon",
  "libc",
  "serde",
  "serde_json",

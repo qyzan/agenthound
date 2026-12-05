@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-04 (T-145 done; board 99/100, T-146 open)
+**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-05 (T-146 done; board 100/102, T-147/T-148 open)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-146 | ipc: the daemon implements `status.get` only; four screens answer `unknown method` | L | ⬜ |
+| T-147 | window: `daemon_request` sends no arguments, so the write buttons still fail | M | ⬜ |
 
 ## Next
 
-1. T-145 blocks every daemon start after the first one; then posture readers for the other fifteen families.
+1. T-147 and T-148 (filed from T-146), then posture readers for the other fifteen families.
 
 ## Blocked
 
@@ -23,11 +23,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-146 | ipc: the remaining thirteen §5 methods answer on the daemon socket | 2026-12-05 |
 | T-145 | daemon: `mono` continues above the stored head, so a restart appends | 2026-12-04 |
 | T-144 | ui: root App, Overview, screen routing, §8 notice + *Start monitoring* | 2026-12-04 |
 | T-143 | ui: desktop shell builds and renders (tray-icon, deep link, icons, Vite entry) | 2026-12-04 |
 | T-142 | inventory: §7 config collector (posture beyond `ok 0`) | 2026-12-04 |
-| T-140 | settings: 17 seeded families as allowlist pickers | 2026-12-04 |
 
 ## Facts a resuming agent needs
 
@@ -41,6 +41,7 @@
 - Cap eviction records evicted ids (`evicted_events`, only those a survivor still names), so `verify()` counts a gap as `Replay.trims`; a genuine `PrevMismatch` still reports.
 - Rules (T-133): four Rust detectors in `detect::rules` + `rules/detection/*.toml` (ADR-0008); the YAML parser, matcher and sequence engine are gone; `Tier` lives in `rules`.
 - `handle_request` refuses `token: None` (`missing token`) and a wrong token (`invalid token`); nothing is exempt.
+- §5 surface (T-146): `handle_request_with(server, request, Some(&dyn Methods))` keeps the token check in `core`; `daemon::api::Api` answers the other thirteen methods over `Store` + `Document` + `inventory`, rebuilt per request. `Request.args` is optional JSON. Ack/snooze are `ApiState` memory (T-148); `settings.reset` deletes only the config document. `daemon_request` still passes no args (T-147).
 - `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`); `publish` holds ≤ 8192, drops the oldest.
 - Fake homes: `tests/fixtures/homes/<family>/` (17); `agenthound agents` scans `$HOME`/`--home`, sorted, `version` `-` (T-013).
 - Families (T-139/T-141): seventeen signatures in `rules/agents/` (incl. `freebuff` at `~/.config/manicode`); Cursor is cli+ide (`agent`, `~/.cursor/cli-config.json`),

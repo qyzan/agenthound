@@ -49,6 +49,9 @@ pub struct Request {
     pub method: String,
     #[ts(optional)]
     pub token: Option<String>,
+    /// §5's method arguments; absent when the method needs none.
+    #[ts(optional, type = "unknown")]
+    pub args: Option<serde_json::Value>,
 }
 
 /// IPC response, matching `crates/core/src/ipc/mod.rs`.

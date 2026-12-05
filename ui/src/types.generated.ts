@@ -22,7 +22,11 @@ export type IpcError = { "Io": string } | "PeerUid" | "Token" | "Protocol" | "No
 /**
  * IPC request, matching `crates/core/src/ipc/mod.rs`.
  */
-export type Request = { method: string, token?: string, };
+export type Request = { method: string, token?: string, 
+/**
+ * §5's method arguments; absent when the method needs none.
+ */
+args?: unknown, };
 
 /**
  * IPC response, matching `crates/core/src/ipc/mod.rs`.

@@ -196,6 +196,7 @@ fn runtime_ipc_status_and_events_come_from_the_live_loop() {
         &Request {
             method: "status.get".to_string(),
             token: Some(token.clone()),
+            args: None,
         },
     );
     assert!(status.ok, "status.get failed: {status:?}");
@@ -222,6 +223,7 @@ fn runtime_ipc_status_and_events_come_from_the_live_loop() {
             &Request {
                 method: "events.subscribe".to_string(),
                 token: Some(token.clone()),
+                args: None,
             },
         );
         let result = batch.result.expect("subscribe result");
@@ -267,6 +269,7 @@ fn runtime_ipc_refuses_a_tokenless_request_and_removes_the_socket() {
         &Request {
             method: "status.get".to_string(),
             token: None,
+            args: None,
         },
     );
     assert!(!response.ok, "a tokenless request must be refused");
@@ -453,6 +456,7 @@ fn runtime_posture_reports_the_worst_agent() {
         &Request {
             method: "status.get".to_string(),
             token: Some(token),
+            args: None,
         },
     );
     assert!(status.ok, "status.get failed: {status:?}");
@@ -484,6 +488,7 @@ fn runtime_posture_never_scanned_is_unknown() {
         &Request {
             method: "status.get".to_string(),
             token: Some(token),
+            args: None,
         },
     );
     assert!(status.ok, "status.get failed: {status:?}");

@@ -10,13 +10,16 @@
 //! Lifetime: the loop serves until shutdown. `AGENTHOUNDD_RUN_MS` keeps a bounded run for the
 //! idle-budget test (T-112) and is the only way the process exits on its own.
 
+mod api;
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use agenthound_core::ipc::{IpcConnection, Request, Response, handle_request};
+use agenthound_core::ipc::{IpcConnection, Request, Response, handle_request_with};
+
 use agenthound_core::settings::{Document, Settings, Sink, config_path};
 use agenthound_core::{
     Event, EventKind, Fidelity, IpcServer, Proc, Sensor, Status, Store, StoreError,
@@ -26,6 +29,7 @@ use alert::{
     FileSink, MachineInfo, PrivacyLevel, RuleRef, Severity, SinkSet, SlackSink, SpoolConfig,
     SubjectInfo, TelegramSink, WebhookSink,
 };
+use api::{Api, ApiState};
 use detect::Finding;
 use inventory::posture;
 use sensors::{
@@ -253,6 +257,18 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     let mut gaps: Vec<String> = Vec::new();
 
     let posture = posture_for(config);
+    // §5's remaining methods read the same store the loop appends to, the settings document and
+    // the home the inventory walks (T-146).
+    let api_state = ApiState::default();
+    let api_home = config
+        .home
+        .clone()
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+    let api_base = config
+        .store_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
     let started = Instant::now();
     let deadline = config.run_for.map(|window| started + window);
     let mut appended = 0usize;
@@ -277,7 +293,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             server.set_status(live_status(
                 &files, &process, &configs, &net, &gaps, &posture,
             ));
-            serve_connections(server);
+            serve_connections(server, &store, &api_home, &api_base, &api_state);
         }
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         // Quiet hours need a local wall clock; it is not wired yet, and `None` leaves that
@@ -547,10 +563,16 @@ fn verdict(degraded: bool, gaps: &[String]) -> &'static str {
 }
 
 /// Serve every connection waiting this tick; `WouldBlock` just ends the round.
-fn serve_connections(server: &IpcServer) {
+fn serve_connections(
+    server: &IpcServer,
+    store: &Store,
+    home: &Option<PathBuf>,
+    base: &Path,
+    state: &ApiState,
+) {
     loop {
         match server.try_accept() {
-            Ok(Some(connection)) => serve_connection(server, connection),
+            Ok(Some(connection)) => serve_connection(server, connection, store, home, base, state),
             // A peer that is not the owner is refused, and the round continues.
             Err(agenthound_core::IpcError::NotOwner) => continue,
             Ok(None) => break,
@@ -562,8 +584,16 @@ fn serve_connections(server: &IpcServer) {
     }
 }
 
-/// One connection, served through `handle_request` until the peer closes or goes quiet.
-fn serve_connection(server: &IpcServer, mut connection: IpcConnection) {
+/// One connection, served through `handle_request_with` until the peer closes or goes quiet.
+#[allow(clippy::too_many_arguments)]
+fn serve_connection(
+    server: &IpcServer,
+    mut connection: IpcConnection,
+    store: &Store,
+    home: &Option<PathBuf>,
+    base: &Path,
+    state: &ApiState,
+) {
     // A peer that connects and never sends must not hold the run loop: the read times out and
     // the connection closes (the client can reconnect).
     let _ = connection
@@ -576,7 +606,18 @@ fn serve_connection(server: &IpcServer, mut connection: IpcConnection) {
             Err(_) => break,
         };
         let response = match serde_json::from_str::<Request>(&line) {
-            Ok(request) => handle_request(server, &request),
+            Ok(request) => {
+                // Re-read per request: `settings.set` must be visible to the next call without a
+                // restart (§3.1 rule 4).
+                let api = Api::load(
+                    store,
+                    server.status(),
+                    home.clone(),
+                    base.to_path_buf(),
+                    state,
+                );
+                handle_request_with(server, &request, Some(&api))
+            }
             Err(_) => Response {
                 ok: false,
                 result: None,

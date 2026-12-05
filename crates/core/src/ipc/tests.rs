@@ -2,6 +2,84 @@ use super::*;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 
+/// A daemon-side stub: the only method it implements is `settings.get`, so the test proves the
+/// dispatch reaches it, args survive the wire, and every other name is still refused.
+struct Stub;
+
+impl Methods for Stub {
+    fn call(&self, method: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+        match method {
+            "settings.get" => Ok(serde_json::json!({ "args": args })),
+            other => Err(format!("unknown method: {other}")),
+        }
+    }
+}
+
+#[test]
+fn ipc_delegated_method_receives_its_args() {
+    let dir = std::env::temp_dir().join("agenthound-ipc-delegate");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.sock");
+    let server = IpcServer::bind(&path).unwrap();
+
+    let mut request = Request::new("settings.get", Some(server.token().as_str().to_string()));
+    request.args = Some(serde_json::json!({ "path": "app.theme" }));
+    let response = handle_request_with(&server, &request, Some(&Stub));
+
+    assert!(
+        response.ok,
+        "a delegated method must be answered: {response:?}"
+    );
+    let result = response.result.expect("result");
+    assert_eq!(
+        result["args"]["path"].as_str(),
+        Some("app.theme"),
+        "the arguments reach the method: {result}"
+    );
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ipc_delegated_method_still_needs_the_token() {
+    let dir = std::env::temp_dir().join("agenthound-ipc-delegate-token");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.sock");
+    let server = IpcServer::bind(&path).unwrap();
+
+    let response = handle_request_with(&server, &Request::new("settings.get", None), Some(&Stub));
+
+    assert!(!response.ok, "§5's token check applies to every method");
+    assert_eq!(response.error.as_deref(), Some("missing token"));
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ipc_unknown_method_is_refused_even_with_a_delegate() {
+    let dir = std::env::temp_dir().join("agenthound-ipc-delegate-unknown");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("t.sock");
+    let server = IpcServer::bind(&path).unwrap();
+
+    let response = handle_request_with(
+        &server,
+        &Request::new("invented.method", Some(server.token().as_str().to_string())),
+        Some(&Stub),
+    );
+
+    assert!(!response.ok);
+    assert_eq!(
+        response.error.as_deref(),
+        Some("unknown method: invented.method")
+    );
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn ipc_socket_permissions_0600() {
     let dir = std::env::temp_dir().join("agenthound-ipc-sockperm");
@@ -60,6 +138,7 @@ fn ipc_status_get_default() {
         &Request {
             method: "status.get".to_string(),
             token: Some(server.token().as_str().to_string()),
+            args: None,
         },
     );
     assert!(resp.ok);
@@ -81,6 +160,7 @@ fn ipc_request_with_token_is_answered() {
         &Request {
             method: "events.subscribe".to_string(),
             token: Some(server.token().as_str().to_string()),
+            args: None,
         },
     );
     assert!(resp.ok, "expected an answer, got {:?}", resp.error);
@@ -105,6 +185,7 @@ fn ipc_request_without_token_is_rejected() {
         &Request {
             method: "status.get".to_string(),
             token: None,
+            args: None,
         },
     );
     assert!(!resp.ok, "a tokenless request must not be answered");
@@ -117,6 +198,7 @@ fn ipc_request_without_token_is_rejected() {
         &Request {
             method: "status.get".to_string(),
             token: Some("not-the-session-token".to_string()),
+            args: None,
         },
     );
     assert!(!resp.ok);
@@ -143,6 +225,7 @@ fn subscribe(server: &IpcServer) -> serde_json::Value {
         &Request {
             method: "events.subscribe".to_string(),
             token: Some(server.token().as_str().to_string()),
+            args: None,
         },
     );
     assert!(resp.ok, "subscribe failed: {:?}", resp.error);

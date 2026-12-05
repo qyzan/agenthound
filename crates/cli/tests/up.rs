@@ -82,6 +82,7 @@ fn up_headless_answers_on_its_socket() {
         &Request {
             method: "status.get".to_string(),
             token: Some(token),
+            args: None,
         },
     )
     .expect("the daemon answers status.get");
@@ -181,6 +182,7 @@ fn up_sink_accepts_remote_names() {
         &Request {
             method: "status.get".to_string(),
             token: Some(token),
+            args: None,
         },
     )
     .expect("the daemon answers status.get");

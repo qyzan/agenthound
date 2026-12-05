@@ -27,6 +27,7 @@ mod tests {
         let _ = Request {
             method: String::new(),
             token: None,
+            args: None,
         };
         let _ = Response {
             ok: true,
