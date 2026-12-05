@@ -12,4 +12,7 @@ repository.workspace = true
 libc = "0.2"
 # JSON settings files (`~/.claude/settings.json`, `~/.cursor/*.json`) are diffed as documents.
 serde_json = "1"
+# `docs/stack.md`: inotify/FSEvents/kqueue behind one API, and no polling watcher. The file and
+# config sensors watch directories with it instead of scanning on a timer (T-158).
+notify = "8"
 toml = "0.8"

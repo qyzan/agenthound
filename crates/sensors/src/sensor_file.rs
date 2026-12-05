@@ -164,68 +164,57 @@ impl SensorFile {
 
         thread::spawn(move || {
             let mut watched: HashMap<PathBuf, Watched> = HashMap::new();
-            let scan_interval = Duration::from_millis(100);
+            // The watch is on the directory, not on each file (T-158): an editor or an attacker
+            // that replaces a file with a rename-over would leave a per-inode watch dead.
+            let (events_tx, events_rx) = mpsc::channel::<PathBuf>();
+            let Some(watcher) = watch_dir(&path, events_tx) else {
+                return;
+            };
 
-            while running.load(Ordering::SeqCst) {
-                let mut changed: Vec<(PathBuf, Stamp)> = Vec::new();
-
-                if let Ok(entries) = std::fs::read_dir(&path) {
-                    for entry in entries.flatten() {
-                        if entry.file_type().map_or(true, |ft| !ft.is_file()) {
-                            continue;
-                        }
-                        let entry_path = entry.path();
-                        let Some(current) = stamp(&entry_path) else {
-                            continue;
-                        };
-
-                        match watched.get_mut(&entry_path) {
-                            None => changed.push((entry_path, current)),
-                            Some(known) if known.stamp != current => {
-                                // Fold the write into this window either way: a suppressed
-                                // change must not be reported later as a fresh one.
-                                known.stamp = current;
-                                if known.debounce.should_report() {
-                                    let secret_class = classify_file(&entry_path);
-                                    let event = FileEvent {
-                                        path: entry_path.clone(),
-                                        secret_class,
-                                        detected_at: Instant::now(),
-                                    };
-                                    let _ = tx.send(event);
-                                }
-                            }
-                            Some(_) => {}
-                        }
+            // First sight reports each file once — the baseline a fresh start has always
+            // reported — and remembers its stamp so the next event is a real change.
+            if let Ok(entries) = std::fs::read_dir(&path) {
+                for entry in entries.flatten() {
+                    if entry.file_type().map_or(true, |ft| !ft.is_file()) {
+                        continue;
+                    }
+                    let file_path = entry.path();
+                    if let Some(current) = stamp(&file_path) {
+                        report(&mut watched, interval_ms, &tx, file_path, current);
                     }
                 }
-
-                // First sight: record the watch and report once, then stay quiet until the
-                // stamp changes. This is what stops the same path being reported every tick.
-                for (file_path, current) in changed {
-                    let secret_class = classify_file(&file_path);
-                    let event = FileEvent {
-                        path: file_path.clone(),
-                        secret_class,
-                        detected_at: Instant::now(),
-                    };
-                    let _ = tx.send(event);
-                    // Stamp the debounce window at this event: a fresh `PathDebounce` starts
-                    // its clock one interval in the past, which would let the very next change
-                    // through instead of folding it into this event.
-                    let mut debounce = PathDebounce::new(interval_ms);
-                    debounce.should_report();
-                    watched.insert(
-                        file_path,
-                        Watched {
-                            stamp: current,
-                            debounce,
-                        },
-                    );
-                }
-
-                thread::sleep(scan_interval);
             }
+
+            while running.load(Ordering::SeqCst) {
+                let Ok(event_path) = events_rx.recv_timeout(Duration::from_millis(100)) else {
+                    continue;
+                };
+                if event_path.parent() != Some(path.as_path()) {
+                    continue;
+                }
+                // A vanished file is quiet, as it was while scanning: a removal is not a read.
+                let Some(current) = stamp(&event_path) else {
+                    continue;
+                };
+                match watched.get_mut(&event_path) {
+                    // A file created after the start, or recreated by a rename-over.
+                    None => report(&mut watched, interval_ms, &tx, event_path, current),
+                    Some(known) if known.stamp != current => {
+                        // Fold the write into this window either way: a suppressed change must
+                        // not be reported later as a fresh one.
+                        known.stamp = current;
+                        if known.debounce.should_report() {
+                            let _ = tx.send(FileEvent {
+                                path: event_path.clone(),
+                                secret_class: classify_file(&event_path),
+                                detected_at: Instant::now(),
+                            });
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
+            drop(watcher);
         });
     }
 
@@ -237,6 +226,52 @@ impl SensorFile {
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
     }
+}
+
+/// Report one path once and start its debounce window at this event: a fresh `PathDebounce`
+/// starts its clock one interval in the past, which would let the very next change through
+/// instead of folding it into this event.
+fn report(
+    watched: &mut HashMap<PathBuf, Watched>,
+    interval_ms: u64,
+    tx: &mpsc::Sender<FileEvent>,
+    path: PathBuf,
+    current: Stamp,
+) {
+    let _ = tx.send(FileEvent {
+        secret_class: classify_file(&path),
+        path: path.clone(),
+        detected_at: Instant::now(),
+    });
+    let mut debounce = PathDebounce::new(interval_ms);
+    debounce.should_report();
+    watched.insert(
+        path,
+        Watched {
+            stamp: current,
+            debounce,
+        },
+    );
+}
+
+/// A non-recursive watch on `dir` that sends every touched path, or `None` when the platform
+/// has no watcher for it (the sensor then reports only its first sight).
+pub(crate) fn watch_dir(
+    dir: &Path,
+    tx: mpsc::Sender<PathBuf>,
+) -> Option<notify::RecommendedWatcher> {
+    use notify::{RecursiveMode, Watcher};
+
+    let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+        if let Ok(event) = result {
+            for path in event.paths {
+                let _ = tx.send(path);
+            }
+        }
+    })
+    .ok()?;
+    watcher.watch(dir, RecursiveMode::NonRecursive).ok()?;
+    Some(watcher)
 }
 
 /// Classify a file by its secret class based on path patterns.

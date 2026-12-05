@@ -215,13 +215,14 @@ pub struct ConfigLeafEvent {
     pub new: String,
 }
 
-/// How often the watched files are re-read: one poll per run-loop tick.
-const POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// One report per file per window: a write burst is one change set, as before (T-158).
+const DEBOUNCE_MS: u64 = 200;
 
-/// `sensor-config`: polls agent settings files and reports each leaf whose value changed.
+/// `sensor-config`: watches agent settings directories and reports each leaf whose value changed.
 ///
 /// A file's first read is a baseline, not a change, so starting the daemon on an existing home
-/// reports nothing; an unchanged file is re-read every tick and reports nothing either. The
+/// reports nothing; a file is re-read when its directory reports a touch, and an unchanged file
+/// reports nothing either. The
 /// sensor never carries the whole document into an event (ADR-0002): only the leaf path and the
 /// two rendered values leave this module.
 pub struct SensorConfig {
@@ -246,6 +247,25 @@ impl SensorConfig {
         let running = Arc::clone(&self.running);
 
         thread::spawn(move || {
+            // Watch the directories, not the files (§6.3): a rename-over replaces the inode, and
+            // a per-file watch would die with it.
+            let (events_tx, events_rx) = mpsc::channel::<PathBuf>();
+            let mut watchers = Vec::new();
+            let mut dirs: Vec<PathBuf> = Vec::new();
+            for dir in files
+                .iter()
+                .filter_map(|path| path.parent().map(std::path::Path::to_path_buf))
+            {
+                if dirs.contains(&dir) {
+                    continue;
+                }
+                dirs.push(dir.clone());
+                if let Some(watcher) = crate::sensor_file::watch_dir(&dir, events_tx.clone()) {
+                    watchers.push(watcher);
+                }
+            }
+
+            // A file's first read is the baseline, so starting on an existing home is quiet.
             let mut last: BTreeMap<PathBuf, String> = files
                 .iter()
                 .filter_map(|path| {
@@ -254,33 +274,54 @@ impl SensorConfig {
                         .map(|text| (path.clone(), text))
                 })
                 .collect();
+            let mut debounce: BTreeMap<PathBuf, crate::sensor_file::PathDebounce> = files
+                .iter()
+                .map(|path| {
+                    (
+                        path.clone(),
+                        crate::sensor_file::PathDebounce::new(DEBOUNCE_MS),
+                    )
+                })
+                .collect();
 
             while running.load(Ordering::SeqCst) {
-                thread::sleep(POLL_INTERVAL);
-                for path in &files {
-                    // A file that vanished reports nothing: a removal is not a leaf change we
-                    // can name, and a recreated file is compared against its last text.
-                    let Ok(text) = std::fs::read_to_string(path) else {
-                        continue;
-                    };
-                    let previous = last.get(path).cloned().unwrap_or_default();
-                    if previous == text {
-                        continue;
-                    }
-                    for leaf in compute_diff(&previous, &text).leaves() {
-                        let event = ConfigLeafEvent {
-                            path: path.clone(),
-                            key: leaf.key,
-                            old: leaf.old,
-                            new: leaf.new,
-                        };
-                        if tx.send(event).is_err() {
-                            return;
-                        }
-                    }
-                    last.insert(path.clone(), text);
+                let Ok(path) = events_rx.recv_timeout(Duration::from_millis(100)) else {
+                    continue;
+                };
+                if !files.contains(&path) {
+                    continue;
                 }
+                // The window folds a burst into the change set already reported; the next read
+                // then diffs from the last text, so nothing is lost.
+                let Some(limit) = debounce.get_mut(&path) else {
+                    continue;
+                };
+                if !limit.should_report() {
+                    continue;
+                }
+                // A file that vanished reports nothing: a removal is not a leaf change we can
+                // name, and a recreated file is compared against its last text.
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                let previous = last.get(&path).cloned().unwrap_or_default();
+                if previous == text {
+                    continue;
+                }
+                for leaf in compute_diff(&previous, &text).leaves() {
+                    let event = ConfigLeafEvent {
+                        path: path.clone(),
+                        key: leaf.key,
+                        old: leaf.old,
+                        new: leaf.new,
+                    };
+                    if tx.send(event).is_err() {
+                        return;
+                    }
+                }
+                last.insert(path, text);
             }
+            drop(watchers);
         });
     }
 
@@ -288,7 +329,7 @@ impl SensorConfig {
         self.running.store(false, Ordering::SeqCst);
     }
 
-    /// Whether the polling loop is still running, for `status.get`.
+    /// Whether the watcher thread is still running, for `status.get`.
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
     }

@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.7 audit findings + M8 redesign open · **Updated:** 2026-12-05 (T-157 done, now T-154; board 115/128)
+**Milestone:** M6.7 audit findings + M8 redesign open · **Updated:** 2026-12-05 (T-158 done, now T-154; board 116/128)
 
 ## Now
 
@@ -13,7 +13,7 @@
 
 ## Next
 
-1. T-155–T-156, T-158–T-159 after T-154. Findings and evidence: `docs/plan/audit-2026-12-05.md`. M8 redesign (Calm, dark first; T-166–T-174): T-166/T-167 can run beside the audit cards, the screen cards wait for T-154/T-156.
+1. T-155–T-156, T-159 after T-154. Findings and evidence: `docs/plan/audit-2026-12-05.md`. M8 redesign (Calm, dark first; T-166–T-174): T-166/T-167 can run beside the audit cards, the screen cards wait for T-154/T-156.
 2. Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names, full §6.4 session gating. §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
 
 ## Blocked
@@ -24,11 +24,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-158 | sensors: directory watches (notify) replace the file scan and the config poll | 2026-12-05 |
 | T-157 | daemon: one detector set fed per tick, and a buffer capped to the longest rule window | 2026-12-05 |
 | T-161 | store/daemon: data dir 0700, store files and `alerts.jsonl` 0600 | 2026-12-05 |
 | T-165 | ipc/daemon: one daemon per socket, and SIGTERM/SIGINT stop it cleanly | 2026-12-05 |
 | T-160 | daemon: `--help`/`--version` answer and a bad flag is refused, without a run | 2026-12-05 |
-| T-174 | api: AI-REL-001 and AI-EXF-014 answer real remediation steps | 2026-12-05 |
 
 ## Facts a resuming agent needs
 
