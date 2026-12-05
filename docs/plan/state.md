@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.7 audit findings + M8 redesign open · **Updated:** 2026-12-05 (filed T-150–T-174; board 103/128)
+**Milestone:** M6.7 audit findings + M8 redesign open · **Updated:** 2026-12-05 (T-150 done, now T-151; board 104/128)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-150 | detect/daemon: one finding per firing, dedupe by incident — today a rule alerts once per daemon lifetime | M | todo |
+| T-151 | detect: AI-REL-001 matches nested dotted keys and never fires on a removal | M | todo |
 
 ## Next
 
-1. T-151 (AI-REL-001 nested keys + removal false positive) → T-154 (Incident screen reachable) → T-153 (`minimal` leaks paths) → T-163 (stored incidents); then T-152, T-155–T-162, T-164, T-165. Findings and evidence: `docs/plan/audit-2026-12-05.md`. M8 redesign (Calm, dark first; T-166–T-174): T-166/T-167 can run beside the audit cards, the screen cards wait for T-154/T-156.
+1. T-154 (Incident screen reachable) → T-153 (`minimal` leaks paths) → T-163 (stored incidents); then T-152, T-155–T-162, T-164, T-165. Findings and evidence: `docs/plan/audit-2026-12-05.md`. M8 redesign (Calm, dark first; T-166–T-174): T-166/T-167 can run beside the audit cards, the screen cards wait for T-154/T-156.
 2. Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names, full §6.4 session gating. §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
 
 ## Blocked
@@ -24,11 +24,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-150 | detect/daemon: every firing is its own finding and incident, not one per rule | 2026-12-05 |
 | T-149 | ui: Telegram channel collects token + chat id, so the sink passes validation | 2026-12-05 |
 | T-148 | store: `triage` table keeps ack/snooze, so `incident.get` survives a restart | 2026-12-05 |
 | T-147 | ui: `daemon_request` forwards arguments, so each screen's write reaches the daemon | 2026-12-05 |
 | T-146 | ipc: the remaining thirteen §5 methods answer on the daemon socket | 2026-12-05 |
-| T-145 | daemon: `mono` continues above the stored head, so a restart appends | 2026-12-04 |
 
 ## Facts a resuming agent needs
 

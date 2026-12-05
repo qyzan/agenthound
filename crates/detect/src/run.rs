@@ -1,8 +1,9 @@
 //! The detection entry point: an event stream in, findings out.
 //!
 //! The shipped set is four detectors (`crate::rules`, ADR-0008), fed every stored event in
-//! stream order. One finding per rule per stream is enough here: merging and dedupe across
-//! sessions belong to the alert layer (`detection-spec.md` §6).
+//! stream order. Every firing is its own finding (T-150): merging firings of one rule would
+//! hand the alert layer one incident whose evidence keeps growing, and a second relay in
+//! another file would reuse the first incident's id (`detection-spec.md` §6).
 
 use serde_yaml::Value;
 
@@ -49,7 +50,11 @@ pub struct Finding {
     pub evidence: Vec<String>,
 }
 
-/// Run the shipped detectors over the events, in stream order, and return their findings.
+/// Run the shipped detectors over the events, in stream order, and return one finding per
+/// firing.
+///
+/// Two firings of the same rule are two findings: their evidence is what made each one fire, so
+/// the alert layer can key an incident on it without a later firing rewriting the earlier id.
 pub fn run(events: &[Value]) -> Vec<Finding> {
     let mut detectors = shipped_detectors();
     let mut findings: Vec<Finding> = Vec::new();
@@ -57,27 +62,10 @@ pub fn run(events: &[Value]) -> Vec<Finding> {
     for event in events {
         for detector in &mut detectors {
             if let Some(finding) = detector.feed(event) {
-                record(&mut findings, finding);
+                findings.push(finding);
             }
         }
     }
 
     findings
-}
-
-/// Record one firing, keeping every evidence id the rule matched.
-fn record(findings: &mut Vec<Finding>, finding: Finding) {
-    if let Some(existing) = findings
-        .iter_mut()
-        .find(|existing| existing.rule == finding.rule)
-    {
-        for id in finding.evidence {
-            if !existing.evidence.contains(&id) {
-                existing.evidence.push(id);
-            }
-        }
-        return;
-    }
-
-    findings.push(finding);
 }

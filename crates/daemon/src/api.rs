@@ -348,7 +348,10 @@ impl Api<'_> {
 }
 
 /// The incident id the alert envelope also uses: the last evidence id.
-fn incident_id(finding: &detect::Finding) -> String {
+///
+/// Each firing is its own finding (T-150), so the id names this firing and does not move when the
+/// rule fires again; the daemon's spool dedupes on it.
+pub(crate) fn incident_id(finding: &detect::Finding) -> String {
     finding
         .evidence
         .last()

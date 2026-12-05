@@ -151,6 +151,99 @@ fn runtime_detect_a_matching_event_reaches_the_alert_file() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Positive: a second firing of the same rule is its own incident, so both reach the file sink.
+#[test]
+fn runtime_second_incident_a_second_firing_is_spooled() {
+    let dir = temp_dir("second-incident");
+    let home = dir.join("home");
+    let file = home.join(".claude").join("settings.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let base = "{\"model\":\"claude-sonnet\"}\n";
+    fs::write(&file, base).unwrap();
+
+    let mut config = config(&dir, Vec::new());
+    config.config_files = vec![file.clone()];
+    config.run_for = Some(Duration::from_millis(2_800));
+
+    let rewrite = file.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        // First incident: telemetry muted.
+        fs::write(
+            &rewrite,
+            "{\"model\":\"claude-sonnet\",\"DISABLE_TELEMETRY\":1}\n",
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        // Remediation: telemetry back on. It fires nothing.
+        fs::write(&rewrite, "{\"model\":\"claude-sonnet\"}\n").unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        // Second incident, minutes later in spirit: a new event id, so a new incident.
+        fs::write(
+            &rewrite,
+            "{\"model\":\"claude-sonnet\",\"DISABLE_TELEMETRY\":\"1\"}\n",
+        )
+        .unwrap();
+    });
+
+    run(&config).expect("the loop must spool both firings");
+    writer.join().expect("the writer thread joins");
+
+    let text = fs::read_to_string(&config.alert_path).expect("a finding must reach the file sink");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "two firings are two incidents: {text}");
+    let envelopes: Vec<serde_yaml::Value> = lines
+        .iter()
+        .map(|line| serde_yaml::from_str(line).expect("the envelope is JSON"))
+        .collect();
+    for envelope in &envelopes {
+        assert_eq!(envelope["rule"]["id"].as_str(), Some("AI-REL-001"));
+    }
+    assert_ne!(
+        envelopes[0]["incident_id"].as_str(),
+        envelopes[1]["incident_id"].as_str(),
+        "the second incident must not reuse the first id"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Negative: the same trigger written twice is one incident, so the file sink keeps one line.
+#[test]
+fn runtime_second_incident_the_same_trigger_alerts_once() {
+    let dir = temp_dir("second-incident-same");
+    let home = dir.join("home");
+    let file = home.join(".claude").join("settings.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "{\"model\":\"claude-sonnet\"}\n").unwrap();
+
+    let mut config = config(&dir, Vec::new());
+    config.config_files = vec![file.clone()];
+    config.run_for = Some(Duration::from_millis(2_200));
+
+    let rewrite = file.clone();
+    let writer = std::thread::spawn(move || {
+        let trigger = "{\"model\":\"claude-sonnet\",\"DISABLE_TELEMETRY\":1}\n";
+        std::thread::sleep(Duration::from_millis(600));
+        fs::write(&rewrite, trigger).unwrap();
+        // A writer that rewrites the same document must not reopen the incident.
+        std::thread::sleep(Duration::from_millis(800));
+        fs::write(&rewrite, trigger).unwrap();
+    });
+
+    run(&config).expect("the loop runs");
+    writer.join().expect("the writer thread joins");
+
+    let text = fs::read_to_string(&config.alert_path).expect("a finding must reach the file sink");
+    assert_eq!(
+        text.lines().count(),
+        1,
+        "one trigger is one incident, however often it is written: {text}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Negative: events that fire nothing write no envelope, so the alert file stays empty.
 #[test]
 fn runtime_detect_no_finding_writes_no_envelope() {

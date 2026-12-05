@@ -632,23 +632,26 @@ fn serve_connection(
 }
 
 /// Feed every stored event of this run through the shipped detectors and spool one envelope per
-/// firing.
+/// incident.
 ///
-/// `detect::run` reports one finding per rule per call, so a rule already spooled is skipped: the
-/// next tick must not repeat an alert the delivery loop has not sent yet.
+/// `detect::run` re-reports every firing on each tick, so an incident already spooled is skipped
+/// by its id: the next tick must not repeat an alert the delivery loop has not sent yet, while a
+/// second firing of the same rule (another file, another key, minutes later) is a new incident
+/// and must be spooled (T-150).
 fn detect_into(
     events: &[Value],
     alerted: &mut HashSet<String>,
     delivery: &mut DeliveryLoop<SinkSet>,
 ) {
     for finding in detect::run(events) {
-        if alerted.contains(&finding.rule) {
+        let incident_id = api::incident_id(&finding);
+        if alerted.contains(&incident_id) {
             continue;
         }
         let envelope = envelope_from(&finding, events);
         match delivery.manager.spool.enqueue(envelope) {
             Ok(()) => {
-                alerted.insert(finding.rule.clone());
+                alerted.insert(incident_id);
             }
             Err(error) => {
                 eprintln!("agenthoundd: spool rejected {}: {error}", finding.rule);
