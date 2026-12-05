@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-184 done — a read no longer wakes the watchers; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 137/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-199 done — `detect.preset` is ADR-0014's depth/permission profile; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 138/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-199 | docs: ADR-0010 depth and permission profiles (Quiet / Balanced / Strict) + the `detect.preset` table | S | todo |
+| T-194 | `--no-egress` is real: `alerts.no_egress` disables every remote sink and the heartbeat; `status.get` says so | S | todo |
 
 ## Next
 
-1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 (T-198, T-199) → A (T-184, T-194) → B (T-185–T-188) → C exfil (T-200–T-208) → D v0.1 rules (T-209–T-216) → E anti-FP (T-191, T-217–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
+1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A (T-194) → B (T-185–T-188) → C exfil (T-200–T-208) → D v0.1 rules (T-209–T-216) → E anti-FP (T-191, T-217–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
 2. The user's decisions are in backlog.md's M6.10 intro (`main` = T-182, IDLE gating kept with T-186/T-187, unprivileged-first reads, preset = depth/permission profile); do not reopen them.
 
 ## Blocked
@@ -27,6 +27,7 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-199 | docs: ADR-0014 depth and permission profiles (Quiet / Balanced / Strict) + the `detect.preset` table | 2026-12-05 |
 | T-184 | sensors: `watch_dir` drops `Access(_)` so the config sensor's own read of `settings.json` no longer re-arms it (NEW-9) | 2026-12-05 |
 | T-198 | docs: the agent log rolls over at ~30 KB (`YYYY-MM-DD-2.md`), so a session no longer reads an 80 KB file | 2026-12-05 |
 | T-182 | sensors: both watchers block on `recv()` and `stop` wakes them — 19.8 → 8.8 context switches/s for the daemon | 2026-12-05 |
@@ -41,6 +42,7 @@
 - The cap measures `footprint_bytes()` (DB + `-wal` + `-shm`) after folding the WAL in; a round evicts the oldest rows of the cheapest `class_days` class (raw → D3/D4 → D1/D2 → incidents), then trims the freelist; a row larger than the whole budget is evicted alone rather than skipped.
 - Cap eviction records evicted ids (`evicted_events`, only those a survivor still names), so `verify()` counts a gap as `Replay.trims`; a genuine `PrevMismatch` still reports.
 - Rules (T-133): four Rust detectors in `detect::rules` + `rules/detection/*.toml` (ADR-0008); the YAML parser, matcher and sequence engine are gone; `Tier` lives in `rules`.
+- Profiles (T-199): `detect.preset` = ADR-**0014** (`docs/adr/0014-depth-and-permission-profiles.md`), carded as "ADR-0010" — 0010 is the posture ADR, so T-201/T-203/T-204/T-230 saying ADR-0010 for Quiet/Balanced/Strict mean 0014; Balanced is today's sources, thresholds untouched.
 - `handle_request` refuses `token: None` (`missing token`) and a wrong token (`invalid token`); nothing is exempt.
 - §5 surface (T-146): `handle_request_with(server, request, Some(&dyn Methods))` keeps the token check in `core`; `daemon::api::Api` answers the other thirteen methods over `Store` + `Document` + `inventory`, rebuilt per request. `Request.args` is optional JSON. `settings.reset` deletes only the config document. Triage lives in the store's `triage` table (`Store::acknowledge`/`snooze`/`triage`), not in `ApiState`, so a restart reads it back; `incident.get` answers `snoozed_until` too (T-148). `daemon_request` forwards `args` (T-147), and `settings.set` renders nested values as TOML inline tables, not JSON.
 - `events.subscribe` answers one coalesced 250 ms batch (`events`, `dropped`); `publish` holds ≤ 8192, drops the oldest.
@@ -56,11 +58,9 @@
 - `append` rejects a sealed event with no `prev`; `open` resumes a stored head, or restarts at genesis if the last row has no id (`replay` flags it).
 - Unmatched files are `Candidate`s, never `Install`s; `counts.installs` is distinct `(family, scope)`; checkpoints in `<home>/.inventory_scan_checkpoints.db`, fingerprint = one `stat` (mtime+ctime s+ns, size, inode).
 - Tray (T-054/T-155): red = critical, amber = degraded/pause; badge counts open critical/high by the episode's own `severity` and `open` flag (T-178: a tier is not a severity; the timeline and `incident.get` both send the word, `null` when none was stored); an episode also carries `title`, the folded `subject` and the RFC 3339 `ts`, so the Activity row dates itself in the user's own zone and, without a read → destination pair, names the title and subject (T-179); pause 15 m/1 h/4 h resumes itself; menu ids dispatch through `trayAction` and the icon tone/badge go to the shell via `set_tray_state`; hidden freezes the webview; tray off = quit (0 MB).
-- Wizard (T-051): step 2 calls `scan.start`; only a finished scan earns "Monitoring now active", and a real run stops in step 2 today.
-- Supply chain (T-061): `deny.toml` allows ten licenses, denies wildcards/foreign registries, no advisory ignores; `cargo audit` clean; `scripts/sbom.sh` writes CycloneDX per package.
-- Release (T-060): dist targets the host (`--artifacts local`); app bundles, other OSes and cosign are in `release-app.yml`.
+- Wizard (T-051): step 2 calls `scan.start`; only a finished scan earns "Monitoring now active", and a real run stops in step 2 today. Doctor (T-055): static matrix + daemon report; unreported = `unavailable`; one copy-paste fix per gap.
+- Supply chain (T-061): `deny.toml` allows ten licenses, denies wildcards/foreign registries, no advisory ignores; `cargo audit` clean; `scripts/sbom.sh` writes CycloneDX per package. Release (T-060): dist targets the host (`--artifacts local`); app bundles, other OSes and cosign are in `release-app.yml`.
 - A11y + memory (T-056/T-173): `?` sheet, Escape + focus return, named controls, no px in `.tsx` or `.css`, four distinct severity shapes, a11y run per theme (`AH_THEME=dark|light`); hidden freezes the webview (`WEBKIT_DISABLE_DMABUF_RENDERER=1`). PSS re-measured 2026-12-05: 163.6/120.2/0 MB open/tray/closed vs 150/90/0 — over (T-092 had 151.8 open).
-- Doctor (T-055): static matrix + daemon report; unreported = `unavailable`; one copy-paste fix per gap.
 - Timeline/Incident (T-053/T-154/T-170/T-171): rows expand to evidence ids, gaps inline as a hatched `role="note"` *Blind period*; `App` opens an incident from *Open incident* or `agenthound://incident/<id>`; Incident is the Calm layout — `what_happened` as title, recorded steps from evidence, a `−`/`+` diff from the evidence metadata's `key`/`old`/`new`, the daemon's `remediation` steps only (empty list = no button), *It was me — mark as reviewed* = ack, *Remind me in an hour* = snooze 60, *Export a safe report*. Home (T-169): verdict hero with the newest incident's `what_happened` and *See what happened*, posture ring (raw `status.posture` still printed), up to three `doctor.report` fixes, agent cards with running state called *not reported* because `agents.list` has none, coverage from `status.gaps`. Settings (T-052/T-172): one entry per §3 key in one card per group, effective value + `source:` on the same line for every key (T-172 test walks all of them), invalid values rejected before `settings.set`, delete-all typed, secrets masked; the allowlist (T-140) offers the 17 families as pickers and still takes a typed custom id. Doctor (T-172): a row per capability with a named state pill, *Sees*/*Cannot see*, `doctor exit N` and a copyable fix; degraded states listed below.
 - Shell (T-050/T-143/T-156): `status()` is `Live` only when `status.get` answers, else `Degraded { reason }`; a live window keeps one `events.subscribe` in flight (250 ms after each answer) and a failure freezes the data behind §8's stale banner with its timestamp; a screen takes `revision` as a prop and re-reads in place, never keyed on it (T-176: a remount lost state and typed Settings text; Settings skips a read while a field is dirty, Incident keeps a local ack); token `<socket>.token` `0600`; one shell per session; build with `npm --prefix ui run build` first, then `cargo build -p ui --features desktop` (GTK/WebKit headers, `tray-icon` feature, icon in `ui/icons/`).
 - Design (T-166–T-168): every colour/size/radius is in `ui/src/theme/tokens.ts` (`dark`/`light`, `type`, `spacing`, `radius`, `focusRing`); `theme.css` declares them as `--ah-*` on `data-theme` with both blocks top-level (T-175: nested, a block never matched and the window was unstyled; `theme_css` now reads the applied value), `App` sets it from `app.theme` (`system` follows live) and its toggle writes `app.theme`, `Settings::defaults` is dark; Manrope/Inter/JetBrains Mono are local variable woff2 + OFL in `ui/src/assets/fonts/`; `theme_contrast` holds every pair at 4.5:1 (3:1 large) and `theme_css` keeps the stylesheet equal to the tokens; the shell is header + tabs (Home/Activity/Agents/Health/Settings) on `components/primitives.tsx` (`Button`, `Card`, `Pill`, `SeverityTag`), no hex in components; `docs/design.md` is the direction and inventory.

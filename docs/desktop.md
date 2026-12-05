@@ -132,6 +132,18 @@ requires scrolling past advanced options.
 | | Terminal wrapper (installed / not installed) | `prevent.wrapper` |
 | | Config guard (warn / block / off) | `prevent.guard.mode` |
 
+`detect.preset` is a depth-and-permission profile, not a sensitivity slider
+([ADR-0014](adr/0014-depth-and-permission-profiles.md)):
+
+| Profile | What it watches | Privilege it may use |
+|---|---|---|
+| Quiet | config files and process start/exit; no secret reads and no network sampling | none |
+| Balanced (default) | + secret-dir reads and session network sampling while an agent runs | none |
+| Strict | + the kernel's own sources while an agent runs | `CAP_NET_ADMIN` for process events and `CAP_SYS_ADMIN` for who read a secret, only when the process already has them |
+
+A profile is a ceiling: Strict without the capability falls back to Balanced's source and
+Doctor says which one is in use. Quiet drops D3/D4 from the digest; D1/D2 still page.
+
 ### 3.1 Rules every control follows
 
 1. **Effective value is always visible**, including when a config file, an environment
