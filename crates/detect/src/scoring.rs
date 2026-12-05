@@ -14,6 +14,16 @@ pub fn base_score(tier: &Tier) -> i32 {
     }
 }
 
+/// The same base, named as the events carry it (`tier: D3`).
+pub fn base_score_named(tier: &str) -> i32 {
+    match tier {
+        "D1" => 95,
+        "D2" => 82,
+        "D3" => 70,
+        _ => 45,
+    }
+}
+
 /// A scoring modifier with its delta and a human-readable name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Modifier {
@@ -51,7 +61,11 @@ pub const DEDUPE_WINDOW_MONO: u64 = 600_000_000_000;
 /// `score = clamp(base(tier) + capped_sum(modifiers), 0, 100)`
 /// where `capped_sum` clamps the modifier sum to ±40.
 pub fn compute_score(tier: &Tier, modifiers: &[Modifier]) -> u32 {
-    let base = base_score(tier);
+    score_from_base(base_score(tier), modifiers)
+}
+
+/// The same formula from a base already chosen — the runtime reads the tier off the finding.
+pub fn score_from_base(base: i32, modifiers: &[Modifier]) -> u32 {
     let raw_sum: i32 = modifiers.iter().map(|m| m.delta).sum();
     let capped = raw_sum.clamp(-MODIFIER_CAP, MODIFIER_CAP);
     (base + capped).clamp(0, 100) as u32
@@ -93,6 +107,17 @@ pub enum Presentation {
     Info,
     /// < 40 — evidence retained, never shown
     Log,
+}
+
+/// The severity word §4's band gives a firing: the alert envelope carries this, not the rule's
+/// own severity, so the presentation and the score cannot disagree (T-217).
+pub fn severity_for(score: u32) -> &'static str {
+    match presentation(score) {
+        Presentation::Critical => "critical",
+        Presentation::High => "high",
+        Presentation::Info => "info",
+        Presentation::Log => "log",
+    }
 }
 
 pub fn presentation(score: u32) -> Presentation {

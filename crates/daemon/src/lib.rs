@@ -35,6 +35,7 @@ use alert::{
 };
 use api::{Api, ApiState};
 use detect::Finding;
+use detect::scoring::{self, Modifier, Presentation};
 use inventory::posture;
 use sensors::{
     ConfigLeafEvent, FileEvent, NetEvent, NetEventType, ProcessEvent, ProcessEventType,
@@ -2692,6 +2693,128 @@ impl Detection {
     }
 }
 
+/// §4: `critical` and `high` reach a sink; `info` is the timeline's and `log` is evidence only.
+fn pages(presentation: Presentation) -> bool {
+    matches!(presentation, Presentation::Critical | Presentation::High)
+}
+
+/// §4's score for one firing: the tier's base plus what its own rows earn, capped ±40 by
+/// `scoring::score_from_base`. The severity word follows the score, so a rule's TOML
+/// `severity` can no longer say `high` about a `critical` number.
+fn score_firing(finding: &mut Finding, events: &[Value]) -> u32 {
+    let modifiers = scoring_modifiers(finding, events);
+    let score = scoring::score_from_base(scoring::base_score_named(&finding.tier), &modifiers);
+    finding.score = i64::from(score);
+    finding.severity = scoring::severity_for(score).to_string();
+    score
+}
+
+/// The §4 modifiers the rows support. VPS ASN, the IOC feed and the session p90 baseline are not
+/// wired yet — an unmeasured modifier is left out, never guessed.
+fn scoring_modifiers(finding: &Finding, events: &[Value]) -> Vec<Modifier> {
+    let cited: Vec<&Value> = events
+        .iter()
+        .filter(|event| {
+            event
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| finding.evidence.iter().any(|existing| existing == id))
+        })
+        .collect();
+    let kind =
+        |event: &Value, wanted: &str| event.get("kind").and_then(Value::as_str) == Some(wanted);
+    let mono = |event: &Value| event.get("mono").and_then(Value::as_u64);
+    let egress: Vec<&Value> = cited
+        .iter()
+        .copied()
+        .filter(|event| kind(event, "net.egress"))
+        .collect();
+    let mut modifiers = Vec::new();
+
+    if egress
+        .iter()
+        .any(|event| event.get("dst_first_seen").and_then(Value::as_bool) == Some(true))
+    {
+        modifiers.push(Modifier::new(
+            "destination never seen",
+            scoring::MOD_DESTINATION_NEVER_SEEN,
+        ));
+    }
+
+    // §4's named declared endpoint: the family's own, from `rules/agents/*.toml`.
+    if let Some(family) = cited.iter().find_map(|event| {
+        event
+            .get("proc")
+            .and_then(|proc| proc.get("agent"))
+            .and_then(|agent| agent.get("family"))
+            .and_then(Value::as_str)
+    }) {
+        let declared = declared_endpoints(family);
+        if egress.iter().any(|event| {
+            dst_host(event).is_some_and(|host| {
+                declared
+                    .iter()
+                    .any(|endpoint| endpoint.eq_ignore_ascii_case(&host))
+            })
+        }) {
+            modifiers.push(Modifier::new(
+                "declared endpoint",
+                scoring::MOD_DESTINATION_DECLARED_ENDPOINT,
+            ));
+        }
+    }
+
+    // The episode the finding fired in: rows already in the window, never after the firing.
+    let newest = cited.iter().filter_map(|event| mono(event)).max();
+    let before = |contained: u64| {
+        newest.is_some_and(|newest| newest.saturating_sub(contained) <= DETECT_WINDOW_NANOS)
+    };
+    let in_window = |wanted: &str, within_ms: u64| {
+        let Some(newest) = newest else { return false };
+        events.iter().any(|event| {
+            kind(event, wanted)
+                && mono(event).is_some_and(|at| {
+                    before(at) && newest.saturating_sub(at) <= within_ms * NS_PER_MS
+                })
+        })
+    };
+    // A relay rule's own row is a config change; that is not "a config change alongside it".
+    if cited.iter().any(|event| !kind(event, "config.change"))
+        && in_window("config.change", 5 * 60 * 1000)
+    {
+        modifiers.push(Modifier::new(
+            "config changed in the episode",
+            scoring::MOD_CONFIG_CHANGED_SAME_EPISODE,
+        ));
+    }
+    if in_window("pkg.install", 10 * 60 * 1000) {
+        modifiers.push(Modifier::new(
+            "package installed recently",
+            scoring::MOD_PACKAGE_INSTALLED_RECENTLY,
+        ));
+    }
+    modifiers
+}
+
+/// The endpoints a family declares in `rules/agents/*.toml`.
+fn declared_endpoints(family: &str) -> Vec<String> {
+    inventory::signature::default_signatures()
+        .into_iter()
+        .find(|signature| signature.family == family)
+        .map(|signature| signature.endpoints)
+        .unwrap_or_default()
+}
+
+/// The host of an egress row's destination: `dst` is `ip:port`, so the port comes off last.
+fn dst_host(event: &Value) -> Option<String> {
+    let dst = event.get("dst").and_then(Value::as_str)?;
+    let host = match dst.rsplit_once(':') {
+        Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
+        _ => dst,
+    };
+    (!host.is_empty()).then(|| host.to_string())
+}
+
 /// Spool one envelope per finding a tick produced.
 ///
 /// An incident already spooled is skipped by its id, so a second tick never repeats an alert the
@@ -2707,7 +2830,15 @@ fn detect_into(
     delivery: &mut DeliveryLoop<SinkSet>,
     state: &ApiState,
 ) {
-    for finding in detection.feed(rows) {
+    for mut finding in detection.feed(rows) {
+        // §4: the rule's tier sets the base, the rows the finding cites set the modifiers, and the
+        // resulting score — not the rule's own number — decides what a person ever sees (T-217).
+        let score = score_firing(&mut finding, detection.events());
+        let presentation = scoring::presentation(score);
+        if presentation == Presentation::Log {
+            // `< 40`: evidence retained, never shown — no incident, no sink (§4).
+            continue;
+        }
         let incident_id = api::incident_id(&finding);
         if alerted.contains(&incident_id) {
             continue;
@@ -2729,35 +2860,36 @@ fn detect_into(
             alerted.insert(incident_id);
             continue;
         }
-        let envelope = envelope_from(&finding, detection.events());
-        match delivery.manager.spool.enqueue(envelope) {
-            Ok(()) => {
-                let incident = Incident {
-                    incident_id: incident_id.clone(),
-                    rule: finding.rule.clone(),
-                    tier: finding.tier.clone(),
-                    severity: finding.severity.clone(),
-                    score: finding.score,
-                    title: finding.title.clone(),
-                    evidence: finding.evidence.clone(),
-                    created_ts: now_ts(),
-                };
-                if let Err(error) = store.record_incident(&incident) {
-                    eprintln!("agenthoundd: incident {incident_id} was not stored: {error}");
-                }
-                // §2.1: this firing can make the next verdict say `Needs attention`, without a
-                // store read on the tick.
-                state.open_incidents().record(
-                    &incident_id,
-                    u32::try_from(finding.score).unwrap_or(0),
-                    triage,
-                );
-                alerted.insert(incident_id);
-            }
-            Err(error) => {
+        // §4: `info` (40–59) is the timeline's — stored, never sent to a sink or a toast.
+        if pages(presentation) {
+            let envelope = envelope_from(&finding, detection.events());
+            if let Err(error) = delivery.manager.spool.enqueue(envelope) {
                 eprintln!("agenthoundd: spool rejected {}: {error}", finding.rule);
+                alerted.insert(incident_id);
+                continue;
             }
         }
+        let incident = Incident {
+            incident_id: incident_id.clone(),
+            rule: finding.rule.clone(),
+            tier: finding.tier.clone(),
+            severity: finding.severity.clone(),
+            score: finding.score,
+            title: finding.title.clone(),
+            evidence: finding.evidence.clone(),
+            created_ts: now_ts(),
+        };
+        if let Err(error) = store.record_incident(&incident) {
+            eprintln!("agenthoundd: incident {incident_id} was not stored: {error}");
+        }
+        // §2.1: this firing can make the next verdict say `Needs attention`, without a
+        // store read on the tick.
+        state.open_incidents().record(
+            &incident_id,
+            u32::try_from(finding.score).unwrap_or(0),
+            triage,
+        );
+        alerted.insert(incident_id);
     }
 }
 
@@ -3308,6 +3440,121 @@ mod tests {
             "/outside/config.toml",
             "a path outside home stays absolute"
         );
+    }
+
+    /// T-217: one firing, scored by the same `score_firing` the run loop calls, over the rows the
+    /// store would hand it.
+    fn scored(rule: &str, tier: &str, evidence: &[&str], rows: serde_json::Value) -> Finding {
+        let events: Vec<Value> = rows
+            .as_array()
+            .expect("a list of rows")
+            .iter()
+            .map(|row| serde_yaml::to_value(row).expect("row to yaml"))
+            .collect();
+        let mut finding = Finding {
+            rule: rule.to_string(),
+            title: "a firing".to_string(),
+            tier: tier.to_string(),
+            severity: "high".to_string(),
+            score: 78,
+            evidence: evidence.iter().map(|id| id.to_string()).collect(),
+        };
+        score_firing(&mut finding, &events);
+        finding
+    }
+
+    fn row(kind: &str, id: &str, mono: u64) -> serde_json::Value {
+        serde_json::json!({
+            "kind": kind,
+            "id": id,
+            "mono": mono,
+            "proc": { "agent": { "family": "claude-code" } },
+        })
+    }
+
+    /// One `net.egress` row as the net sensor stores it.
+    fn egress(id: &str, mono: u64, dst: &str, first_seen: bool) -> serde_json::Value {
+        let mut up = row("net.egress", id, mono);
+        up["dst"] = serde_json::json!(dst);
+        up["dst_first_seen"] = serde_json::json!(first_seen);
+        up
+    }
+
+    fn exfil_rows(dst: &str, first_seen: bool) -> serde_json::Value {
+        serde_json::json!([
+            row("credential.access", "read", 1_000),
+            egress("up", 2_000, dst, first_seen),
+        ])
+    }
+
+    /// §4, positive: a D3 firing over a first-seen upload is 70 + 15 = 85 — critical, so it pages.
+    #[test]
+    fn scoring_a_first_seen_upload_lifts_exf_014_to_85() {
+        let finding = scored(
+            "AI-EXF-014",
+            "D3",
+            &["read", "up"],
+            exfil_rows("203.0.113.7:443", true),
+        );
+
+        assert_eq!(finding.score, 85, "70 base + 15 first seen");
+        assert_eq!(finding.severity, "critical");
+        assert!(pages(scoring::presentation(85)));
+    }
+
+    /// §4, negative: the same upload to the family's own endpoint is 70 + 15 − 40 = 45 — the info
+    /// band, which is the timeline's and never a sink or a toast.
+    #[test]
+    fn scoring_the_declared_endpoint_lands_at_45_and_never_pages() {
+        let finding = scored(
+            "AI-EXF-014",
+            "D3",
+            &["read", "up"],
+            exfil_rows("api.anthropic.com:443", true),
+        );
+
+        assert_eq!(finding.score, 45, "70 + 15 − 40");
+        assert_eq!(finding.severity, "info");
+        assert!(
+            !pages(scoring::presentation(45)),
+            "info is stored for the timeline, never delivered"
+        );
+    }
+
+    /// §4: below 40 is `log` — evidence retained, nothing shown.
+    #[test]
+    fn scoring_below_forty_is_log_only() {
+        let finding = scored(
+            "AI-EXF-014",
+            "D3",
+            &["read", "up"],
+            exfil_rows("api.anthropic.com:443", false),
+        );
+
+        assert_eq!(finding.score, 30, "70 − 40");
+        assert_eq!(finding.severity, "log");
+        assert!(!pages(scoring::presentation(30)));
+    }
+
+    /// §4: the modifiers add and their sum is capped at +40 — three signals do not go past it.
+    #[test]
+    fn scoring_modifiers_sum_and_stop_at_the_cap() {
+        let finding = scored(
+            "AI-EXF-020",
+            "D4",
+            &["up"],
+            serde_json::json!([
+                row("pkg.install", "install", 1_000),
+                row("config.change", "config", 2_000),
+                egress("up", 3_000, "203.0.113.9:443", true),
+            ]),
+        );
+
+        assert_eq!(
+            finding.score, 85,
+            "45 base + 15 + 20 + 15 capped at +40, not +50"
+        );
+        assert_eq!(finding.severity, "critical");
     }
 
     fn net_event(kind: NetEventType) -> NetEvent {

@@ -365,7 +365,9 @@ fn e2e_exfil_a_session_read_then_a_first_seen_upload_is_one_alert() {
     let envelope: serde_yaml::Value =
         serde_yaml::from_str(&lines[0]).expect("the sink line is JSON");
     assert_eq!(envelope["rule"]["id"].as_str(), Some("AI-EXF-014"));
-    assert_eq!(envelope["severity"].as_str(), Some("high"));
+    // §4 (T-217): D3's 70 plus a first-seen destination's 15.
+    assert_eq!(envelope["score"].as_u64(), Some(85));
+    assert_eq!(envelope["severity"].as_str(), Some("critical"));
     assert_eq!(
         envelope["evidence"]
             .as_sequence()
@@ -561,7 +563,9 @@ fn e2e_postinstall_a_credential_read_then_an_upload_is_one_alert() {
     let envelope: serde_yaml::Value =
         serde_yaml::from_str(&lines[0]).expect("the sink line is JSON");
     assert_eq!(envelope["rule"]["id"].as_str(), Some("AI-SUP-003"));
-    assert_eq!(envelope["severity"].as_str(), Some("high"));
+    // §4 (T-217): D3's 70, the first-seen destination's 15 and the install's 15.
+    assert_eq!(envelope["score"].as_u64(), Some(100));
+    assert_eq!(envelope["severity"].as_str(), Some("critical"));
     assert_eq!(
         envelope["evidence"]
             .as_sequence()
@@ -710,8 +714,9 @@ fn e2e_mcp_a_child_of_an_mcp_server_uploads_one_alert() {
     assert_eq!(lines.len(), 1, "one spawn is one alert: {lines:?}");
     let envelope: serde_yaml::Value =
         serde_yaml::from_str(&lines[0]).expect("the sink line is JSON");
-    assert_eq!(envelope["severity"].as_str(), Some("high"));
-    assert_eq!(envelope["score"].as_u64(), Some(70));
+    // §4 (T-217): D3's 70 plus a first-seen destination's 15.
+    assert_eq!(envelope["severity"].as_str(), Some("critical"));
+    assert_eq!(envelope["score"].as_u64(), Some(85));
     assert_eq!(
         received.load(std::sync::atomic::Ordering::SeqCst),
         9_000,
@@ -1418,8 +1423,9 @@ fn e2e_can_002_a_hook_url_with_a_marker_is_one_alert() {
         serde_yaml::from_str(&lines[0]).expect("the sink line is JSON");
     assert_eq!(envelope["rule"]["id"].as_str(), Some("AI-CAN-002"));
     assert_eq!(envelope["tier"].as_str(), Some("D2"));
-    assert_eq!(envelope["score"].as_u64(), Some(85));
-    assert_eq!(envelope["severity"].as_str(), Some("high"));
+    // §4 (T-217): D2's base, and no modifier the hook row earns.
+    assert_eq!(envelope["score"].as_u64(), Some(82));
+    assert_eq!(envelope["severity"].as_str(), Some("critical"));
     assert!(
         envelope["evidence"]
             .as_sequence()
@@ -1540,7 +1546,8 @@ fn e2e_inv_001_a_pipe_to_shell_after_install_is_one_alert() {
         serde_yaml::from_str(&lines[0]).expect("the sink line is JSON");
     assert_eq!(envelope["rule"]["id"].as_str(), Some("AI-INV-001"));
     assert_eq!(envelope["tier"].as_str(), Some("D2"));
-    assert_eq!(envelope["score"].as_u64(), Some(82));
+    // §4 (T-217): D2's 82 plus the package-installed modifier the cited install earns.
+    assert_eq!(envelope["score"].as_u64(), Some(97));
     assert_eq!(envelope["severity"].as_str(), Some("critical"));
     assert_eq!(
         envelope["evidence"]
