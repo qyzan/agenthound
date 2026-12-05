@@ -161,6 +161,8 @@ pub struct ApiState {
     /// When the last `hook.tool_use` arrived (T-206). The run loop drains it and opens §6.4's
     /// session with it, so the hook reaches the loop without the API holding the loop's state.
     hook_open: Mutex<Option<Instant>>,
+    /// The rows those hooks stored, waiting for the run loop's next tick (T-214).
+    hook_rows: Mutex<Vec<Event>>,
 }
 
 impl ApiState {
@@ -184,6 +186,27 @@ impl ApiState {
     }
 
     /// Remember that a tool call was reported; the next tick opens §6.4's session with it.
+    /// Keep the row a hook stored over the socket (T-214). Detection runs on the loop's tick,
+    /// so the row waits here until the loop takes it — otherwise a `hook.tool_use` would be
+    /// stored and never fed to the detectors.
+    pub fn note_hook_row(&self, event: Event) {
+        let mut rows = self
+            .hook_rows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        rows.push(event);
+    }
+
+    /// The hook rows stored since the last tick, in arrival order.
+    pub fn take_hook_rows(&self) -> Vec<Event> {
+        std::mem::take(
+            &mut *self
+                .hook_rows
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
+    }
+
     pub fn note_hook(&self, at: Instant) {
         let mut slot = self
             .hook_open
@@ -383,6 +406,10 @@ impl Api<'_> {
             .store
             .append(&event)
             .map_err(|error| error.to_string())?;
+        // The sealed copy: `event` has no id yet, and the detectors cite a row by its id.
+        if let Ok(Some(sealed)) = self.store.get(id.as_str()) {
+            self.state.note_hook_row(sealed);
+        }
         self.state.note_hook(Instant::now());
         Ok(json!({"stored": true, "id": id.as_str()}))
     }

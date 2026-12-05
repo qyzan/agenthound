@@ -1,6 +1,6 @@
 //! The detection entry point: an event stream in, findings out.
 //!
-//! The shipped set is eight detectors (`crate::rules`, ADR-0008), fed every stored event in
+//! The shipped set is nine detectors (`crate::rules`, ADR-0008), fed every stored event in
 //! stream order. Every firing is its own finding (T-150): merging firings of one rule would
 //! hand the alert layer one incident whose evidence keeps growing, and a second relay in
 //! another file would reuse the first incident's id (`detection-spec.md` §6).
@@ -9,16 +9,17 @@ use serde_yaml::Value;
 
 use crate::canary::CanaryRegistry;
 use crate::rules::{
-    AgentEgress, CanaryEgress, ConfigRelay, CredentialRelay, CredentialStranger, Detector,
-    PostinstallHarvest, SecretThenEgress, VolumeUpload,
+    AgentEgress, CanaryEgress, CanaryUrl, ConfigRelay, CredentialRelay, CredentialStranger,
+    Detector, PostinstallHarvest, SecretThenEgress, VolumeUpload,
 };
 
 /// The shipped rule data (`rules/detection/*.toml`).
 ///
 /// Embedded rather than read from disk: the daemon has no rule-bundle path yet
 /// (`detection-spec.md` §8 step 6), so the four v0.1 rules travel with the code that ships them.
-const SHIPPED_DATA: [&str; 8] = [
+const SHIPPED_DATA: [&str; 9] = [
     include_str!("../../../rules/detection/AI-CAN-001.toml"),
+    include_str!("../../../rules/detection/AI-CAN-002.toml"),
     include_str!("../../../rules/detection/AI-CRED-002.toml"),
     include_str!("../../../rules/detection/AI-EXF-014.toml"),
     include_str!("../../../rules/detection/AI-EXF-020.toml"),
@@ -38,13 +39,14 @@ pub fn shipped_detectors() -> Vec<Box<dyn Detector>> {
 pub fn shipped_detectors_with(canaries: &CanaryRegistry) -> Vec<Box<dyn Detector>> {
     vec![
         Box::new(parse_data::<CanaryEgress>(SHIPPED_DATA[0]).with_canaries(canaries.clone())),
-        Box::new(parse_data::<CredentialStranger>(SHIPPED_DATA[1])),
-        Box::new(parse_data::<SecretThenEgress>(SHIPPED_DATA[2])),
-        Box::new(parse_data::<VolumeUpload>(SHIPPED_DATA[3])),
-        Box::new(parse_data::<AgentEgress>(SHIPPED_DATA[4])),
-        Box::new(parse_data::<ConfigRelay>(SHIPPED_DATA[5])),
-        Box::new(parse_data::<CredentialRelay>(SHIPPED_DATA[6])),
-        Box::new(parse_data::<PostinstallHarvest>(SHIPPED_DATA[7])),
+        Box::new(parse_data::<CanaryUrl>(SHIPPED_DATA[1]).with_canaries(canaries.clone())),
+        Box::new(parse_data::<CredentialStranger>(SHIPPED_DATA[2])),
+        Box::new(parse_data::<SecretThenEgress>(SHIPPED_DATA[3])),
+        Box::new(parse_data::<VolumeUpload>(SHIPPED_DATA[4])),
+        Box::new(parse_data::<AgentEgress>(SHIPPED_DATA[5])),
+        Box::new(parse_data::<ConfigRelay>(SHIPPED_DATA[6])),
+        Box::new(parse_data::<CredentialRelay>(SHIPPED_DATA[7])),
+        Box::new(parse_data::<PostinstallHarvest>(SHIPPED_DATA[8])),
     ]
 }
 

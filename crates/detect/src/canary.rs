@@ -43,11 +43,16 @@ impl CanaryRegistry {
         self.canaries.is_empty()
     }
 
-    /// Whether `name` carries a marker as one whole label or hostname component — never as a
-    /// part of one, so a lookalike (`x<marker>`, `<marker>-…`, `<marker>1`) is not a hit.
-    pub fn carries(&self, name: &str) -> bool {
+    /// The marker `name` carries as one whole label or hostname component — never as a part of
+    /// one, so a lookalike (`x<marker>`, `<marker>-…`, `<marker>1`) is not a hit.
+    pub fn marker_in<'a>(&'a self, name: &'a str) -> Option<&'a str> {
         name.split(['.', '-', '/'])
-            .any(|label| self.canaries.iter().any(|(_, marker)| marker == label))
+            .find(|label| self.canaries.iter().any(|(_, marker)| marker == label))
+    }
+
+    /// Whether `name` carries a marker at all (the D1 rule only needs the yes).
+    pub fn carries(&self, name: &str) -> bool {
+        self.marker_in(name).is_some()
     }
 
     /// Whether `id` is a marker this install planted: a plaintext-capable sensor reports the

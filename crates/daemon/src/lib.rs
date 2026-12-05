@@ -419,6 +419,15 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         while let Some(at) = api_state.take_hook() {
             session.open_from_hook(at);
         }
+        // T-214: those rows are the run's rows too. A hook stores its row from the socket, so
+        // without this the detectors would never see `urls[]` — which is what AI-CAN-002 reads.
+        for event in api_state.take_hook_rows() {
+            tick_rows.push(
+                serde_yaml::to_value(&event).map_err(|error| RuntimeError::Encode {
+                    error: error.to_string(),
+                })?,
+            );
+        }
         // §6.4: the sampler walks a session's pids, and nothing while the session is closed.
         let warm = session.is_warm(Instant::now());
         process.set_warm(warm);

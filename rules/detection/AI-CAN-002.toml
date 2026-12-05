@@ -1,0 +1,13 @@
+# AI-CAN-002 — a hook-reported URL carries a marker (ADR-0008: detector + data).
+#
+# §3.6: the hook names the URL the agent was about to request, so this is the unprivileged
+# counterpart of AI-CAN-001 — and D2, not D1, because the request may never leave the machine.
+# `urls[]` carries hosts only, so the marker is a whole label of one of them. The markers come
+# from the install's registry at run time (ADR-0002); this file carries only the score.
+[meta]
+id = "AI-CAN-002"
+title = "Agent requested a URL carrying a canary marker"
+tier = "D2"
+severity = "high"
+score = 85
+why = "The marker exists only in a decoy, so the agent learned it and tried to send it. The request may never leave the machine, which is why this is D2 and not D1."

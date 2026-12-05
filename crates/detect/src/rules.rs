@@ -292,6 +292,58 @@ impl Detector for VolumeUpload {
 }
 
 // ---------------------------------------------------------------------------
+// AI-CAN-002 — a hook-reported URL carries a marker (§3.6)
+// ---------------------------------------------------------------------------
+
+/// §3.6's D2 rule: the hook names the URL the agent was about to request, so the attempt is
+/// visible with no root at all — but the request may never leave the machine, which is why the
+/// attempt is D2 and the wire proof (AI-CAN-001) is D1.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CanaryUrl {
+    meta: RuleMeta,
+    #[serde(skip)]
+    canaries: crate::canary::CanaryRegistry,
+    /// §3.6: one alert per `(session, canary)`. A second attempt is evidence for the same
+    /// incident, not a new one; the session here is the pid the hook row was attributed to.
+    #[serde(skip)]
+    reported: std::collections::BTreeSet<(String, u64)>,
+}
+
+impl CanaryUrl {
+    /// Hand the rule this install's markers.
+    pub fn with_canaries(mut self, canaries: crate::canary::CanaryRegistry) -> Self {
+        self.canaries = canaries;
+        self
+    }
+}
+
+impl Detector for CanaryUrl {
+    fn id(&self) -> &str {
+        &self.meta.id
+    }
+
+    fn feed(&mut self, event: &Value) -> Option<Finding> {
+        if self.canaries.is_empty() {
+            return None;
+        }
+        if text(event, "kind")? != "hook.tool_use" {
+            return None;
+        }
+        // `urls[]` carries hosts only (§3.6), so a marker is a whole label of one of them.
+        let urls = strings(event, "urls");
+        let marker = urls
+            .iter()
+            .find_map(|url| self.canaries.marker_in(url).map(str::to_string))?;
+        let session = number(event, "proc.pid").unwrap_or(0);
+        if !self.reported.insert((marker, session)) {
+            return None;
+        }
+        Some(self.meta.finding(event_id(event).into_iter().collect()))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // AI-CAN-001 — the marker seen where it proves egress (§3.5)
 // ---------------------------------------------------------------------------
 
