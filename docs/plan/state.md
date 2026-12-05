@@ -9,8 +9,7 @@
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-183 | daemon: §6.4 IDLE gating — landed; still 1.248/s because the run loop polls its socket every 1 s and the process sensor polls 5 s unprivileged (see Blocked) | L | partial |
-| T-183b | daemon: no fixed tick — the loop blocks in `poll(2)` on the ipc listener and a wake pipe that sensors and the signal handler ring; still 0.449/s from the 5 s procfs poll and idle rows (see Blocked) | M | partial |
+| T-183b | daemon: idle budget — the loop blocks in `poll(2)` on the ipc listener and a wake pipe that sensors and the signal handler ring; still 0.449/s from the 5 s procfs poll and idle rows (see Blocked) | M | partial |
 
 ## Next
 
