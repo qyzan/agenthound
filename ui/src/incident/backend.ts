@@ -3,7 +3,7 @@
 // real socket; a test supplies its own.
 
 import { daemonRequest } from "../ipc_client";
-import type { Incident, TimelineEntry } from "./types";
+import type { AllowEntry, Incident, TimelineEntry } from "./types";
 
 export interface ExportOptions {
     /** Paths and hosts are optional in the bundle (§2.4 Export). */
@@ -16,6 +16,8 @@ export interface IncidentBackend {
     ack(id: string): Promise<void>;
     snooze(id: string, minutes: number): Promise<void>;
     exportBundle(id: string, options: ExportOptions): Promise<{ path: string }>;
+    /** §6.1: allow a destination or a path, with the reason the daemon requires (T-220). */
+    allow(kind: "destination" | "path", value: string, reason: string): Promise<AllowEntry>;
 }
 
 export const ipcIncident: IncidentBackend = {
@@ -36,5 +38,13 @@ export const ipcIncident: IncidentBackend = {
             id,
             include_paths: options.include_paths,
         });
+    },
+    async allow(kind, value, reason) {
+        const answer = await daemonRequest<{ entry: AllowEntry }>("allowlist.add", {
+            kind,
+            value,
+            reason,
+        });
+        return answer.entry;
     },
 };

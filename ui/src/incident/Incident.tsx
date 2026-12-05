@@ -65,6 +65,8 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
     const [exported, setExported] = useState<string | null>(null);
     const [actionError, setActionError] = useState<string | null>(null);
     const [snoozed, setSnoozed] = useState(false);
+    const [allowReason, setAllowReason] = useState("");
+    const [allowed, setAllowed] = useState<string | null>(null);
 
     useEffect(() => {
         let cancelled = false;
@@ -133,6 +135,26 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
         try {
             await backend.snooze(incident.id, 60);
             setSnoozed(true);
+        } catch (problem) {
+            setActionError(String(problem));
+        }
+    };
+
+    // §6.1: only a D3/D4 finding can be allowlisted, and only for the destination its config
+    // delta names — the value the daemon will store as an origin. D1/D2 never offer it (T-220).
+    const allowValue =
+        (incident.tier === "D3" || incident.tier === "D4") &&
+        delta?.new &&
+        /^https?:\/\//i.test(delta.new)
+            ? delta.new
+            : null;
+
+    const allow = async () => {
+        if (!allowValue || allowReason.trim() === "") return;
+        try {
+            const entry = await backend.allow("destination", allowValue, allowReason.trim());
+            setAllowed(entry.value);
+            setActionError(null);
         } catch (problem) {
             setActionError(String(problem));
         }
@@ -317,6 +339,33 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
                               ? "Reminded for 1 h"
                               : "Remind me in an hour"}
                     </Button>
+                    {allowValue && (
+                        <div className="ah-allow">
+                            <label className="ah-muted" htmlFor="ah-allow-reason">
+                                {allowed
+                                    ? `Allowed ${allowed}: D3/D4 findings about it stay evidence.`
+                                    : "This destination yours? A reason is required — D1/D2 still page."}
+                            </label>
+                            {!allowed && (
+                                <>
+                                    <input
+                                        id="ah-allow-reason"
+                                        type="text"
+                                        value={allowReason}
+                                        placeholder="why this destination is yours"
+                                        onChange={event => setAllowReason(event.target.value)}
+                                    />
+                                    <Button
+                                        variant="quiet"
+                                        onClick={allow}
+                                        disabled={allowReason.trim() === ""}
+                                    >
+                                        Allow this destination
+                                    </Button>
+                                </>
+                            )}
+                        </div>
+                    )}
                     <p className="ah-muted">
                         Every step is reversible and user-run; nothing here blocks or quarantines.
                     </p>

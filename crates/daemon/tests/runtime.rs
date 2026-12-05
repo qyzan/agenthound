@@ -691,6 +691,7 @@ fn store_incident(
             title: title.to_string(),
             evidence: ids,
             created_ts: "2026-12-05T10:00:00.000Z".to_string(),
+            allowlisted: false,
         })
         .expect("record the incident");
     drop(store);
@@ -1166,6 +1167,7 @@ fn api_triage_survives_a_daemon_restart() {
             title: "AI CLI endpoint redirected away from the vendor".to_string(),
             evidence: vec!["ev-missing".to_string()],
             created_ts: "2026-12-05T10:30:00.000Z".to_string(),
+            allowlisted: false,
         })
         .unwrap();
     drop(store);

@@ -197,6 +197,9 @@ pub enum EventKind {
     CanaryTouch,
     #[serde(rename = "log.tamper")]
     LogTamper,
+    /// §1.1 / §6.1: the audit row an `allowlist.add` writes (T-220).
+    #[serde(rename = "allowlist.add")]
+    AllowlistAdd,
 }
 
 /// Which sensor emitted the event (the "Emitted by" column of §1.1).
@@ -214,6 +217,8 @@ pub enum Sensor {
     Canary,
     Proxy,
     Storage,
+    /// The daemon itself, for the rows it writes about its own decisions (§6.1).
+    Daemon,
 }
 
 /// What the sensor can actually see, so a weak signal never renders as a strong one.

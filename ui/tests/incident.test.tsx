@@ -109,6 +109,14 @@ function fakeBackend(overrides: Partial<IncidentBackend> = {}): IncidentBackend 
         ack: vi.fn(async () => {}),
         snooze: vi.fn(async () => {}),
         exportBundle: vi.fn(async () => ({ path: "/home/dev/agenthound-export-inc_9f2a.json" })),
+        allow: vi.fn(async (_kind, value, reason) => ({
+            id: "al-00000",
+            kind: "destination" as const,
+            value,
+            reason,
+            who: "uid:1000",
+            created_ts: "2026-12-05T10:00:00.000Z",
+        })),
         ...overrides,
     };
 }
@@ -518,5 +526,57 @@ describe("incident story", () => {
         );
         // The enabled reminder is gone, not merely relabelled.
         expect(screen.queryByRole("button", { name: "Remind me in an hour" })).toBeNull();
+    });
+
+    // T-220: §6.1's allow action exists only where the daemon can act on it — a D3/D4 finding
+    // with a destination in its config delta — and the reason is required before the call.
+    it("incident_allow_needs_a_reason_and_is_offered_only_for_d3_d4", async () => {
+        const backend = fakeBackend({
+            incidentGet: async () => ({
+                ...INCIDENT,
+                rule: "AI-EXF-014",
+                tier: "D3",
+                severity: "high",
+                evidence: [
+                    ...INCIDENT.evidence,
+                    {
+                        id: "ev_7",
+                        description: "config change: base_url",
+                        metadata: {
+                            key: "env.ANTHROPIC_BASE_URL",
+                            old: "https://api.anthropic.com",
+                            new: "https://llm.corp.example",
+                            path: "~/.claude/settings.json",
+                        },
+                    },
+                ],
+            }),
+        });
+        render(<Incident id="inc_9f2a" backend={backend} />);
+
+        const button = await screen.findByRole("button", { name: "Allow this destination" });
+        expect(button.hasAttribute("disabled")).toBe(true);
+
+        fireEvent.change(screen.getByLabelText(/This destination yours/), {
+            target: { value: "the company gateway" },
+        });
+        expect(button.hasAttribute("disabled")).toBe(false);
+        fireEvent.click(button);
+
+        await waitFor(() =>
+            expect(backend.allow).toHaveBeenCalledWith(
+                "destination",
+                "https://llm.corp.example",
+                "the company gateway",
+            ),
+        );
+        await waitFor(() => expect(text()).toContain("Allowed https://llm.corp.example"));
+    });
+
+    it("incident_allow_is_not_offered_for_a_d1_or_d2_finding", async () => {
+        // The fixture incident is D1: certainty is never suppressible (§6.1).
+        render(<Incident id="inc_9f2a" backend={fakeBackend()} />);
+        await screen.findByRole("button", { name: "It was me — mark as reviewed" });
+        expect(screen.queryByRole("button", { name: "Allow this destination" })).toBeNull();
     });
 });

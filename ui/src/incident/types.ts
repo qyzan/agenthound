@@ -86,6 +86,18 @@ export interface Incident {
     /** Unix seconds the snooze ends; the panel disables the reminder until then (T-181). */
     snoozed_until?: number | null;
     acknowledged: boolean;
+    /** §6.1: the allowlist stopped this finding; it is kept as evidence, not delivered (T-220). */
+    allowlisted?: boolean;
+}
+
+/** §6.1's allowlist entry, as `allowlist.list` answers it. */
+export interface AllowEntry {
+    id: string;
+    kind: "destination" | "path";
+    value: string;
+    reason: string;
+    who: string;
+    created_ts: string;
 }
 
 export function evidenceCount(incident: Incident): number {

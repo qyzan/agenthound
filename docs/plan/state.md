@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-219 done — §6's allowlist is specified: an origin or path with a mandatory reason, who and when, in an append-only `allowlist` table, added by `allowlist.add` and audited as an event; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 163/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-220 done — §6.1's allowlist runs: `allowlist.add` stores an origin with a reason and an audit event, REL-001 stops firing for it, D3/D4 findings about it are kept as evidence; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 164/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-220 | The §6 allowlist works as T-219 specifies; an allowlisted destination or path sets `subject.allowlisted = true` and suppresses D3/D4 (never D1/D2, §5); REL-001 consults it for endpoint values (a company gateway is allowed once, with a reason) | M | todo |
+| T-221 | Learn mode (§5): the first 7 days profile each family (endpoints, egress volume, secret reads), never suppress D1/D2, and emit one "baseline ready" notice; a new install/version resets that family only; `status.get` says *Learning (day n of 7)* | M | todo |
 
 ## Next
 
@@ -27,9 +27,9 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-220 | allowlist in the daemon: `allowlist.add`/`allowlist.list` over an append-only `allowlist` table and an `allowlist.add` event; AI-REL-001 does not fire for an allowed gateway, D3/D4 findings about an allowed destination or path are stored as evidence and never paged, D1/D2 untouched; the Incident screen owns the reason field | 2026-12-05 |
 | T-219 | docs: §6's allowlist — an entry is an origin or path with a mandatory reason, `who` and `when`, in an append-only `allowlist` table edited by `allowlist.add`/`allowlist.list`, audited as an `allowlist.add` event; D1/D2 are never suppressed | 2026-12-05 |
 | T-218 | daemon: `detect_into` asks §6's dedupe — `(rule, session, fields)` over `detect::scoring`'s key and ten-minute window — before scoring or spooling, so a relay written back twice is one incident | 2026-12-05 |
-| T-217 | daemon: every firing is scored at runtime — §4's tier base plus the modifiers its rows earn, capped ±40 — and the band decides: critical/high page and are stored, info is the timeline's, log is evidence only | 2026-12-05 |
 | T-215 | detect+daemon: AI-INV-001 (D4/45, D2/82 after an install in the same window) and AI-INV-003 (D2/82, family absent from `inventory.allow`; `shadow_agents = "ignore"` silences it); both rules read the decision from a new `RuleContext` | 2026-12-05 |
 
 ## Facts a resuming agent needs

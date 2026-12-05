@@ -1752,3 +1752,61 @@ fn e2e_dedupe_a_relay_relapse_is_one_alert() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// T-220 — §6.1's allowlist, end to end
+// ---------------------------------------------------------------------------
+
+/// A company gateway is an incident until the user allows it with a reason, and silent
+/// afterwards: the decision travels through the socket, the store, the detector and the sink.
+#[test]
+fn e2e_allowlist_a_gateway_is_silent_once_allowed() {
+    let dir = temp_dir("allowlist");
+    let daemon = Daemon::start_with(&dir, 30_000, |_| {});
+
+    write_endpoint(&daemon.home, "https://llm.corp.example/v1/");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while inv_lines(&daemon, "AI-REL-001").is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the gateway should be an incident before it is allowed"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let request = agenthound_core::ipc::Request {
+        method: "allowlist.add".to_string(),
+        token: agenthound_core::ipc::read_token(&daemon.socket),
+        args: Some(serde_json::json!({
+            "kind": "destination",
+            "value": "https://llm.corp.example/",
+            "reason": "the company gateway",
+        })),
+    };
+    let response = agenthound_core::ipc::request(&daemon.socket, &request)
+        .expect("ask the running daemon to allow the gateway");
+    assert!(response.ok, "allowlist.add was refused: {response:?}");
+
+    // Back to the vendor, then at the gateway again: a new config change, no new incident.
+    write_endpoint(&daemon.home, "https://api.anthropic.com/");
+    std::thread::sleep(Duration::from_secs(4));
+    write_endpoint(&daemon.home, "https://llm.corp.example/");
+    std::thread::sleep(Duration::from_secs(5));
+
+    let lines = inv_lines(&daemon, "AI-REL-001");
+    assert_eq!(
+        lines.len(),
+        1,
+        "an allowed gateway is the rule's input, not a second incident: {lines:?}"
+    );
+
+    // The decision is in the store, with the reason the user gave.
+    let store = agenthound_core::Store::open(dir.join("data").join("agenthound").join("events.db"))
+        .expect("open the store the daemon used");
+    let entries = store.live_allowlist().expect("read the allowlist");
+    assert_eq!(entries.len(), 1, "one entry: {entries:?}");
+    assert_eq!(entries[0].value, "https://llm.corp.example:443");
+    assert_eq!(entries[0].reason, "the company gateway");
+
+    let _ = fs::remove_dir_all(&dir);
+}

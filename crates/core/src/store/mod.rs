@@ -51,6 +51,8 @@ pub enum StoreError {
     Chain(ChainError),
     Encode(serde_json::Error),
     RedactionFailure,
+    /// An allowlist add without a value or a reason (§6.1).
+    MissingField,
 }
 
 impl std::fmt::Display for StoreError {
@@ -62,6 +64,7 @@ impl std::fmt::Display for StoreError {
             Self::RedactionFailure => {
                 write!(f, "redaction failure: stored value matches a known secret")
             }
+            Self::MissingField => write!(f, "an allowlist entry needs a value and a reason"),
         }
     }
 }
@@ -134,6 +137,24 @@ pub struct Incident {
     /// Event ids, in the order the rule cited them.
     pub evidence: Vec<String>,
     pub created_ts: String,
+    /// §6.1: the finding is about something the user allowed, so it was kept as evidence and not
+    /// delivered (T-220).
+    pub allowlisted: bool,
+}
+
+/// §6.1's allowlist entry (T-220): what the user allowed, why, who allowed it and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllowEntry {
+    pub entry_id: String,
+    /// `destination` or `path`.
+    pub kind: String,
+    /// The canonical origin of a destination, or an absolute path.
+    pub value: String,
+    pub reason: String,
+    pub who: String,
+    pub created_ts: String,
+    /// Set when the entry was removed: the row stays, the decision stops applying.
+    pub removed_ts: Option<String>,
 }
 
 pub struct Store {
@@ -225,9 +246,22 @@ impl Store {
                 score INTEGER NOT NULL,\
                 title TEXT NOT NULL,\
                 evidence TEXT NOT NULL,\
-                created_ts TEXT NOT NULL\
+                created_ts TEXT NOT NULL,\
+                allowlisted INTEGER NOT NULL DEFAULT 0\
              );",
         )?;
+        // `allowlisted` arrived with T-220 so a finding the allowlist stopped still says so when
+        // it is read back; a store written before that needs the column.
+        let has_allowlisted: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('incidents') WHERE name = 'allowlisted'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_allowlisted == 0 {
+            conn.execute_batch(
+                "ALTER TABLE incidents ADD COLUMN allowlisted INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
         // §2's first-seen table: the destinations this host reached in the last 30 days, so a
         // row can say whether its endpoint was new. `meta` holds when the table started
         // observing, which is what keeps every domain "new" on day one.
@@ -425,8 +459,8 @@ impl Store {
         let evidence = serde_json::to_string(&incident.evidence)?;
         conn.execute(
             "INSERT OR IGNORE INTO incidents \
-             (incident_id, rule, tier, severity, score, title, evidence, created_ts) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             (incident_id, rule, tier, severity, score, title, evidence, created_ts, allowlisted) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 incident.incident_id,
                 incident.rule,
@@ -435,7 +469,8 @@ impl Store {
                 incident.score,
                 incident.title,
                 evidence,
-                incident.created_ts
+                incident.created_ts,
+                incident.allowlisted
             ],
         )?;
         Ok(())
@@ -448,7 +483,8 @@ impl Store {
     pub fn incidents(&self) -> Result<Vec<Incident>, StoreError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT incident_id, rule, tier, severity, score, title, evidence, created_ts \
+            "SELECT incident_id, rule, tier, severity, score, title, evidence, created_ts, \
+                    allowlisted \
              FROM incidents ORDER BY rowid DESC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -462,6 +498,7 @@ impl Store {
                 title: row.get(5)?,
                 evidence: serde_json::from_str(&evidence).unwrap_or_default(),
                 created_ts: row.get(7)?,
+                allowlisted: row.get::<_, i64>(8)? != 0,
             })
         })?;
         let mut out = Vec::new();
@@ -469,6 +506,107 @@ impl Store {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    // ---- §6.1 allowlist (T-220) ----
+
+    /// Every allowlist entry, oldest first, including the removed ones: the table is the history
+    /// of the user's decisions, so `removed_ts` marks one instead of deleting it.
+    pub fn allowlist(&self) -> Result<Vec<AllowEntry>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        // Created on the first add, so a store that never used the allowlist pays no root page
+        // (§6.9's footprint, and the cap tests' headroom).
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'allowlist'",
+            [],
+            |row| row.get(0),
+        )?;
+        if exists == 0 {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn.prepare(
+            "SELECT entry_id, kind, value, reason, who, created_ts, removed_ts \
+             FROM allowlist ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(AllowEntry {
+                entry_id: row.get(0)?,
+                kind: row.get(1)?,
+                value: row.get(2)?,
+                reason: row.get(3)?,
+                who: row.get(4)?,
+                created_ts: row.get(5)?,
+                removed_ts: row.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// The entries in force: no `removed_ts`.
+    pub fn live_allowlist(&self) -> Result<Vec<AllowEntry>, StoreError> {
+        Ok(self
+            .allowlist()?
+            .into_iter()
+            .filter(|entry| entry.removed_ts.is_none())
+            .collect())
+    }
+
+    /// Record a decision (§6.1): `kind` is `destination` or `path`, `value` the origin or the
+    /// absolute path, `reason` the user's why, `who` the caller the daemon authenticated and `ts`
+    /// the daemon's clock. Appending, not upserting: two adds are two rows and two audit events.
+    pub fn add_allow(
+        &self,
+        kind: &str,
+        value: &str,
+        reason: &str,
+        who: &str,
+        ts: &str,
+    ) -> Result<AllowEntry, StoreError> {
+        let reason = reason.trim();
+        if reason.is_empty() || value.trim().is_empty() {
+            // A decision without a why, or without a what, is not reviewable. The API refuses it
+            // first; the store refuses it too so no caller can write one.
+            return Err(StoreError::MissingField);
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS allowlist (\
+                entry_id TEXT PRIMARY KEY,\
+                kind TEXT NOT NULL,\
+                value TEXT NOT NULL,\
+                reason TEXT NOT NULL,\
+                who TEXT NOT NULL,\
+                created_ts TEXT NOT NULL,\
+                removed_ts TEXT\
+             );",
+        )?;
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM allowlist", [], |r| r.get(0))?;
+        let entry = AllowEntry {
+            entry_id: format!("al-{count:05}"),
+            kind: kind.trim().to_string(),
+            value: value.trim().to_string(),
+            reason: reason.to_string(),
+            who: who.to_string(),
+            created_ts: ts.to_string(),
+            removed_ts: None,
+        };
+        conn.execute(
+            "INSERT INTO allowlist (entry_id, kind, value, reason, who, created_ts, removed_ts) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)",
+            params![
+                entry.entry_id,
+                entry.kind,
+                entry.value,
+                entry.reason,
+                entry.who,
+                entry.created_ts
+            ],
+        )?;
+        Ok(entry)
     }
 
     /// Main DB file, without the WAL companions.
@@ -532,6 +670,8 @@ impl Store {
         match event.kind {
             // Tamper evidence is an incident-level record.
             EventKind::LogTamper => RetentionClass::Incident,
+            // Who allowed what, and why, is as durable as the incident it silenced (§6.1).
+            EventKind::AllowlistAdd => RetentionClass::Incident,
             // High-signal (D1/D2) evidence retained for reports.
             EventKind::CanaryTouch
             | EventKind::HookToolUse

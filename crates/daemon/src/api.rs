@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use agenthound_core::ipc::Methods;
 use agenthound_core::settings::{Document, Settings, Sink, config_path};
-use agenthound_core::{Event, EventKind, Fidelity, Sensor, Status, Store, Triage};
+use agenthound_core::{AllowEntry, Event, EventKind, Fidelity, Sensor, Status, Store, Triage};
 use alert::{
     AgentInfo, AlertEnvelope, AlertSink, Confidence, DeliveryStatus, FileSink, MachineInfo,
     PrivacyLevel, RuleRef, Severity, SlackSink, SubjectInfo, TelegramSink, WebhookSink,
@@ -163,6 +163,9 @@ pub struct ApiState {
     hook_open: Mutex<Option<Instant>>,
     /// The rows those hooks stored, waiting for the run loop's next tick (T-214).
     hook_rows: Mutex<Vec<Event>>,
+    /// §6.1's allowlist in force (T-220): loaded at start and appended by `allowlist.add`, so the
+    /// run loop asks a vector instead of reading SQLite on every finding (§6.9).
+    allow: Mutex<Vec<AllowEntry>>,
 }
 
 impl ApiState {
@@ -179,6 +182,30 @@ impl ApiState {
 
     pub fn no_egress(&self) -> bool {
         self.no_egress.load(Ordering::SeqCst)
+    }
+
+    /// Read §6.1's allowlist once, when the run loop starts.
+    pub fn load_allowlist(&self, store: &Store) {
+        match store.live_allowlist() {
+            Ok(entries) => *self.allow() = entries,
+            Err(error) => eprintln!("agenthoundd: the allowlist was not read: {error}"),
+        }
+    }
+
+    fn allow(&self) -> MutexGuard<'_, Vec<AllowEntry>> {
+        self.allow
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// The entries in force, for a caller that has to decide about a finding.
+    pub fn allow_entries(&self) -> Vec<AllowEntry> {
+        self.allow().clone()
+    }
+
+    /// `allowlist.add` succeeded: the decision applies from the next finding, not the next start.
+    pub fn add_allow(&self, entry: AllowEntry) {
+        self.allow().push(entry);
     }
 
     pub fn no_egress_flag(&self) -> Arc<AtomicBool> {
@@ -339,6 +366,8 @@ impl Methods for Api<'_> {
             "incident.get" => self.incident_get(args),
             "incident.ack" => self.incident_ack(args),
             "incident.snooze" => self.incident_snooze(args),
+            "allowlist.add" => self.allowlist_add(args),
+            "allowlist.list" => self.allowlist_list(),
             "settings.get" => self.settings_get(),
             "settings.set" => self.settings_set(args),
             "settings.reset" => self.settings_reset(),
@@ -514,6 +543,79 @@ impl Api<'_> {
     }
 
     /// §2.4: one incident, by id when the caller names one, else the newest.
+    /// `allowlist.add` — §6.1: a destination or a path, the reason it is allowed, the caller the
+    /// daemon authenticated and the daemon's time. A reason is not optional: without one the add
+    /// is refused and nothing is written.
+    fn allowlist_add(&self, args: &Value) -> Result<Value, String> {
+        let kind = args
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("destination")
+            .trim()
+            .to_string();
+        if !matches!(kind.as_str(), "destination" | "path") {
+            return Err("kind must be destination or path".to_string());
+        }
+        let value = args
+            .get("value")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if value.is_empty() {
+            return Err("a destination or a path is required".to_string());
+        }
+        let reason = args
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if reason.is_empty() {
+            return Err("a reason is required: an entry without one is not reviewable".to_string());
+        }
+        if reason.chars().count() > 200 {
+            return Err("the reason is longer than 200 characters".to_string());
+        }
+        // §6.1: a destination is an origin, so `https://API.example.com/v1/` is the same decision
+        // as `https://api.example.com`.
+        let stored = if kind == "destination" {
+            agenthound_core::origin_of(&value)
+                .ok_or_else(|| "a destination must be an absolute URL with a host".to_string())?
+        } else {
+            value
+        };
+        let who = format!("uid:{}", caller_uid());
+        let entry = self
+            .store
+            .add_allow(&kind, &stored, &reason, &who, &crate::now_ts())
+            .map_err(|error| error.to_string())?;
+        // §6.1: the entry is a decision, so it is also an event — the audit log answers who
+        // allowed what and why even after the entry is removed.
+        let mut audit = Event::new(
+            EventKind::AllowlistAdd,
+            Sensor::Daemon,
+            Fidelity::High,
+            entry.created_ts.clone(),
+            self.store.head_mono().unwrap_or(0).saturating_add(1),
+        );
+        let _ = audit.set_extra("entry_kind", json!(entry.kind));
+        let _ = audit.set_extra("value", json!(entry.value));
+        let _ = audit.set_extra("reason", json!(entry.reason));
+        let _ = audit.set_extra("who", json!(entry.who));
+        if let Err(error) = self.store.append(&audit) {
+            eprintln!("agenthoundd: the allowlist add was not audited: {error}");
+        }
+        self.state.add_allow(entry.clone());
+        Ok(json!({ "entry": entry_json(&entry) }))
+    }
+
+    /// `allowlist.list` — the entries in force, with the reason that justified each one.
+    fn allowlist_list(&self) -> Result<Value, String> {
+        let entries: Vec<Value> = self.state.allow_entries().iter().map(entry_json).collect();
+        Ok(json!({ "entries": entries }))
+    }
+
     fn incident_get(&self, args: &Value) -> Result<Value, String> {
         let events = self.events()?;
         let findings = self.findings()?;
@@ -611,6 +713,12 @@ impl Api<'_> {
             }
         };
 
+        let allowlisted = match self.store.incidents() {
+            Ok(stored) => stored
+                .iter()
+                .any(|incident| incident.incident_id == id && incident.allowlisted),
+            Err(_) => false,
+        };
         let remediation = remediation_steps(finding, &by_id);
         // §2.4: the fifth line is the first thing to do. A rule with steps says so (T-174), so the
         // line names its first label; only a rule that carries none falls back to the sentence
@@ -644,6 +752,8 @@ impl Api<'_> {
             "remediation": remediation,
             "acknowledged": triage.acknowledged,
             "snoozed_until": triage.snoozed_until,
+            // §6.1: stored, not re-derived — the allowlist may have been edited since (T-220).
+            "allowlisted": allowlisted,
         })
     }
 }
@@ -1367,6 +1477,24 @@ pub(crate) fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
+/// §6.1's allowlist row as the window reads it (`ui/src/incident/types.ts`).
+fn entry_json(entry: &AllowEntry) -> Value {
+    json!({
+        "id": entry.entry_id,
+        "kind": entry.kind,
+        "value": entry.value,
+        "reason": entry.reason,
+        "who": entry.who,
+        "created_ts": entry.created_ts,
+    })
+}
+
+/// The uid the daemon runs as: `SO_PEERCRED` refuses any other caller, so this is the caller too.
+fn caller_uid() -> u32 {
+    // SAFETY: `getuid` takes no arguments, writes nothing and cannot fail.
+    unsafe { libc::getuid() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1433,6 +1561,7 @@ mod tests {
                 title: "AI CLI endpoint redirected away from the vendor".to_string(),
                 evidence: vec!["ev-missing".to_string()],
                 created_ts: "2026-12-05T10:00:00.000Z".to_string(),
+                allowlisted: false,
             })
             .unwrap();
 
@@ -1488,6 +1617,7 @@ mod tests {
                 title: "AI CLI endpoint redirected away from the vendor".to_string(),
                 evidence: vec!["ev-missing".to_string()],
                 created_ts: "2026-12-05T10:00:00.000Z".to_string(),
+                allowlisted: false,
             })
             .unwrap();
         (dir, store)
@@ -1580,6 +1710,7 @@ mod tests {
                 title: "Claude Code endpoint repointed to an unknown relay".to_string(),
                 evidence: vec![evidence.as_str().to_string()],
                 created_ts: "2026-12-05T16:23:07.412Z".to_string(),
+                allowlisted: false,
             })
             .unwrap();
         (dir, store)
@@ -1686,6 +1817,7 @@ mod tests {
                 title: "Claude Code endpoint repointed to an unknown relay".to_string(),
                 evidence: vec![evidence.as_str().to_string()],
                 created_ts: "2026-12-05T16:23:07.412Z".to_string(),
+                allowlisted: false,
             })
             .unwrap();
         (dir, home, store)
@@ -1814,6 +1946,8 @@ mod tests {
             "incident.get",
             "incident.ack",
             "incident.snooze",
+            "allowlist.add",
+            "allowlist.list",
             "settings.get",
             "settings.set",
             "settings.reset",

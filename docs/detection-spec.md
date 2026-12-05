@@ -70,7 +70,7 @@ Rules:
 | `hook.tool_use` | `tool`, `input_digest`, `paths[]`, `urls[]` (hosts only) | hooks |
 | `canary.touch` | `canary_id`, `where`, `channel` (`file`/`dns`/`sni`/`payload`) | canary, net |
 | `log.tamper` | `expected_prev`, `found_prev`, `row` | storage |
-| `allowlist.add` | `kind` (`destination`/`path`), `value`, `reason`, `who` | daemon, on `allowlist.add` (§6.1) |
+| `allowlist.add` | `entry_kind` (`destination`/`path`), `value`, `reason`, `who` | daemon, on `allowlist.add` (§6.1) |
 
 ### 1.2 Redaction invariant
 
@@ -446,7 +446,7 @@ that make a decision reviewable: what was allowed, why, and who allowed it when.
 | `kind` | `destination` or `path` |
 | `value` | A destination is the **origin**: scheme, host and port, case-folded, path and trailing slash ignored, so `https://api.anthropic.com/` and `https://api.anthropic.com` are one entry and `https://api.anthropic.com/v1` is too. A path is absolute and exact: no globs, no parent directory, no `~` shorthand. |
 | `reason` | Required and non-empty (≤ 200 characters), written by the user. An `allowlist.add` without one is refused, not stored with a placeholder. |
-| `who` | The caller the daemon authenticated: the peer's uid plus the originating surface (`app`, `cli`, `hook`). Never a free-text name and never a value taken from the request body. |
+| `who` | `uid:<n>` of the caller the daemon authenticated at the socket. The IPC protocol carries no surface name and the daemon does not invent one, so `who` records the identity it can check rather than the window's name for itself. Never a free-text name and never a value taken from the request body. |
 | `when` | The daemon's clock at the add, so two machines' entries order consistently. |
 
 Entries live in the store's `allowlist` table. The table is append-only like `events`: removing
@@ -455,9 +455,10 @@ suppression survives the suppression. `allowlist.add` and `allowlist.list` are t
 ([`desktop.md` §5](desktop.md)); nothing adds an entry from a rule, from learn mode, or from an
 install-time default.
 
-Every add is also appended as an event — `allowlist.add`, with the entry's `kind`, `value`,
+Every add is also appended as an event — `allowlist.add`, with the entry's `entry_kind`, `value`,
 `reason` and `who` (§1.1) — so the audit log answers "who allowed `api.corp.example`, and why"
-even after the entry is removed. The event is written in the same transaction as the table row.
+even after the entry is removed. The event is written by the same `allowlist.add` call that writes
+the row.
 
 **What an entry does.** A D3 or D4 finding whose subject is an allowlisted destination or path
 carries `subject.allowlisted = true` and is not delivered: it stays in the store as evidence and

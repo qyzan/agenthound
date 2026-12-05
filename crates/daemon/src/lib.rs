@@ -375,6 +375,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     // §2.1: the open incidents are read here, once, and then kept current in memory — the status
     // tick below never reads SQLite (§6.9, T-177).
     api_state.load_open(&store);
+    api_state.load_allowlist(&store);
     let api_home = config
         .home
         .clone()
@@ -2774,6 +2775,91 @@ fn cited_rows<'a>(finding: &Finding, events: &'a [Value]) -> Vec<&'a Value> {
         .collect()
 }
 
+/// What §6.1's allowlist does to one finding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Suppression {
+    /// Nothing: the finding is scored and delivered as usual.
+    No,
+    /// AI-REL-001 fired about an endpoint the user allowed: the rule's input says this is not a
+    /// hijack, so the finding does not exist at all.
+    Endpoints,
+    /// A D3/D4 finding about an allowed destination or path: stored, marked, never delivered.
+    Allowlisted,
+}
+
+/// §6.1's decision for one finding (T-220). D1 and D2 are never `Allowlisted`: the allowlist says
+/// nothing about certainty, and a canary on an allowed host still fires.
+fn suppression(
+    entries: &[agenthound_core::AllowEntry],
+    finding: &Finding,
+    events: &[Value],
+) -> Suppression {
+    if finding.rule == "AI-REL-001" && allowed_endpoint(entries, finding, events).is_some() {
+        return Suppression::Endpoints;
+    }
+    if matches!(finding.tier.as_str(), "D3" | "D4")
+        && allowed_subject(entries, finding, events).is_some()
+    {
+        return Suppression::Allowlisted;
+    }
+    Suppression::No
+}
+
+/// §6.1: the allowlist entry that covers a finding's endpoint — a config row's `new_value` whose
+/// origin the user allowed. This is AI-REL-001's input, not a suppression of D2: an allowed
+/// gateway is not a hijack, so the rule does not fire (T-220).
+fn allowed_endpoint(
+    entries: &[agenthound_core::AllowEntry],
+    finding: &Finding,
+    events: &[Value],
+) -> Option<agenthound_core::AllowEntry> {
+    cited_rows(finding, events)
+        .iter()
+        .filter_map(|row| row.get("new_value").and_then(Value::as_str))
+        .filter_map(agenthound_core::origin_of)
+        .find_map(|origin| {
+            entries
+                .iter()
+                .find(|entry| entry.kind == "destination" && entry.value == origin)
+                .cloned()
+        })
+}
+
+/// §6.1: the entry that covers what a finding is about — a destination it reached, or a path it
+/// read or wrote. D1/D2 findings never ask this; a D3/D4 finding keeps its evidence.
+fn allowed_subject(
+    entries: &[agenthound_core::AllowEntry],
+    finding: &Finding,
+    events: &[Value],
+) -> Option<agenthound_core::AllowEntry> {
+    for row in cited_rows(finding, events) {
+        let destinations = ["new_value", "dst"]
+            .iter()
+            .filter_map(|key| row.get(*key).and_then(Value::as_str))
+            .filter_map(agenthound_core::origin_of);
+        for origin in destinations {
+            if let Some(entry) = entries
+                .iter()
+                .find(|entry| entry.kind == "destination" && entry.value == origin)
+            {
+                return Some(entry.clone());
+            }
+        }
+        let paths = ["path", "file"]
+            .iter()
+            .filter_map(|key| row.get(*key).and_then(Value::as_str));
+        for path in paths {
+            if let Some(entry) = entries
+                .iter()
+                .find(|entry| entry.kind == "path" && entry.value == path)
+            {
+                return Some(entry.clone());
+            }
+        }
+    }
+    None
+}
+
 /// The newest `mono` a finding cites.
 fn newest_mono(finding: &Finding, events: &[Value]) -> Option<u64> {
     cited_rows(finding, events)
@@ -2920,7 +3006,15 @@ fn detect_into(
     delivery: &mut DeliveryLoop<SinkSet>,
     state: &ApiState,
 ) {
+    let entries = state.allow_entries();
     for mut finding in detection.feed(rows) {
+        // §6.1: what the allowlist does to this finding (T-220).
+        let suppression = suppression(&entries, &finding, detection.events());
+        if suppression == Suppression::Endpoints {
+            // A gateway the user allowed with a reason is not a hijack, so AI-REL-001's endpoint
+            // branch never fires for it. The entry is the rule's input, not a suppression of D2.
+            continue;
+        }
         // §6: one finding per `(rule, session, dedupe_fields)` per ten minutes. The same relay
         // written back twice is one incident; a different destination, or the same one after the
         // window, is its own (T-218).
@@ -2931,6 +3025,9 @@ fn detect_into(
         // resulting score — not the rule's own number — decides what a person ever sees (T-217).
         let score = score_firing(&mut finding, detection.events());
         let presentation = scoring::presentation(score);
+        // §6.1: a D3/D4 finding about something the user allowed stays evidence — stored and
+        // marked, never delivered (T-220).
+        let allowlisted = suppression == Suppression::Allowlisted;
         if presentation == Presentation::Log {
             // `< 40`: evidence retained, never shown — no incident, no sink (§4).
             continue;
@@ -2957,8 +3054,8 @@ fn detect_into(
             continue;
         }
         // §4: `info` (40–59) is the timeline's — stored, never sent to a sink or a toast.
-        if pages(presentation) {
-            let envelope = envelope_from(&finding, detection.events());
+        if pages(presentation) && !allowlisted {
+            let envelope = envelope_from(&finding, detection.events(), false);
             if let Err(error) = delivery.manager.spool.enqueue(envelope) {
                 eprintln!("agenthoundd: spool rejected {}: {error}", finding.rule);
                 alerted.insert(incident_id);
@@ -2974,6 +3071,7 @@ fn detect_into(
             title: finding.title.clone(),
             evidence: finding.evidence.clone(),
             created_ts: now_ts(),
+            allowlisted,
         };
         if let Err(error) = store.record_incident(&incident) {
             eprintln!("agenthoundd: incident {incident_id} was not stored: {error}");
@@ -2994,7 +3092,7 @@ fn detect_into(
 /// `Finding` carries the rule facts and the evidence ids; the agent, subject and machine blocks
 /// come from the stored events and this host. What the events do not carry is `-` rather than a
 /// guess: `install`, `binary_hash` and the rule version are not on the event schema yet.
-fn envelope_from(finding: &Finding, events: &[Value]) -> AlertEnvelope {
+fn envelope_from(finding: &Finding, events: &[Value], allowlisted: bool) -> AlertEnvelope {
     let evidence: Vec<&Value> = events
         .iter()
         .filter(|event| {
@@ -3042,7 +3140,7 @@ fn envelope_from(finding: &Finding, events: &[Value]) -> AlertEnvelope {
             install: "-".to_string(),
             binary_hash: "-".to_string(),
         },
-        subject: subject_from(&evidence),
+        subject: subject_from(&evidence, allowlisted),
         evidence: finding.evidence.clone(),
         // The rules carry no action list yet (§7 "do next" is rule data, not a renderer choice).
         actions: Vec::new(),
@@ -3059,7 +3157,7 @@ fn envelope_from(finding: &Finding, events: &[Value]) -> AlertEnvelope {
 }
 
 /// Where the alert happened: a path when the evidence names one, else the first event's kind.
-fn subject_from(evidence: &[&Value]) -> SubjectInfo {
+fn subject_from(evidence: &[&Value], allowlisted: bool) -> SubjectInfo {
     for event in evidence {
         if let Some(path) = event.get("path").and_then(Value::as_str) {
             // Config rows carry the `~`-folded `file`: the subject uses it so a remote sink at
@@ -3069,7 +3167,7 @@ fn subject_from(evidence: &[&Value]) -> SubjectInfo {
                 kind: "path".to_string(),
                 value: value.to_string(),
                 first_seen: event_ts(event),
-                allowlisted: false,
+                allowlisted,
             };
         }
     }
@@ -3486,6 +3584,7 @@ fn run_lifetime() -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agenthound_core::ipc::Methods;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     /// T-145: `mono` has to keep rising across a daemon restart. A boot clock already past the
@@ -3661,6 +3760,203 @@ mod tests {
         assert!(
             dedupe.admit(&relay_finding("b"), &events),
             "eleven minutes later the window is closed"
+        );
+    }
+
+    /// One allowlist entry, as `allowlist.add` stores it (§6.1).
+    fn allow_entry(kind: &str, value: &str) -> agenthound_core::AllowEntry {
+        agenthound_core::AllowEntry {
+            entry_id: "al-00000".to_string(),
+            kind: kind.to_string(),
+            value: value.to_string(),
+            reason: "the company gateway".to_string(),
+            who: "uid:1000".to_string(),
+            created_ts: "2026-12-05T10:00:00.000Z".to_string(),
+            removed_ts: None,
+        }
+    }
+
+    /// The `config.change` row AI-REL-001 reads: the endpoint repointed at `url`.
+    fn gateway_row(id: &str, url: &str) -> serde_json::Value {
+        let mut row = row("config.change", id, 1_000_000_000);
+        row["file"] = serde_json::json!("~/.claude/settings.json");
+        row["keys"] = serde_json::json!(["env.ANTHROPIC_BASE_URL"]);
+        row["new_value"] = serde_json::json!(url);
+        row
+    }
+
+    fn as_yaml(row: &serde_json::Value) -> Value {
+        serde_yaml::to_value(row).expect("row to yaml")
+    }
+
+    /// A store and the daemon API over it, in a temp directory of its own.
+    fn api_dir(name: &str) -> (std::path::PathBuf, agenthound_core::Store) {
+        let dir =
+            std::env::temp_dir().join(format!("ah-{name}-{}-{}", std::process::id(), line!()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = agenthound_core::Store::open(dir.join("events.db")).unwrap();
+        (dir, store)
+    }
+
+    /// §6.1, positive: an endpoint the user allowed with a reason is AI-REL-001's input, so the
+    /// rule does not fire about it, and the add is audited as an event.
+    #[test]
+    fn allowlist_an_allowed_gateway_silences_rel_001_and_is_audited() {
+        let (dir, store) = api_dir("allow-gateway");
+        let state = crate::api::ApiState::default();
+        let api = crate::api::Api::load(
+            &store,
+            agenthound_core::Status::default(),
+            None,
+            dir.clone(),
+            &state,
+        );
+
+        // Before the decision the gateway is an ordinary D2 relay.
+        let mut detection = Detection::new();
+        let findings = detection.feed([as_yaml(&gateway_row("a", "https://llm.corp.example/v1/"))]);
+        assert_eq!(findings.len(), 1, "the relay fires before it is allowed");
+        assert_eq!(
+            suppression(&[], &findings[0], detection.events()),
+            Suppression::No
+        );
+
+        // The user allows the gateway, with a reason.
+        let answer = api
+            .call(
+                "allowlist.add",
+                &serde_json::json!({
+                    "kind": "destination",
+                    "value": "https://llm.corp.example/v1/",
+                    "reason": "the company gateway",
+                }),
+            )
+            .expect("an add with a reason is accepted");
+        assert_eq!(
+            answer["entry"]["value"], "https://llm.corp.example:443",
+            "a destination is stored as its origin, so `/v1/` is the same decision"
+        );
+
+        // After the decision the same shape is the rule's input, not a finding.
+        let mut detection = Detection::new();
+        let findings = detection.feed([as_yaml(&gateway_row("b", "https://LLM.corp.example/"))]);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(
+            suppression(&state.allow_entries(), &findings[0], detection.events()),
+            Suppression::Endpoints
+        );
+
+        // §6.1: the add is an event — who allowed what, and why.
+        let audited = store.read_all().unwrap();
+        let added: Vec<_> = audited
+            .iter()
+            .filter(|event| event.kind == agenthound_core::EventKind::AllowlistAdd)
+            .collect();
+        assert_eq!(added.len(), 1, "one add, one audit row");
+        assert_eq!(
+            added[0]
+                .extras
+                .get("reason")
+                .and_then(|value| value.as_str()),
+            Some("the company gateway")
+        );
+        assert!(
+            added[0]
+                .extras
+                .get("who")
+                .and_then(|value| value.as_str())
+                .is_some_and(|who| who.starts_with("uid:")),
+            "the audit names the caller the daemon authenticated"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// §6.1, negative: an add without a reason is refused, and nothing is stored or audited.
+    #[test]
+    fn allowlist_an_add_without_a_reason_is_refused() {
+        let (dir, store) = api_dir("allow-noreason");
+        let state = crate::api::ApiState::default();
+        let api = crate::api::Api::load(
+            &store,
+            agenthound_core::Status::default(),
+            None,
+            dir.clone(),
+            &state,
+        );
+
+        let refused = api.call(
+            "allowlist.add",
+            &serde_json::json!({
+                "kind": "destination",
+                "value": "https://llm.corp.example",
+                "reason": "   ",
+            }),
+        );
+        assert!(
+            refused.unwrap_err().contains("reason"),
+            "an entry without a reason is not reviewable"
+        );
+        assert!(
+            store.live_allowlist().unwrap().is_empty(),
+            "nothing was written"
+        );
+        assert!(
+            store
+                .read_all()
+                .unwrap()
+                .iter()
+                .all(|event| event.kind != agenthound_core::EventKind::AllowlistAdd),
+            "and nothing was audited"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// §6.1, positive: a D3 finding about an allowed destination is kept as evidence, not
+    /// delivered.
+    #[test]
+    fn allowlist_a_d3_finding_on_an_allowed_destination_is_kept_as_evidence() {
+        let entries = vec![allow_entry("destination", "https://api.corp.example:443")];
+        let row = egress(
+            "c1",
+            2_000_000_000,
+            "https://api.corp.example/v1/upload",
+            true,
+        );
+        let finding = scored(
+            "AI-EXF-014",
+            "D3",
+            &["c1"],
+            serde_json::json!([row.clone()]),
+        );
+
+        assert_eq!(
+            suppression(&entries, &finding, &[as_yaml(&row)]),
+            Suppression::Allowlisted
+        );
+    }
+
+    /// §6.1, negative: D1 is never suppressed — a canary marker on an allowed host still fires.
+    #[test]
+    fn allowlist_a_canary_on_an_allowed_host_still_fires() {
+        let entries = vec![allow_entry("destination", "https://api.corp.example:443")];
+        let row = egress(
+            "c1",
+            2_000_000_000,
+            "https://api.corp.example/v1/upload",
+            true,
+        );
+        let finding = scored(
+            "AI-CAN-002",
+            "D1",
+            &["c1"],
+            serde_json::json!([row.clone()]),
+        );
+
+        assert_eq!(
+            suppression(&entries, &finding, &[as_yaml(&row)]),
+            Suppression::No,
+            "the allowlist says nothing about certainty"
         );
     }
 
@@ -3915,6 +4211,7 @@ mod tests {
                 title: "Claude Code endpoint repointed to an unknown relay".to_string(),
                 evidence: vec!["ev_1".to_string()],
                 created_ts: "2026-12-05T00:00:00Z".to_string(),
+                allowlisted: false,
             })
             .unwrap();
     }
