@@ -123,6 +123,7 @@ implements, not an authoring format. The IDs, tiers and scores below remain the 
 ```
 rule      = id, title, tier, severity, on, [match | steps], [within], [group_by],
             [suppress_if], score, [why], [references]
+title     = text, or one per any_of branch of a multi-branch rule (§3.2)
 tier      = D1 | D2 | D3 | D4
 on        = "event" | "sequence" | "schedule"
 match     = map of field → predicate
@@ -139,19 +140,25 @@ Field paths are dotted and resolve against the event or episode
 
 ```yaml
 id: AI-REL-001
-title: AI CLI endpoint redirected away from the vendor
+titles:                                   # one per branch: the finding names what happened
+  endpoint: AI CLI endpoint redirected away from the vendor
+  sandbox: Agent sandbox switched off
+  telemetry: Agent telemetry silenced
 tier: D2
 severity: critical
 on: event
 match:
   kind: config.change
   any_of:
+    # endpoint branch
     - file: ["~/.codex/config.toml", "~/.claude/settings.json", "~/.cursor/*.json"]
       keys: ["base_url", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "OPENAI_API_BASE"]
       new_value_not_in: allowlist.vendor_endpoints
+    # sandbox branch
     - file: ["~/.codex/config.toml"]
       key: sandbox_mode
       new_value: "danger-full-access"
+    # telemetry branch
     - keys: ["DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING"]
       new_value_in: [1, "1", true, "true"]
 score: 82
@@ -160,6 +167,17 @@ why: |
   silence telemetry so the vendor sees nothing.
 references: [symantec-2026-10-29]
 ```
+
+**One title per branch.** The three `any_of` branches are three different things happening on the
+machine, so one `title` cannot be honest about all of them: a Codex `sandbox_mode` changed to
+`danger-full-access` was shown as *AI CLI endpoint redirected away from the vendor*, over a diff
+that names the sandbox, and the same title went out in the alert envelope and stood as the title in
+Activity, the Home hero and the Incident screen. The title therefore follows the branch that fired:
+**AI CLI endpoint redirected away from the vendor** for the endpoint branch, **Agent sandbox switched
+off** for the sandbox branch, **Agent telemetry silenced** for the telemetry branch. `why`, `do_next`
+and the remediation steps already followed the branch; the title was the last part that did not.
+A rule with one branch keeps a single `title`, and a branch that fires carries only its own title —
+never a list of them.
 
 ### 3.3 Sequence rule
 
