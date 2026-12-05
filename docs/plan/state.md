@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.8 re-audit findings open · **Updated:** 2026-12-05 (T-182 landed: the sensors block instead of polling; board 134/137)
+**Milestone:** M6.8 re-audit findings open · **Updated:** 2026-12-05 (T-182 landed; T-183 blocked before its split — §6.4 and the code disagree, see Blocked; board 134/137)
 
 ## Now
 
@@ -13,12 +13,13 @@
 
 ## Next
 
-1. T-183 (§6.4 IDLE gating) is `L` and waits for the user to agree that non-agent processes stop being recorded; split it first. `idle_budget` is still red: ~9.7 wakeups/s, from two non-sensor threads at ~4/s each now that the sensors block (T-182). T-183 (§6.4 IDLE gating) is `L` and waits for the user to agree that non-agent processes stop being recorded; split it first.
+1. T-183 (§6.4 IDLE gating) can be split into sensor + loop cards only after the session-rule answer in **Blocked**; the user has already agreed that non-agent processes stop being recorded while IDLE. `idle_budget` is still red: ~9.7 wakeups/s, two non-sensor threads at ~4/s each now that the sensors block (T-182).
 2. Needs a planning decision, no card yet: the CLI `stats`/`export`/`doctor`/`fix`/`alerts` and TUI that ARCHITECTURE names; the §7 window budget (T-173). §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
 
 ## Blocked
 
 - **T-159 (partial):** the idle budget is red — CPU 1.348 %, 20.1 wakeups/s, ~470 MB/h against §6.9's 0.1 % / 0.2 /s / 1 MB/h. Cause: the process sensor walks `/proc` every 1 s and stores a `proc.exec` per new pid (271 of 293 rows in 31 s), plus 250 ms net sampling and the 250 ms loop. Needs a card for §6.4's IDLE gating (no session → no process/network sampling). Thresholds were not relaxed. T-091's auth prerequisite and T-091b's Codex install both cleared.
+- **T-183 (blocked before the split):** §6.4 and the code disagree about what opens and closes a session, so no cards were written. §6.4: opens on "exec of a known agent binary (registry) or a `hook.tool_use`", closes on "process exit plus 90 s of silence" (§6.7 adds a 5 s WARM dwell). Code: `drain_processes` (`crates/daemon/src/lib.rs`) pushes **every** `Created`/`Exec`/`Loaded` pid into `session_pids` with no registry check, removes it on exit with no silence window, and the hooks sensor's `hook.tool_use` is not wired into the run loop at all; `SensorProcess` also polls procfs every 1 s and sleeps 1 s, where §6.3 says the connector costs "none while quiet". `SensorNet` samples exactly that set, so "no agent session" today means "no process has exec'd". The user's agreement fixes what IDLE *stores*; it does not decide open/close. One answer needed: implement §6.4 as written (registry opener + `hook.tool_use`, 5 s dwell, 90 s silence close) or keep the narrower rule (registry opener, close on exit) and amend §6.4.
 - **T-173 (partial):** §6 is green in both themes, but `scripts/measure-pss.sh --profile tauri` **ran and fails** on this host (DISPLAY=:0, KDE Wayland, WebKitGTK 2.52.6): window open **163.6 MB** vs 150 (162.0 on a second run), tray only frozen **120.2 MB** vs 90, closed 0.0 MB ok. It drives the spike harness, not the shipped bundle. T-092 measured 151.8 MB open on the same stack. Budget not relaxed; needs a card for the open-window footprint or a decision on the measurement.
 
 ## Done (last 5)
@@ -36,9 +37,7 @@
 - `core` package keeps lib name `agenthound_core` (a crate named `core` breaks derives); bins `agenthound`/`agenthoundd`; toolchain `1.100.1`, MSRV 1.89; `xtask check` = CI gates locally.
 - Verify filters are substring matches, so a test name must carry its prefix (`event_`, `doctor_`, …); alert adapters live in `--test headless`. `xtask check` = CI.
 - **`mono` has no single unit.** `detect` uses ns (`EPISODE_IDLE_THRESHOLD` = 90e9); `alert` uses ms (4 h digest = 14_400_000). The daemon's `mono` is `CLOCK_MONOTONIC` since boot plus an offset above `Store::head_mono()` (T-145), so a restart keeps rising; ties are legal, regressions are not.
-- The cap measures `footprint_bytes()` (DB + `-wal` + `-shm`) after folding the WAL in; a round evicts the oldest
-  rows of the cheapest `class_days` class (raw → D3/D4 → D1/D2 → incidents), then trims the freelist; a row larger
-  than the whole budget is evicted alone rather than skipped.
+- The cap measures `footprint_bytes()` (DB + `-wal` + `-shm`) after folding the WAL in; a round evicts the oldest rows of the cheapest `class_days` class (raw → D3/D4 → D1/D2 → incidents), then trims the freelist; a row larger than the whole budget is evicted alone rather than skipped.
 - Cap eviction records evicted ids (`evicted_events`, only those a survivor still names), so `verify()` counts a gap as `Replay.trims`; a genuine `PrevMismatch` still reports.
 - Rules (T-133): four Rust detectors in `detect::rules` + `rules/detection/*.toml` (ADR-0008); the YAML parser, matcher and sequence engine are gone; `Tier` lives in `rules`.
 - `handle_request` refuses `token: None` (`missing token`) and a wrong token (`invalid token`); nothing is exempt.
