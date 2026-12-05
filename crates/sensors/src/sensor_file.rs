@@ -415,3 +415,237 @@ fn is_agent_config(path: &Path, name: &str) -> bool {
         .iter()
         .any(|dir| path.contains(dir) || path.starts_with(dir.trim_start_matches('/')))
 }
+
+/// §1.2's class for a secret read: where the file lives, never what it holds (T-203).
+pub const CLASS_CLOUD: &str = "secret.cloud";
+pub const CLASS_SSH: &str = "secret.ssh";
+pub const CLASS_ENV: &str = "secret.env";
+pub const CLASS_CREDENTIALS: &str = "agent.credentials";
+
+/// One read of a secret path, as the watcher saw it. There is no pid: inotify reports the
+/// path, not who opened it, which is why the row says `reader: session` (T-203).
+#[derive(Clone, Debug)]
+pub struct SecretReadEvent {
+    pub path: PathBuf,
+    pub class: &'static str,
+    pub detected_at: Instant,
+}
+
+/// One watched root and the class its files carry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RootKind {
+    /// A directory whose files are all secrets of this class.
+    Dir,
+    /// One file (`~/.netrc`).
+    File,
+    /// A project directory: only its `.env*` files are secrets (§3 `scope.projects`).
+    EnvDir,
+}
+
+#[derive(Clone, Debug)]
+struct SecretRoot {
+    path: PathBuf,
+    kind: RootKind,
+    class: &'static str,
+}
+
+/// A watcher on the directories that hold credentials (T-203).
+///
+/// It is not the config watcher: that one reports changes and deliberately ignores reads
+/// (T-184). This one reports *reads only* — `IN_OPEN`/`IN_ACCESS` for the paths the user's
+/// agents would exfiltrate — and it never opens a file itself, so no content is ever read,
+/// classified or stored (§1.2). With nothing touching a watched directory the thread sits in
+/// `recv()` and the kernel's inotify thread sits in `read(2)`: the pair costs no wakeups.
+pub struct SensorSecrets {
+    roots: Vec<SecretRoot>,
+    tx: mpsc::Sender<SecretReadEvent>,
+    running: Arc<AtomicBool>,
+    wake: Option<mpsc::Sender<PathBuf>>,
+    notify: Option<mpsc::Sender<()>>,
+    tid: Arc<AtomicI32>,
+    interval_ms: u64,
+}
+
+impl SensorSecrets {
+    /// Watch `home`'s credential directories and every `.env*` of `projects`.
+    pub fn new(home: &Path, projects: &[String], tx: mpsc::Sender<SecretReadEvent>) -> Self {
+        let mut roots = Vec::new();
+        for (dir, class) in [
+            (".aws", CLASS_CLOUD),
+            (".config/gcloud", CLASS_CLOUD),
+            (".docker", CLASS_CLOUD),
+            (".kube", CLASS_CLOUD),
+            (".ssh", CLASS_SSH),
+        ] {
+            roots.push(SecretRoot {
+                path: home.join(dir),
+                kind: RootKind::Dir,
+                class,
+            });
+        }
+        roots.push(SecretRoot {
+            path: home.join(".netrc"),
+            kind: RootKind::File,
+            class: CLASS_CREDENTIALS,
+        });
+        for project in projects {
+            roots.push(SecretRoot {
+                path: PathBuf::from(project),
+                kind: RootKind::EnvDir,
+                class: CLASS_ENV,
+            });
+        }
+        Self {
+            roots,
+            tx,
+            running: Arc::new(AtomicBool::new(false)),
+            wake: None,
+            notify: None,
+            tid: Arc::new(AtomicI32::new(0)),
+            // A `cat` is one open and one read; the second lands inside this window.
+            interval_ms: 1_000,
+        }
+    }
+
+    /// The paths this watcher holds, for a test that has to create them.
+    pub fn roots(&self) -> Vec<PathBuf> {
+        self.roots.iter().map(|root| root.path.clone()).collect()
+    }
+
+    pub fn start(&mut self) {
+        use notify::{RecursiveMode, Watcher};
+
+        self.running.store(true, Ordering::SeqCst);
+        let running = self.running.clone();
+        let tx = self.tx.clone();
+        let roots = self.roots.clone();
+        let notify = self.notify.clone();
+        let tid = Arc::clone(&self.tid);
+        let interval_ms = self.interval_ms;
+        let (events_tx, events_rx) = mpsc::channel::<PathBuf>();
+        self.wake = Some(events_tx.clone());
+
+        thread::spawn(move || {
+            let wake = events_tx;
+            let Some(mut watcher) =
+                notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+                    let Ok(event) = result else {
+                        return;
+                    };
+                    if !is_access(&event.kind) {
+                        return;
+                    }
+                    for path in event.paths {
+                        let _ = wake.send(path);
+                    }
+                })
+                .ok()
+            else {
+                return;
+            };
+            for root in &roots {
+                let mode = match root.kind {
+                    RootKind::Dir => RecursiveMode::Recursive,
+                    RootKind::File | RootKind::EnvDir => RecursiveMode::NonRecursive,
+                };
+                // A missing directory is not an error: most homes have no gcloud.
+                let _ = watcher.watch(&root.path, mode);
+            }
+            if let Some(own) = std::fs::read_link("/proc/thread-self")
+                .ok()
+                .and_then(|link| link.file_name().map(|name| name.to_owned()))
+                .and_then(|name| name.to_str().and_then(|name| name.parse().ok()))
+            {
+                tid.store(own, Ordering::SeqCst);
+            }
+
+            let mut reported: HashMap<PathBuf, Instant> = HashMap::new();
+            loop {
+                if !running.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(path) = events_rx.recv() else {
+                    break;
+                };
+                if !running.load(Ordering::SeqCst) {
+                    break;
+                }
+                if path.as_os_str().is_empty() {
+                    continue;
+                }
+                let Some(class) = class_of(&roots, &path) else {
+                    continue;
+                };
+                let now = Instant::now();
+                if let Some(last) = reported.get(&path)
+                    && now.duration_since(*last) < Duration::from_millis(interval_ms)
+                {
+                    continue;
+                }
+                reported.insert(path.clone(), now);
+                if tx
+                    .send(SecretReadEvent {
+                        path,
+                        class,
+                        detected_at: now,
+                    })
+                    .is_ok()
+                    && let Some(notify) = notify.as_ref()
+                {
+                    let _ = notify.send(());
+                }
+            }
+            drop(watcher);
+        });
+    }
+
+    pub fn stop(&mut self) {
+        self.running.store(false, Ordering::SeqCst);
+        if let Some(wake) = self.wake.take() {
+            let _ = wake.send(PathBuf::new());
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
+    /// Wake the daemon's loop when this sensor sends an event (T-183b).
+    pub fn set_notify(&mut self, notify: mpsc::Sender<()>) {
+        self.notify = Some(notify);
+    }
+
+    /// The watcher thread's tid, once it is watching; `0` until then.
+    pub fn thread_id(&self) -> i32 {
+        self.tid.load(Ordering::SeqCst)
+    }
+}
+
+/// An open or a read, and nothing else: a change to a secret is the config watcher's row.
+fn is_access(kind: &notify::EventKind) -> bool {
+    matches!(kind, notify::EventKind::Access(_))
+}
+
+/// The class a read of `path` carries, or `None` when it is outside every watched root.
+fn class_of(roots: &[SecretRoot], path: &Path) -> Option<&'static str> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    if name.starts_with(".env") {
+        let inside = roots.iter().any(|root| match root.kind {
+            RootKind::EnvDir => path.parent() == Some(root.path.as_path()),
+            RootKind::Dir => path.starts_with(&root.path),
+            RootKind::File => false,
+        });
+        return inside.then_some(CLASS_ENV);
+    }
+    roots
+        .iter()
+        .find(|root| match root.kind {
+            RootKind::Dir => path.starts_with(&root.path),
+            RootKind::File => path == root.path,
+            RootKind::EnvDir => false,
+        })
+        .map(|root| root.class)
+}

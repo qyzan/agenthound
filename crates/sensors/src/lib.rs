@@ -38,3 +38,6 @@ pub use sensor_file::PathDebounce;
 pub use sensor_file::SecretClass;
 pub use sensor_file::SensorFile;
 pub use sensor_file::classify_file;
+pub use sensor_file::{
+    CLASS_CLOUD, CLASS_CREDENTIALS, CLASS_ENV, CLASS_SSH, SecretReadEvent, SensorSecrets,
+};

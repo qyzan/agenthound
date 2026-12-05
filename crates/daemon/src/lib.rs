@@ -38,7 +38,8 @@ use detect::Finding;
 use inventory::posture;
 use sensors::{
     ConfigLeafEvent, FileEvent, NetEvent, NetEventType, ProcessEvent, ProcessEventType,
-    SecretClass, SensorConfig, SensorFile, SensorNet, SensorProcess,
+    SecretClass, SecretReadEvent, SensorConfig, SensorFile, SensorNet, SensorProcess,
+    SensorSecrets,
 };
 use serde_yaml::Value;
 use time::OffsetDateTime;
@@ -313,6 +314,17 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     // with an empty set, so an idle run samples nothing.
     let net = SensorNet::new(net_tx);
     net.start();
+    // T-203: a separate watcher for the secret directories, because it wants the reads the
+    // config watcher drops (T-184), and it never opens a file: the class comes from the path.
+    let (secret_tx, secret_rx) = mpsc::channel();
+    let secret_home = config
+        .home
+        .clone()
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .unwrap_or_default();
+    let mut secrets = SensorSecrets::new(&secret_home, &settings.scope.projects, secret_tx);
+    secrets.set_notify(wake_tx.clone());
+    secrets.start();
     let mut session_pids: Vec<u32> = Vec::new();
     let mut session = Session::default();
     // T-186: `(pid, start time)` of every process this run stored an exec for, so an exit is a
@@ -366,6 +378,14 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             &mut stored_execs,
         )?;
         appended += drain_configs(&config_rx, &store, &mut tick_rows, ipc.as_ref())?;
+        appended += drain_secret_reads(
+            &secret_rx,
+            &store,
+            &mut tick_rows,
+            ipc.as_ref(),
+            &mut session,
+            &secret_home,
+        )?;
         // §6.4: the sampler walks a session's pids, and nothing while the session is closed.
         let warm = session.is_warm(Instant::now());
         process.set_warm(warm);
@@ -1754,6 +1774,54 @@ fn drain_configs(
     Ok(appended)
 }
 
+/// One `file.read` row per secret a session touches, and none outside a session (T-203).
+///
+/// §6.4's gating is the whole privacy story here: while the user is not running an agent the
+/// watcher still sees the read, and the row is dropped rather than recorded. §1.1 wants a
+/// `reader`, and inotify has no pid, so the row says `reader: session` — the attribution
+/// §2 allows when the watcher cannot name the process.
+fn drain_secret_reads(
+    rx: &Receiver<SecretReadEvent>,
+    store: &Store,
+    observed: &mut Vec<Value>,
+    ipc: Option<&IpcServer>,
+    session: &mut Session,
+    home: &Path,
+) -> Result<usize, RuntimeError> {
+    let mut appended = 0;
+    while let Ok(read) = rx.try_recv() {
+        if !session.is_warm(Instant::now()) {
+            continue;
+        }
+        let id = store
+            .append(&secret_read_event(&read, home))
+            .map_err(|error| RuntimeError::Append { error })?;
+        record_stored(store, ipc, &id, observed)?;
+        appended += 1;
+    }
+    Ok(appended)
+}
+
+/// One secret read as §1.1's `file.read`: where, which class, who — never what (ADR-0002).
+fn secret_read_event(read: &SecretReadEvent, home: &Path) -> Event {
+    let mut row = Event::new(
+        EventKind::FileRead,
+        Sensor::File,
+        Fidelity::Medium,
+        now_ts(),
+        mono_now(),
+    );
+    // Folded to the home prefix the watcher watches, so the row never carries an account path.
+    row.path = Some(match read.path.strip_prefix(home) {
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => read.path.display().to_string(),
+    });
+    row.class = Some(read.class.to_string());
+    row.set_extra("reader", serde_json::json!("session"))
+        .expect("reader is not an envelope key");
+    row
+}
+
 /// One leaf as a `config.change` event.
 fn config_event(leaf: &ConfigLeafEvent) -> Event {
     let mut event = Event::new(
@@ -2704,6 +2772,57 @@ mod tests {
 
         assert!(gaps.is_empty(), "no overrun, no gap: {gaps:?}");
         assert_eq!(verdict(false, &gaps), "Watching, nothing suspicious");
+    }
+
+    /// T-203's gate: a read of a secret outside a session is dropped, and the same read while
+    /// the session is open is one `file.read` with its class and `reader: session`.
+    #[test]
+    fn secret_read_a_read_outside_a_session_is_dropped() {
+        let store = verdict_store("secret-gate");
+        let (tx, rx) = mpsc::channel();
+        let read = SecretReadEvent {
+            path: PathBuf::from("/home/nobody/.aws/credentials"),
+            class: sensors::CLASS_CLOUD,
+            detected_at: Instant::now(),
+        };
+        let mut cold = Session::default();
+        tx.send(read.clone()).unwrap();
+        assert_eq!(
+            drain_secret_reads(
+                &rx,
+                &store,
+                &mut Vec::new(),
+                None,
+                &mut cold,
+                Path::new("/home/nobody")
+            )
+            .unwrap(),
+            0,
+            "no session, no row"
+        );
+        assert_eq!(store.read_all().unwrap().len(), 0);
+
+        // An agent that outlived §6.7's dwell opens the session.
+        let mut warm = Session::default();
+        warm.note_agent(4242, Instant::now() - WARM_DWELL);
+        tx.send(read).unwrap();
+        let mut rows = Vec::new();
+        assert_eq!(
+            drain_secret_reads(
+                &rx,
+                &store,
+                &mut rows,
+                None,
+                &mut warm,
+                Path::new("/home/nobody")
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(rows.len(), 1, "the row reaches the detector's buffer");
+        let stored = store.read_all().unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].class.as_deref(), Some("secret.cloud"));
     }
 
     /// T-202: the row that reaches the detector carries §2's `dst_first_seen` — false while the

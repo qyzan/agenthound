@@ -2037,3 +2037,119 @@ fn runtime_egress_a_strangers_connection_is_not_recorded() {
     let _ = listener.join();
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A fake home holding one cloud credential, as `cat` would find it.
+fn secret_home(dir: &Path) -> PathBuf {
+    let home = dir.join("home");
+    fs::create_dir_all(home.join(".aws")).unwrap();
+    fs::write(
+        home.join(".aws/credentials"),
+        "[default]\naws_access_key_id = AKIAFAKEKEY\n",
+    )
+    .unwrap();
+    home
+}
+
+fn secret_rows(dir: &Path) -> Vec<agenthound_core::Event> {
+    let Ok(store) = Store::open(dir.join("events.db")) else {
+        return Vec::new();
+    };
+    store
+        .read_all()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|event| event.kind == EventKind::FileRead)
+        .collect()
+}
+
+/// T-203 (positive): a `cat` of a credential file while the session is open becomes one
+/// `file.read` with its class and `reader: session` — and the value is nowhere in the row.
+#[test]
+fn runtime_secret_read_inside_a_session_is_one_row() {
+    let dir = temp_dir("secret-read");
+    let home = secret_home(&dir);
+    let agent = shell(&dir, "claude");
+    let mut config = config(&dir, Vec::new());
+    config.home = Some(home.clone());
+    config.run_for = Some(Duration::from_millis(13_000));
+
+    let runner = std::thread::spawn(move || run(&config));
+    std::thread::sleep(Duration::from_secs(1));
+    let mut child = std::process::Command::new(&agent)
+        .args(["-c", "sleep 14; true"])
+        .env("HOME", &home)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start the agent");
+    // §6.7's dwell: before it, the session is not open and nothing is recorded.
+    std::thread::sleep(Duration::from_secs(7));
+
+    let status = std::process::Command::new("cat")
+        .arg(home.join(".aws/credentials"))
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("cat the fake credential");
+    assert!(status.success(), "the read happened");
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut rows = Vec::new();
+    while Instant::now() < deadline {
+        rows = secret_rows(&dir);
+        if !rows.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    assert_eq!(rows.len(), 1, "one read is one row: {rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.class.as_deref(), Some("secret.cloud"));
+    assert_eq!(
+        row.path.as_deref(),
+        Some("~/.aws/credentials"),
+        "the path is folded to the home prefix, so no account path is stored"
+    );
+    assert_eq!(
+        row.extras.get("reader").and_then(|reader| reader.as_str()),
+        Some("session"),
+        "inotify has no pid, so the reader is the session"
+    );
+    assert!(
+        row.secret_refs.is_empty(),
+        "the value is never read, so there is nothing to digest"
+    );
+    let stored = serde_json::to_string(row).unwrap();
+    assert!(
+        !stored.contains("AKIAFAKEKEY"),
+        "the row carries the path and the class, never the content"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = runner.join();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// T-203 (negative): with the daemon watching the directories and nobody reading them, no
+/// `file.read` appears — the watcher does not open the files it watches (the sensor test holds
+/// the wakeup side of this: ≤ 2 context switches in 5 s).
+#[test]
+fn runtime_secret_read_nothing_touches_the_secrets_is_no_row() {
+    let dir = temp_dir("secret-quiet");
+    let home = secret_home(&dir);
+    let mut config = config(&dir, Vec::new());
+    config.home = Some(home.clone());
+    config.run_for = Some(Duration::from_millis(6_000));
+
+    let runner = std::thread::spawn(move || run(&config));
+    std::thread::sleep(Duration::from_secs(5));
+    let rows = secret_rows(&dir);
+    let _ = runner.join();
+
+    assert!(
+        rows.is_empty(),
+        "the daemon itself reads nothing there, so it reports nothing: {rows:?}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
