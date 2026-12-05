@@ -63,13 +63,13 @@
 
 .ah-story-step {
     display: grid;
-    grid-template-columns: max-content 0.75rem minmax(0, 1fr);
+    grid-template-columns: 4.5rem 1.5rem minmax(0, 1fr);
     align-items: baseline;
     gap: 0.75rem;
     font-size: 0.95rem;
 }
 
-.ah-story-id {
+.ah-story-time {
     font-size: 0.85rem;
     color: var(--ah-text-secondary);
     font-variant-numeric: tabular-nums;

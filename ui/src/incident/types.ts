@@ -83,6 +83,8 @@ export interface Incident {
     five_lines: FiveLines;
     evidence: EvidenceItem[];
     remediation: RemediationStep[];
+    /** Unix seconds the snooze ends; the panel disables the reminder until then (T-181). */
+    snoozed_until?: number | null;
     acknowledged: boolean;
 }
 

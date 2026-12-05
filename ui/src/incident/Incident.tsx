@@ -8,6 +8,7 @@ import React, { useEffect, useState } from "react";
 
 import { Button, Card, SeverityTag, type Tone } from "../components/primitives";
 import { ipcIncident, type IncidentBackend } from "./backend";
+import { localTime } from "./Timeline";
 import type { EvidenceItem, Incident as IncidentRecord, RemediationStep } from "./types";
 import "./incident.css";
 
@@ -111,6 +112,9 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
     }
 
     const severity = incident.severity ?? "";
+    // §2.4: a snooze that has not ended yet is shown as one, with the local time it ends, rather
+    // than offering to snooze the incident twice (T-181).
+    const snoozedUntil = snoozeEnds(incident.snoozed_until);
     const tone = SEVERITY_TONE[severity] ?? "warn";
     const delta = deltaOf(incident.evidence);
 
@@ -166,7 +170,9 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
                         <ol className="ah-story" aria-label="What happened, step by step">
                             {incident.evidence.map(item => (
                                 <li key={item.id} className="ah-story-step">
-                                    <code className="ah-story-id">{item.id}</code>
+                                    <span className="ah-story-time">
+                                        {localTime(item.metadata.ts) || "—"}
+                                    </span>
                                     <span className="ah-story-dot" aria-hidden="true" />
                                     <span>{item.description}</span>
                                 </li>
@@ -206,37 +212,6 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
                         </section>
                     </Card>
 
-                    <Card title="Evidence">
-                        <ul className="ah-evidence-list">
-                            {incident.evidence.map(item => (
-                                <li key={item.id} className="ah-evidence">
-                                    <button
-                                        className="ah-evidence-row"
-                                        aria-expanded={openEvidence === item.id}
-                                        aria-label={`evidence ${item.id}`}
-                                        onClick={() =>
-                                            setOpenEvidence(current =>
-                                                current === item.id ? null : item.id,
-                                            )
-                                        }
-                                    >
-                                        <code>{item.id}</code> — {item.description}
-                                    </button>
-                                    {openEvidence === item.id && (
-                                        <dl className="ah-dl">
-                                            {Object.entries(item.metadata).map(([key, value]) => (
-                                                <React.Fragment key={key}>
-                                                    <dt>{key}</dt>
-                                                    <dd>{value}</dd>
-                                                </React.Fragment>
-                                            ))}
-                                        </dl>
-                                    )}
-                                </li>
-                            ))}
-                        </ul>
-                    </Card>
-
                     <Card>
                         <details>
                             <summary className="ah-technical-summary">Technical details</summary>
@@ -260,6 +235,38 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
                                             "none reported"}
                                     </dd>
                                 </dl>
+                                {/* Ids live here, not on the story: a step is a time and a
+                                    sentence (T-181). */}
+                                <ul className="ah-evidence-list">
+                                    {incident.evidence.map(item => (
+                                        <li key={item.id} className="ah-evidence">
+                                            <button
+                                                className="ah-evidence-row"
+                                                aria-expanded={openEvidence === item.id}
+                                                aria-label={`evidence ${item.id}`}
+                                                onClick={() =>
+                                                    setOpenEvidence(current =>
+                                                        current === item.id ? null : item.id,
+                                                    )
+                                                }
+                                            >
+                                                <code>{item.id}</code> — {item.description}
+                                            </button>
+                                            {openEvidence === item.id && (
+                                                <dl className="ah-dl">
+                                                    {Object.entries(item.metadata).map(
+                                                        ([key, value]) => (
+                                                            <React.Fragment key={key}>
+                                                                <dt>{key}</dt>
+                                                                <dd>{value}</dd>
+                                                            </React.Fragment>
+                                                        ),
+                                                    )}
+                                                </dl>
+                                            )}
+                                        </li>
+                                    ))}
+                                </ul>
                             </section>
                         </details>
                     </Card>
@@ -299,8 +306,16 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
                     >
                         {incident.acknowledged ? "Reviewed" : "It was me — mark as reviewed"}
                     </Button>
-                    <Button variant="secondary" onClick={snooze} disabled={snoozed}>
-                        {snoozed ? "Reminded for 1 h" : "Remind me in an hour"}
+                    <Button
+                        variant="secondary"
+                        onClick={snooze}
+                        disabled={snoozed || snoozedUntil !== null}
+                    >
+                        {snoozedUntil
+                            ? `Reminded until ${snoozedUntil}`
+                            : snoozed
+                              ? "Reminded for 1 h"
+                              : "Remind me in an hour"}
                     </Button>
                     <p className="ah-muted">
                         Every step is reversible and user-run; nothing here blocks or quarantines.
@@ -315,6 +330,14 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
             )}
         </div>
     );
+}
+
+/** When a running snooze ends, as the local `HH:MM`; `null` when there is none left to run. */
+function snoozeEnds(until: number | null | undefined): string | null {
+    if (until === null || until === undefined) return null;
+    const ms = until * 1000;
+    if (ms <= Date.now()) return null;
+    return localTime(new Date(ms).toISOString()) || null;
 }
 
 function FiveLines({ incident }: { incident: IncidentRecord }) {

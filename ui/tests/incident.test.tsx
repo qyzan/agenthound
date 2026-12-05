@@ -448,3 +448,75 @@ describe("activity rows", () => {
         if (local !== "16:23") expect(row.textContent).not.toContain("16:23");
     });
 });
+
+// T-181 (§2.4, `docs/design/calm/B-Incident-Dark.html`): a step is the event's local time and its
+// sentence on one line, and the evidence id moves to *Technical details*.
+describe("incident story", () => {
+    const ID = "a1b2c3d4".repeat(8);
+    const TS = "2026-12-05T08:41:17.000Z";
+
+    function withEvidence(incident: IncidentRecord): IncidentBackend {
+        return fakeBackend({ incidentGet: async () => incident });
+    }
+
+    it("incident_step_is_local_time_and_sentence_with_ids_in_technical_details", async () => {
+        // Formatted with the formatter the screen uses, so the test holds in any zone.
+        const local = new Intl.DateTimeFormat(undefined, {
+            hour: "2-digit",
+            minute: "2-digit",
+        }).format(new Date(TS));
+        const incident: IncidentRecord = {
+            ...INCIDENT,
+            snoozed_until: null,
+            evidence: [
+                {
+                    id: ID,
+                    description: "The helper rewrote Codex's settings file.",
+                    metadata: {
+                        kind: "file.write",
+                        sensor: "file",
+                        ts: TS,
+                        path: "~/.codex/config.toml",
+                    },
+                },
+            ],
+        };
+        const { container } = render(<Incident id="inc_9f2a" backend={withEvidence(incident)} />);
+
+        const step = await waitFor(() => {
+            const found = container.querySelector<HTMLElement>(".ah-story-step");
+            expect(found).toBeTruthy();
+            return found!;
+        });
+        expect(step.textContent).toContain(local);
+        expect(step.textContent).toContain("The helper rewrote Codex's settings file.");
+        expect(step.textContent).not.toContain(ID);
+
+        // The id lives in Technical details, and no 64-hex id is left outside it.
+        const technical = container.querySelector('[aria-label="Technical details"]');
+        expect(technical?.textContent).toContain(ID);
+        const copy = container.cloneNode(true) as HTMLElement;
+        copy.querySelector('[aria-label="Technical details"]')?.remove();
+        expect(copy.innerHTML).not.toMatch(/[0-9a-f]{64}/);
+    });
+
+    it("incident_snoozed_until_later_leaves_no_enabled_reminder", async () => {
+        const until = Math.floor(Date.now() / 1000) + 3600;
+        render(
+            <Incident
+                id="inc_9f2a"
+                backend={withEvidence({ ...INCIDENT, snoozed_until: until })}
+            />,
+        );
+
+        const reminder = await screen.findByRole("button", { name: /^Reminded until/ });
+        expect((reminder as HTMLButtonElement).disabled).toBe(true);
+        expect(reminder.textContent).toContain(
+            new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(
+                new Date(until * 1000),
+            ),
+        );
+        // The enabled reminder is gone, not merely relabelled.
+        expect(screen.queryByRole("button", { name: "Remind me in an hour" })).toBeNull();
+    });
+});
