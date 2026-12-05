@@ -539,6 +539,39 @@ mod tests {
             "the written channel accepts a test: {wizard_sink}"
         );
 
+        // T-149: Telegram is written with both values the schema needs. The empty chat id the
+        // editors used to send is refused by the daemon, which is the bug this card fixes.
+        let telegram = serde_json::json!([
+            { "type": "file", "path": data.join("alerts.jsonl").display().to_string() },
+            { "type": "telegram", "token": "123456:bot-token", "chat_id": "-100200" },
+        ]);
+        bridge::request_with_args(
+            "settings.set",
+            serde_json::json!({ "path": "alerts.sinks", "value": telegram }),
+        )
+        .expect("a Telegram channel with a token and a chat id");
+        let stored = bridge::request("settings.get").expect("settings.get after the write");
+        assert_eq!(
+            stored["values"]["alerts.sinks"][1]["chat_id"].as_str(),
+            Some("-100200"),
+            "the daemon stored the chat id: {stored}"
+        );
+        match bridge::request_with_args(
+            "settings.set",
+            serde_json::json!({
+                "path": "alerts.sinks",
+                "value": [{ "type": "telegram", "token": "123456:bot-token", "chat_id": "" }],
+            }),
+        ) {
+            Err(ClientError::Refused(reason)) => {
+                assert!(
+                    reason.contains("chat id"),
+                    "the refusal names the gap: {reason}"
+                )
+            }
+            other => panic!("an empty chat id must be refused: {other:?}"),
+        }
+
         // The old shape — a method with no arguments — is still refused, so this test cannot
         // pass if the arguments are dropped on the way.
         match bridge::request("settings.set") {

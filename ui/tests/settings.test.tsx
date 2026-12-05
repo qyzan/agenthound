@@ -157,6 +157,36 @@ describe("settings", () => {
         expect(text()).not.toContain(SLACK_WEBHOOK);
     });
 
+    it("settings_telegram_needs_a_token_and_a_chat_id", async () => {
+        const backend = fakeBackend();
+        render(<Settings backend={backend} />);
+        const platform = await screen.findByLabelText("channel platform");
+
+        fireEvent.change(platform, { target: { value: "telegram" } });
+        fireEvent.change(screen.getByLabelText("channel secret"), {
+            target: { value: "123456:bot-token" },
+        });
+        const add = screen.getByRole("button", { name: "Add channel" }) as HTMLButtonElement;
+        // A token alone is not a channel: the daemon refuses an empty chat id (T-149).
+        expect(add.disabled).toBe(true);
+
+        fireEvent.change(screen.getByLabelText("channel chat id"), { target: { value: "-100200" } });
+        expect(add.disabled).toBe(false);
+        fireEvent.click(add);
+
+        await waitFor(() =>
+            expect(backend.set).toHaveBeenCalledWith("alerts.sinks", [
+                { type: "slack", webhook: SLACK_WEBHOOK, min_severity: "high" },
+                {
+                    type: "telegram",
+                    token: "123456:bot-token",
+                    chat_id: "-100200",
+                    min_severity: "high",
+                },
+            ]),
+        );
+    });
+
     it("settings_privacy_preview_minimal_has_no_path_host_or_key", async () => {
         render(<Settings backend={fakeBackend()} />);
         const select = await screen.findByLabelText("Default privacy");

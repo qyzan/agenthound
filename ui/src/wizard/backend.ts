@@ -28,22 +28,21 @@ export interface WizardBackend {
      * `settings.set` for the chosen sink: the step collects the one field the channel needs
      * (path, webhook URL or bot token) and appends it to `alerts.sinks`.
      */
-    saveChannel(channel: ChannelType, value: string): Promise<void>;
+    saveChannel(channel: ChannelType, value: string, chatId?: string): Promise<void>;
     /** `sinks.test`: one synthetic alert to the channel `saveChannel` just wrote. */
     testChannel(channel: ChannelType): Promise<void>;
 }
 
 /** §3.2's four fields, in the order the settings schema names them. */
-function sinkEntry(channel: ChannelType, value: string): Record<string, unknown> {
+function sinkEntry(channel: ChannelType, value: string, chatId: string): Record<string, unknown> {
     switch (channel) {
         case "file":
             return { type: "file", path: value };
         case "slack":
             return { type: "slack", webhook: value };
-        // Telegram needs two values; the step collects the token and leaves the chat id to
-        // Settings, exactly as the settings editor does, so the write says what it lacks.
+        // Telegram needs two values, and the daemon refuses an empty chat id (T-149).
         case "telegram":
-            return { type: "telegram", token: value, chat_id: "" };
+            return { type: "telegram", token: value, chat_id: chatId };
         case "webhook":
             return { type: "webhook", url: value };
     }
@@ -68,15 +67,18 @@ export const ipcBackend: WizardBackend = {
     async cancelScan() {
         await daemonRequest("scan.cancel");
     },
-    async saveChannel(channel, value) {
+    async saveChannel(channel, value, chatId = "") {
         const trimmed = value.trim();
         if (trimmed === "") {
             throw new Error("this channel needs a value before it can be saved");
         }
+        if (channel === "telegram" && chatId.trim() === "") {
+            throw new Error("Telegram needs a chat id as well as the bot token");
+        }
         const existing = await sinks();
         await daemonRequest("settings.set", {
             path: "alerts.sinks",
-            value: [...existing, sinkEntry(channel, trimmed)],
+            value: [...existing, sinkEntry(channel, trimmed, chatId.trim())],
         });
     },
     async testChannel(channel) {

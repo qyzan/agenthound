@@ -519,6 +519,9 @@ function Channels({
 }) {
     const [platform, setPlatform] = useState("file");
     const [secret, setSecret] = useState("");
+    // Telegram needs two values; `chat_id: ""` is refused by the daemon's validation, so the
+    // editor asks for it instead of writing a channel that cannot be saved (T-149).
+    const [chatId, setChatId] = useState("");
     const [severity, setSeverity] = useState("high");
     const [privacy, setPrivacy] = useState<string>("");
     const [results, setResults] = useState<Record<number, string>>({});
@@ -530,13 +533,14 @@ function Channels({
         else if (platform === "slack") entry.webhook = secret;
         else if (platform === "telegram") {
             entry.token = secret;
-            entry.chat_id = "";
+            entry.chat_id = chatId;
         } else entry.url = secret;
         entry.min_severity = severity;
         if (privacy !== "") entry.privacy = privacy;
         try {
             await save("alerts.sinks", [...sinks, entry]);
             setSecret("");
+            setChatId("");
             setError(null);
         } catch (problem) {
             setError(String(problem));
@@ -594,6 +598,14 @@ function Channels({
                     value={secret}
                     onChange={e => setSecret(e.target.value)}
                 />
+                {platform === "telegram" && (
+                    <input
+                        aria-label="channel chat id"
+                        placeholder="Telegram chat id"
+                        value={chatId}
+                        onChange={e => setChatId(e.target.value)}
+                    />
+                )}
                 <select aria-label="channel severity floor" value={severity} onChange={e => setSeverity(e.target.value)}>
                     {SEVERITIES.map(option => (
                         <option key={option.value} value={option.value}>
@@ -609,7 +621,10 @@ function Channels({
                         </option>
                     ))}
                 </select>
-                <button onClick={add} disabled={disabled || secret.trim() === ""}>
+                <button
+                    onClick={add}
+                    disabled={disabled || secret.trim() === "" || (platform === "telegram" && chatId.trim() === "")}
+                >
                     Add channel
                 </button>
             </div>

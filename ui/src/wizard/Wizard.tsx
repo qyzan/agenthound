@@ -14,8 +14,9 @@ export interface WizardState {
     scanError: string | null;
     channelConfigured: boolean;
     channelType: ChannelType | null;
-    /** The one field the chosen channel needs: log path, webhook URL or bot token. */
+    /** The field(s) the chosen channel needs: log path, webhook URL or bot token (+ chat id). */
     channelValue: string;
+    channelChatId: string;
     channelTested: boolean;
     channelError: string | null;
     monitoringStarted: boolean;
@@ -40,6 +41,7 @@ export function Wizard({ onComplete, backend = ipcBackend }: WizardProps) {
         channelConfigured: false,
         channelType: null,
         channelValue: "",
+        channelChatId: "",
         channelTested: false,
         channelError: null,
         monitoringStarted: false,
@@ -301,6 +303,7 @@ function Step3Channel({
         update({
             channelType: type,
             channelValue: "",
+            channelChatId: "",
             channelConfigured: false,
             channelTested: false,
             channelError: null,
@@ -309,10 +312,17 @@ function Step3Channel({
 
     const sendTest = async () => {
         if (state.channelType === null) return;
+        if (state.channelType === "telegram" && state.channelChatId.trim() === "") {
+            update({
+                channelError: "Telegram needs a chat id as well as the bot token",
+                channelTested: false,
+            });
+            return;
+        }
         setTesting(true);
         update({ channelError: null });
         try {
-            await backend.saveChannel(state.channelType, state.channelValue);
+            await backend.saveChannel(state.channelType, state.channelValue, state.channelChatId);
             await backend.testChannel(state.channelType);
             update({ channelConfigured: true, channelTested: true });
         } catch (error) {
@@ -372,6 +382,18 @@ function Step3Channel({
                             style={{ display: "block", width: "100%", padding: "0.25rem", marginTop: "0.25rem" }}
                         />
                     </label>
+                    {state.channelType === "telegram" && (
+                        <label style={{ display: "block", marginBottom: "0.5rem" }}>
+                            Chat id
+                            <input
+                                type="text"
+                                value={state.channelChatId}
+                                onChange={event => update({ channelChatId: event.target.value })}
+                                disabled={testing}
+                                style={{ display: "block", width: "100%", padding: "0.25rem", marginTop: "0.25rem" }}
+                            />
+                        </label>
+                    )}
                     <button
                         onClick={sendTest}
                         disabled={testing}

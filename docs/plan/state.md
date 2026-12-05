@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-05 (T-148 done; board 102/103, T-149 open)
+**Milestone:** M0–M6 and M6.5 code complete · **Updated:** 2026-12-05 (T-149 done; board 103/103, nothing open)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-149 | ui: both channel editors write an empty Telegram chat id, so that sink is refused | S | ⬜ |
+| — | Every filed card is done; file the next one from a finding before starting | — | — |
 
 ## Next
 
-1. T-149 (Telegram chat id), then posture readers for the other fifteen families.
+1. Nothing queued. Open gaps worth a card: snooze is stored but nothing filters on it (T-148 note), and §7's collector reads Claude/Codex only. Publish (T-064) waits for your word.
 
 ## Blocked
 
@@ -23,11 +23,11 @@
 
 | ID | Task | Date |
 |---|---|---|
+| T-149 | ui: Telegram channel collects token + chat id, so the sink passes validation | 2026-12-05 |
 | T-148 | store: `triage` table keeps ack/snooze, so `incident.get` survives a restart | 2026-12-05 |
 | T-147 | ui: `daemon_request` forwards arguments, so each screen's write reaches the daemon | 2026-12-05 |
 | T-146 | ipc: the remaining thirteen §5 methods answer on the daemon socket | 2026-12-05 |
 | T-145 | daemon: `mono` continues above the stored head, so a restart appends | 2026-12-04 |
-| T-144 | ui: root App, Overview, screen routing, §8 notice + *Start monitoring* | 2026-12-04 |
 | T-142 | inventory: §7 config collector (posture beyond `ok 0`) | 2026-12-04 |
 
 ## Facts a resuming agent needs

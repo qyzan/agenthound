@@ -82,10 +82,38 @@ describe("wizard", () => {
             expect(backend.saveChannel).toHaveBeenCalledWith(
                 "file",
                 "/tmp/agenthound-test/alerts.jsonl",
+                // The step always passes its chat id slot; only Telegram uses it (T-149).
+                "",
             ),
         );
         expect(backend.testChannel).toHaveBeenCalledWith("file");
         await waitFor(() => expect(text()).toContain("✓ Test sent"));
+    });
+
+    it("wizard_telegram_collects_the_chat_id_before_saving", async () => {
+        const backend = fakeBackend();
+        render(<Wizard backend={backend} />);
+
+        consentAndNext();
+        fireEvent.click(screen.getByRole("button", { name: "Start scan" }));
+        await waitFor(() => expect(text()).toContain("Agents found: 3"));
+        fireEvent.click(screen.getByRole("button", { name: "Next" }));
+
+        fireEvent.click(screen.getByLabelText("Telegram bot"));
+        fireEvent.change(screen.getByLabelText("Bot token"), { target: { value: "123:abc" } });
+        fireEvent.click(screen.getByRole("button", { name: "Send test alert" }));
+        // No chat id yet: nothing is written, and the step says what it needs.
+        await waitFor(() =>
+            expect(screen.getByRole("alert").textContent).toContain("chat id"),
+        );
+        expect(backend.saveChannel).not.toHaveBeenCalled();
+
+        fireEvent.change(screen.getByLabelText("Chat id"), { target: { value: "-100200" } });
+        fireEvent.click(screen.getByRole("button", { name: "Send test alert" }));
+        await waitFor(() =>
+            expect(backend.saveChannel).toHaveBeenCalledWith("telegram", "123:abc", "-100200"),
+        );
+        expect(backend.testChannel).toHaveBeenCalledWith("telegram");
     });
 
     it("wizard_shows_the_scan_progress_it_is_given", async () => {
