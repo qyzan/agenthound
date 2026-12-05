@@ -675,7 +675,12 @@ fn store_incident(
         .iter()
         .map(|event| store.append(event).expect("append").as_str().to_string())
         .collect();
-    let incident_id = ids.last().cloned().unwrap_or_else(|| "inc-1".to_string());
+    // §6's dedupe key is `(rule, session, dedupe_fields)`: the id the run loop would give this
+    // firing carries the rule, so a fixture that cites the same evidence agrees with it (T-207).
+    let incident_id = ids
+        .last()
+        .map(|last| format!("{rule}:{last}"))
+        .unwrap_or_else(|| "inc-1".to_string());
     store
         .record_incident(&agenthound_core::Incident {
             incident_id: incident_id.clone(),

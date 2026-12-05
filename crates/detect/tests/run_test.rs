@@ -144,3 +144,66 @@ fn run_exfil_suppresses_a_declared_endpoint_and_keeps_the_read_armed() {
         vec!["evt-1".to_string(), "evt-3".to_string()]
     );
 }
+
+/// §1.1's `pkg.install`, as the package sensor stores it (T-207).
+fn pkg_install(id: &str, mono: u64, manager: &str, name: &str) -> serde_yaml::Value {
+    serde_yaml::from_str(&format!(
+        "kind: pkg.install\nid: {id}\nmono: {mono}\nmanager: {manager}\nname: {name}\nversion: null\nscripts: []\n"
+    ))
+    .expect("a pkg.install event")
+}
+
+/// §1.1's `credential.access`, as the daemon stores it.
+fn credential_access(id: &str, mono: u64, class: &str) -> serde_yaml::Value {
+    serde_yaml::from_str(&format!(
+        "kind: credential.access\nid: {id}\nmono: {mono}\npath: ~/.npmrc\nclass: {class}\nproc:\n  pid: 4242\n"
+    ))
+    .expect("a credential.access event")
+}
+
+fn sup_findings(events: &[serde_yaml::Value]) -> Vec<detect::Finding> {
+    run(events)
+        .into_iter()
+        .filter(|finding| finding.rule == "AI-SUP-003")
+        .collect()
+}
+
+/// Positive: install, then the credential read, then a first-seen upload — three steps in order.
+#[test]
+fn run_sup_003_fires_on_install_read_and_upload() {
+    let events = [
+        pkg_install("evt-1", 1_000, "npm", "fake-pkg"),
+        credential_access("evt-2", 2_000, "agent.credentials"),
+        egress("evt-3", 3_000, Some("claude-code"), "203.0.113.9:443", true),
+    ];
+
+    let findings = sup_findings(&events);
+
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(
+        findings[0].evidence,
+        vec![
+            "evt-1".to_string(),
+            "evt-2".to_string(),
+            "evt-3".to_string()
+        ]
+    );
+}
+
+/// Negative: the steps out of order, or a read of a class the rule does not name, is no harvest.
+#[test]
+fn run_sup_003_ignores_an_out_of_order_or_wrong_class_harvest() {
+    let read_first = [
+        credential_access("evt-1", 1_000, "agent.credentials"),
+        pkg_install("evt-2", 2_000, "npm", "fake-pkg"),
+        egress("evt-3", 3_000, Some("claude-code"), "203.0.113.9:443", true),
+    ];
+    assert!(sup_findings(&read_first).is_empty(), "read before install");
+
+    let wrong_class = [
+        pkg_install("evt-1", 1_000, "npm", "fake-pkg"),
+        credential_access("evt-2", 2_000, "secret.env"),
+        egress("evt-3", 3_000, Some("claude-code"), "203.0.113.9:443", true),
+    ];
+    assert!(sup_findings(&wrong_class).is_empty(), "another class");
+}

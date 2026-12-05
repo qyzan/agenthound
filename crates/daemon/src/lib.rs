@@ -581,7 +581,30 @@ struct Session {
     /// `pid → family` for the processes whose line resolves to an agent (T-200): the rule's
     /// registry names the agent's own exec, and everything it starts inherits it.
     families: BTreeMap<u32, String>,
+    /// `pid → install` for the package managers that started an install (T-207): the tracked
+    /// tree of a postinstall is that pid's descendants.
+    installs: BTreeMap<u32, Install>,
 }
+
+/// §1.1's `pkg.install` (T-207): one package manager's install, as the exec that started it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Install {
+    manager: String,
+    name: String,
+}
+
+/// The package managers this run recognises, and the subcommands that mean "install": a
+/// `cargo build` is not an install and must not open an episode.
+const INSTALL_MANAGERS: [&str; 6] = ["npm", "pnpm", "yarn", "pip", "pip3", "cargo"];
+const INSTALL_SUBCOMMANDS: [&str; 4] = ["install", "i", "add", "ci"];
+/// The lifecycle hooks a package can run, in npm's vocabulary (§1.1's `pkg.script`).
+const LIFECYCLE_HOOKS: [&str; 5] = [
+    "preinstall",
+    "postinstall",
+    "prepare",
+    "prepublish",
+    "preuninstall",
+];
 
 impl Session {
     fn note_agent(&mut self, pid: u32, now: Instant) {
@@ -590,6 +613,7 @@ impl Session {
 
     fn note_exit(&mut self, pid: u32) {
         self.agents.remove(&pid);
+        self.installs.remove(&pid);
         // T-187: an agent that exits inside its dwell takes its first seconds with it.
         self.held.retain(|held| held.agent != pid);
     }
@@ -625,6 +649,33 @@ impl Session {
             cursor = self.parents.get(&pid).copied();
         }
         None
+    }
+
+    /// T-207: remember the pid that started an install, so its descendants are the tracked tree.
+    fn note_install(&mut self, pid: u32, install: Install) {
+        self.installs.insert(pid, install);
+    }
+
+    /// The install `ppid` descends from, if any: walks up at most `LINEAGE_HOPS` edges.
+    fn install_of(&self, ppid: u32) -> Option<(u32, Install)> {
+        let mut cursor = Some(ppid);
+        for _ in 0..LINEAGE_HOPS {
+            let pid = cursor?;
+            if let Some(install) = self.installs.get(&pid) {
+                return Some((pid, install.clone()));
+            }
+            cursor = self.parents.get(&pid).copied();
+        }
+        None
+    }
+
+    /// The live install a read belongs to, if one is running. A read has no pid (inotify names
+    /// the path), so the row is attributed to the install it happened under.
+    fn any_install(&self) -> Option<(u32, Install)> {
+        self.installs
+            .iter()
+            .next()
+            .map(|(pid, install)| (*pid, install.clone()))
     }
 
     /// The pending agent `ppid` descends from, if any: walks up at most `LINEAGE_HOPS` edges.
@@ -1576,6 +1627,7 @@ fn drain_processes(
     stored_execs: &mut VecDeque<(u32, u64)>,
 ) -> Result<usize, RuntimeError> {
     let mut queued: Vec<QueuedRow> = Vec::new();
+    let mut packages: Vec<PackageRow> = Vec::new();
     while let Ok(event) = rx.try_recv() {
         let now = Instant::now();
         let exit = matches!(
@@ -1697,6 +1749,33 @@ fn drain_processes(
         queued.splice(0..0, flushed);
     }
 
+    // T-207: §1.1's package rows, one per exec that became a row — the manager that started an
+    // install opens its tracked tree, and a descendant running a lifecycle hook is its script.
+    for row in &queued {
+        if !is_exec(&row.event.event_type) {
+            continue;
+        }
+        let args = cmdline(row.event.pid);
+        if let Some(install) = install_from_exec(&row.event, &args) {
+            if session.installs.get(&row.event.pid) != Some(&install) {
+                session.note_install(row.event.pid, install.clone());
+                packages.push(PackageRow::Install {
+                    pid: row.event.pid,
+                    install,
+                });
+            }
+        } else if let Some((root, install)) = session.install_of(row.event.ppid)
+            && let Some(hook) = lifecycle_hook(&args)
+        {
+            packages.push(PackageRow::Script {
+                root,
+                pid: row.event.pid,
+                install,
+                hook,
+            });
+        }
+    }
+
     let mut appended = 0;
     for row in queued {
         let id = store
@@ -1705,7 +1784,85 @@ fn drain_processes(
         record_stored(store, ipc, &id, observed)?;
         appended += 1;
     }
+    // §1.1's package rows follow the exec they came from, in the same order the execs happened.
+    for row in packages {
+        let id = store
+            .append(&package_event(&row))
+            .map_err(|error| RuntimeError::Append { error })?;
+        record_stored(store, ipc, &id, observed)?;
+        appended += 1;
+    }
     Ok(appended)
+}
+
+/// One `pkg.*` row to append after the exec it came from (T-207).
+enum PackageRow {
+    /// The manager's own exec started an install.
+    Install { pid: u32, install: Install },
+    /// A process in an install's tree ran a lifecycle hook.
+    Script {
+        root: u32,
+        pid: u32,
+        install: Install,
+        hook: String,
+    },
+}
+
+/// One process's arguments, from `/proc/<pid>/cmdline`. Empty when the process is already gone:
+/// the row is then what the event itself says, never a guess.
+fn cmdline(pid: u32) -> Vec<String> {
+    let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        return Vec::new();
+    };
+    raw.split(|byte| *byte == 0)
+        .filter(|part| !part.is_empty())
+        .map(|part| String::from_utf8_lossy(part).to_string())
+        .collect()
+}
+
+/// §1.1's `pkg.install`, when this exec is a package manager being told to install.
+fn install_from_exec(event: &ProcessEvent, args: &[String]) -> Option<Install> {
+    // The kernel's own name for the image is the script's, even when it ran through its
+    // interpreter — `#!/usr/bin/env node` arrives as `[/usr/bin/env, node, …]` but `comm` is the
+    // tool's. So the comm decides first, and the first argument covers a manager that exec'd
+    // itself directly.
+    let named = |name: &str| INSTALL_MANAGERS.contains(&name);
+    let program = if named(&event.comm) {
+        event.comm.clone()
+    } else {
+        let first = args
+            .first()
+            .map(|arg| arg.rsplit('/').next().unwrap_or(arg))?;
+        if !named(first) {
+            return None;
+        }
+        first.to_string()
+    };
+    let at = args
+        .iter()
+        .position(|arg| INSTALL_SUBCOMMANDS.contains(&arg.as_str()))?;
+    let name = args
+        .get(at + 1..)
+        .map(|rest| {
+            rest.iter()
+                .find(|arg| !arg.starts_with('-'))
+                .cloned()
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    Some(Install {
+        manager: program,
+        name,
+    })
+}
+
+/// The lifecycle hook this process ran, from the script its arguments name.
+fn lifecycle_hook(args: &[String]) -> Option<String> {
+    args.iter().find_map(|arg| {
+        let base = arg.rsplit('/').next().unwrap_or(arg);
+        let stem = base.split('.').next().unwrap_or(base);
+        LIFECYCLE_HOOKS.contains(&stem).then(|| stem.to_string())
+    })
 }
 
 /// The sensor's exec-side kinds: the first two report an image, the rest an exit.
@@ -1839,8 +1996,65 @@ fn drain_secret_reads(
             .map_err(|error| RuntimeError::Append { error })?;
         record_stored(store, ipc, &id, observed)?;
         appended += 1;
+
+        // T-207: the same read while an install's tree is live is also §1.1's
+        // `credential.access` — the step AI-SUP-003 waits for between the install and the
+        // upload. inotify names no pid, so the row is attributed to the install it happened
+        // under, which is the only process the daemon can name here.
+        if let Some((root, install)) = session.any_install() {
+            let id = store
+                .append(&credential_access_event(
+                    &read, home, root, &install, session,
+                ))
+                .map_err(|error| RuntimeError::Append { error })?;
+            record_stored(store, ipc, &id, observed)?;
+            appended += 1;
+        }
     }
     Ok(appended)
+}
+
+/// §1.1's `credential.access`: which file, which class, and the install whose tree it was read
+/// in. Never the value (ADR-0002), and never a pid the sensor did not see.
+fn credential_access_event(
+    read: &SecretReadEvent,
+    home: &Path,
+    root: u32,
+    install: &Install,
+    session: &Session,
+) -> Event {
+    let mut row = Event::new(
+        EventKind::CredentialAccess,
+        Sensor::Credential,
+        Fidelity::Medium,
+        now_ts(),
+        mono_now(),
+    );
+    row.path = Some(folded(home, &read.path));
+    row.class = Some(read.class.to_string());
+    row.proc = Some(Proc {
+        pid: root,
+        ppid: session.parents.get(&root).copied().unwrap_or(0),
+        exe: None,
+        image_sha256: None,
+        cmdline: vec![install.manager.clone()],
+        cwd: None,
+        lineage: Vec::new(),
+        agent: session.family_of(root).map(|family| ProcAgent {
+            family,
+            version: None,
+            surface: None,
+        }),
+    });
+    row
+}
+
+/// A path as the store carries it: folded to the home prefix, never an account path.
+fn folded(home: &Path, path: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) => format!("~/{rest}", rest = rest.display()),
+        Err(_) => path.display().to_string(),
+    }
 }
 
 /// One secret read as §1.1's `file.read`: where, which class, who — never what (ADR-0002).
@@ -1853,10 +2067,7 @@ fn secret_read_event(read: &SecretReadEvent, home: &Path) -> Event {
         mono_now(),
     );
     // Folded to the home prefix the watcher watches, so the row never carries an account path.
-    row.path = Some(match read.path.strip_prefix(home) {
-        Ok(rest) => format!("~/{}", rest.display()),
-        Err(_) => read.path.display().to_string(),
-    });
+    row.path = Some(folded(home, &read.path));
     row.class = Some(read.class.to_string());
     row.set_extra("reader", serde_json::json!("session"))
         .expect("reader is not an envelope key");
@@ -2289,11 +2500,9 @@ fn envelope_from(finding: &Finding, events: &[Value]) -> AlertEnvelope {
     let agent = evidence
         .iter()
         .find_map(|event| event.get("proc").and_then(|proc| proc.get("agent")));
-    let alert_id = finding
-        .evidence
-        .last()
-        .cloned()
-        .unwrap_or_else(|| format!("{}-{}", finding.rule, mono_now()));
+    // The envelope and the incidents table key the same firing the same way (§6): the id carries
+    // the rule, so two rules completed by one evidence row are two incidents (T-207).
+    let alert_id = api::incident_id(finding);
 
     AlertEnvelope {
         schema: alert::ENVELOPE_SCHEMA.to_string(),
@@ -2452,6 +2661,69 @@ fn process_event(event: &ProcessEvent, family: Option<&str>) -> Event {
         }),
     });
     out
+}
+
+/// One §1.1 package row (T-207): the install, or one lifecycle script of its tree.
+fn package_event(row: &PackageRow) -> Event {
+    match row {
+        PackageRow::Install { pid, install } => {
+            let mut event = Event::new(
+                EventKind::PkgInstall,
+                Sensor::Package,
+                Fidelity::High,
+                now_ts(),
+                mono_now(),
+            );
+            event
+                .set_extra("manager", serde_json::json!(install.manager))
+                .expect("manager is not an envelope key");
+            event
+                .set_extra("name", serde_json::json!(install.name))
+                .expect("name is not an envelope key");
+            // The version is the lockfile's to say; this run saw the command, not the manifest.
+            event
+                .set_extra("version", serde_json::Value::Null)
+                .expect("version is not an envelope key");
+            event
+                .set_extra("scripts", serde_json::json!([]))
+                .expect("scripts is not an envelope key");
+            // Whose install it is: the tree a postinstall's reads are attributed to (T-207).
+            event
+                .set_extra("pid", serde_json::json!(pid))
+                .expect("pid is not an envelope key");
+            event
+        }
+        PackageRow::Script {
+            root,
+            pid,
+            install,
+            hook,
+        } => {
+            let mut event = Event::new(
+                EventKind::PkgScript,
+                Sensor::Package,
+                Fidelity::High,
+                now_ts(),
+                mono_now(),
+            );
+            event
+                .set_extra("manager", serde_json::json!(install.manager))
+                .expect("manager is not an envelope key");
+            event
+                .set_extra("name", serde_json::json!(install.name))
+                .expect("name is not an envelope key");
+            event
+                .set_extra("hook", serde_json::json!(hook))
+                .expect("hook is not an envelope key");
+            event
+                .set_extra("pid", serde_json::json!(pid))
+                .expect("pid is not an envelope key");
+            event
+                .set_extra("install_pid", serde_json::json!(root))
+                .expect("install_pid is not an envelope key");
+            event
+        }
+    }
 }
 
 /// The offset `mono` counts from, set once when the run opens its store.
@@ -2996,5 +3268,114 @@ mod tests {
         // The same set, asked about a later clock: the window ended, so it counts again.
         let later = status_from(sensors, false, &[], "", state.open_count(now + 3_600));
         assert_eq!(later.verdict, "Needs attention");
+    }
+}
+
+#[cfg(test)]
+mod package_tests {
+    use super::*;
+
+    fn exec(pid: u32, ppid: u32, comm: &str) -> ProcessEvent {
+        ProcessEvent {
+            pid,
+            ppid,
+            comm: comm.to_string(),
+            state: sensors::ProcessState::Running,
+            event_type: ProcessEventType::Exec,
+            timestamp: Instant::now(),
+            start_time: 1,
+        }
+    }
+
+    /// T-207: what a `pkg.install` is. A manager's install subcommand is one; a build, or any
+    /// other binary that happens to carry the word, is not.
+    #[test]
+    fn install_a_manager_install_is_one_and_a_build_is_not() {
+        // What the kernel reports for a `#!/bin/bash` npm: the interpreter first, the script
+        // second, and the tool's name only in `comm`.
+        let install: Vec<String> = ["/bin/bash", "/opt/npm", "install", "leftpad"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        assert_eq!(
+            install_from_exec(&exec(10, 9, "npm"), &install),
+            Some(Install {
+                manager: "npm".to_string(),
+                name: "leftpad".to_string()
+            })
+        );
+        let direct: Vec<String> = ["/usr/bin/npm", "install", "leftpad"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        assert_eq!(
+            install_from_exec(&exec(10, 9, "npm"), &direct),
+            Some(Install {
+                manager: "npm".to_string(),
+                name: "leftpad".to_string()
+            })
+        );
+
+        let build: Vec<String> = ["cargo", "build"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        assert_eq!(
+            install_from_exec(&exec(11, 9, "cargo"), &build),
+            None,
+            "a build is not an install"
+        );
+
+        let other: Vec<String> = ["node", "install"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        assert_eq!(
+            install_from_exec(&exec(12, 9, "node"), &other),
+            None,
+            "only the known managers are installs"
+        );
+    }
+
+    /// T-207: the tree. A descendant of the manager belongs to its install; a stranger's line
+    /// belongs to none, and only a lifecycle script is a `pkg.script`.
+    #[test]
+    fn install_the_tree_is_the_manager_and_its_descendants() {
+        let mut session = Session::default();
+        session.note_parent(21, 20);
+        session.note_install(
+            20,
+            Install {
+                manager: "npm".to_string(),
+                name: "leftpad".to_string(),
+            },
+        );
+
+        assert_eq!(
+            session
+                .install_of(21)
+                .map(|(root, install)| (root, install.manager)),
+            Some((20, "npm".to_string())),
+            "the postinstall's line is the install's tree"
+        );
+        assert_eq!(
+            session.install_of(99),
+            None,
+            "a stranger belongs to no install"
+        );
+
+        let postinstall: Vec<String> = ["/bin/bash", "/tmp/pkg/postinstall.sh"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        assert_eq!(
+            lifecycle_hook(&postinstall),
+            Some("postinstall".to_string())
+        );
+        let plain: Vec<String> = ["/bin/bash", "/tmp/pkg/build.sh"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        assert_eq!(lifecycle_hook(&plain), None);
     }
 }

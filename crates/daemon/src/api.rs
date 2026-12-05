@@ -742,11 +742,13 @@ fn rotate_steps(events: &[&Event]) -> Vec<Value> {
 /// Each firing is its own finding (T-150), so the id names this firing and does not move when the
 /// rule fires again; the daemon's spool dedupes on it.
 pub(crate) fn incident_id(finding: &detect::Finding) -> String {
-    finding
-        .evidence
-        .last()
-        .cloned()
-        .unwrap_or_else(|| finding.rule.clone())
+    // §6's dedupe key is `(rule, session, dedupe_fields)`, so the id carries the rule: one
+    // evidence row can complete two rules — an install's upload is both AI-SUP-003 and
+    // AI-MCP-001 — and each is its own incident, not a replay of the first (T-207).
+    match finding.evidence.last() {
+        Some(last) => format!("{}:{last}", finding.rule),
+        None => finding.rule.clone(),
+    }
 }
 
 /// The score that put this incident in its presentation band (§4): 80, 60, 40, or 0.

@@ -488,6 +488,13 @@ impl SensorSecrets {
             kind: RootKind::File,
             class: CLASS_CREDENTIALS,
         });
+        // npm's own token store (T-207): the postinstall harvester reads it, and §1.1 calls the
+        // read `credential.access` with the class of the file it touched.
+        roots.push(SecretRoot {
+            path: home.join(".npmrc"),
+            kind: RootKind::File,
+            class: CLASS_CREDENTIALS,
+        });
         for project in projects {
             roots.push(SecretRoot {
                 path: PathBuf::from(project),

@@ -3,17 +3,17 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-206 done — the hooks sensor runs: a PreToolUse payload becomes one hook.tool_use row and opens a session; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 149/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-207 done — the package sensor runs and AI-SUP-003 fires from a real install, read and upload; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 150/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-207 | The package sensor runs: `pkg.install`/`pkg.script` rows, `credential.access` for a secret read in an install's child tree, and AI-SUP-003 end to end | M | todo |
+| T-208 | AI-MCP-001 end to end: a child of an MCP server process (agent family + `mcp` in its lineage's argv) sends ≥ 8 KB to a first-seen host | S | todo |
 
 ## Next
 
-1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B done (T-185–T-188) → C exfil (T-200 ✓, T-201 ✓, T-202 ✓, T-203 ✓, T-204 ⚠️, T-205 ✓, T-206 ✓, T-207–T-208) → D v0.1 rules (T-209–T-216) → E anti-FP (T-191, T-217–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
+1. Follow `docs/plan/freebuff-runbook.md` phases, not ID order: 0 done (T-198, T-199) → A done (T-184, T-194) → B done (T-185–T-188) → C exfil (T-200 ✓, T-201 ✓, T-202 ✓, T-203 ✓, T-204 ⚠️, T-205 ✓, T-206 ✓, T-207 ✓, T-208) → D v0.1 rules (T-209–T-216) → E anti-FP (T-191, T-217–T-223) → F lifecycle/settings/UI → G ADRs (T-231–T-234) → H (T-238–T-241).
 2. The user's decisions are in backlog.md's M6.10 intro (`main` = T-182, IDLE gating kept with T-186/T-187, unprivileged-first reads, preset = depth/permission profile); do not reopen them.
 
 ## Blocked
