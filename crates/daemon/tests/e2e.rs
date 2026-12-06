@@ -1657,6 +1657,16 @@ fn e2e_cred_the_agents_own_read_in_its_session_is_not_an_alert() {
 // ---------------------------------------------------------------------------
 
 /// `bytes` to the listener from a session, then a hold long enough for a 250 ms sampler.
+/// The same volume, handed over in 1 MB pieces: the sampler walks its pids on a 250 ms tick, and
+/// pushing the whole 60 MB in one `sendall` can overrun that window on a loaded machine, which
+/// the sampler records as a gap instead of a sighting. A paced upload is what a real session
+/// does anyway.
+fn paced_upload_script(port: u16, megabytes: u64) -> String {
+    format!(
+        "python3 -c 'import socket,time;s=socket.create_connection((\"127.0.0.1\",{port}));c=b\"x\"*1048576;\nfor _ in range({megabytes}):\n s.sendall(c);time.sleep(0.05)\ntime.sleep(1);s.close()'"
+    )
+}
+
 fn volume_script(port: u16, bytes: u64, hold_secs: u64) -> String {
     format!(
         "python3 -c 'import socket,time;s=socket.create_connection((\"127.0.0.1\",{port}));s.sendall(b\"x\"*{bytes});time.sleep({hold_secs});s.close()'"
@@ -1694,7 +1704,7 @@ fn e2e_exf_020_a_whole_repository_upload_is_one_alert() {
     // §6.7's dwell first, then the upload a coding session never makes.
     let script = format!(
         "sleep 7; {}; sleep 100; true",
-        volume_script(port, 60_000_000, 2)
+        paced_upload_script(port, 60)
     );
     let mut child = spawn_retrying(
         Command::new(&agent)
@@ -1754,7 +1764,7 @@ fn e2e_exf_020_a_whole_repository_upload_is_one_alert() {
     );
     assert_eq!(
         received.load(std::sync::atomic::Ordering::SeqCst),
-        60_000_000,
+        60 * 1024 * 1024,
         "the bytes really reached the listener"
     );
 
