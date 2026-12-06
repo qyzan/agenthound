@@ -1687,11 +1687,13 @@ fn e2e_exf_020_a_whole_repository_upload_is_one_alert() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = temp_dir("exf-020");
     let (port, received, listener) = listener();
-    let daemon = Daemon::start_with(&dir, 34_000, secret_home);
+    // Sixty megabytes can take a while to push through a loaded runner's loopback stack, and
+    // the episode is scored when the sampler sees the bytes: the run is long enough for both.
+    let daemon = Daemon::start_with(&dir, 60_000, secret_home);
     let agent = shell(&dir, "claude");
     // §6.7's dwell first, then the upload a coding session never makes.
     let script = format!(
-        "sleep 7; {}; sleep 24; true",
+        "sleep 7; {}; sleep 45; true",
         volume_script(port, 60_000_000, 2)
     );
     let mut child = spawn_retrying(
@@ -1702,12 +1704,26 @@ fn e2e_exf_020_a_whole_repository_upload_is_one_alert() {
             .stderr(Stdio::null()),
     );
 
-    let deadline = Instant::now() + Duration::from_secs(26);
+    // The bytes first, then the episode: waiting on the transfer keeps the wait independent of
+    // how fast this runner moves 60 MB, and the episode follows from the sampler's row.
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while received.load(std::sync::atomic::Ordering::SeqCst) < 60_000_000 {
+        assert!(
+            Instant::now() < deadline,
+            "the upload never completed: {} bytes; daemon said: {}",
+            received.load(std::sync::atomic::Ordering::SeqCst),
+            daemon.stderr()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(30);
     while episodes_of(&daemon, "AI-EXF-020").is_empty() {
         assert!(
             Instant::now() < deadline,
-            "no AI-EXF-020 episode on the timeline: {:?}",
-            daemon.episodes()
+            "no AI-EXF-020 episode on the timeline: {:?}; daemon said: {}",
+            daemon.episodes(),
+            daemon.stderr()
         );
         std::thread::sleep(Duration::from_millis(100));
     }
