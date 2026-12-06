@@ -7,9 +7,10 @@
 #
 #   scripts/bundle-tauri.sh [bundles]
 #
-# The Rust shell needs libgtk-3-dev, libwebkit2gtk-4.1-dev and libayatana-appindicator3-dev; the
-# bundler needs tauri-cli (`cargo install tauri-cli --version '^2' --locked`). Prints one path per
-# built bundle so CI never guesses where they landed.
+# The Rust shell needs libgtk-3-dev, libwebkit2gtk-4.1-dev and libayatana-appindicator3-dev.
+# The Tauri CLI comes from npm (`@tauri-apps/cli`), pinned to the `tauri` crate's own minor, so the
+# two versions cannot drift and no `cargo install tauri-cli` is required. Prints one path per built
+# bundle so CI never guesses where they landed.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -24,13 +25,39 @@ Darwin) default_bundles="dmg" ;;
 esac
 bundles=${1:-$default_bundles}
 
-if ! cargo tauri --version >/dev/null 2>&1; then
-    echo "bundle-tauri: tauri-cli missing: cargo install tauri-cli --version '^2' --locked" >&2
-    exit 2
+# The CLI refuses to bundle when `@tauri-apps/api` and the `tauri` crate differ, so both come from
+# one number: the crate's version in Cargo.lock.
+tauri_version=$(sed -n '/^name = "tauri"$/{n;s/^version = "\(.*\)"$/\1/p;q;}' "$root/Cargo.lock")
+if [ -z "$tauri_version" ]; then
+    echo "bundle-tauri: no \`tauri\` entry in $root/Cargo.lock" >&2
+    exit 1
 fi
+tauri_minor=${tauri_version%.*}
 
 cd "$root/ui"
 npm ci --silent
+
+api_version=$(node -p "require('@tauri-apps/api/package.json').version")
+case "$api_version" in
+"$tauri_minor".*) ;;
+*)
+    echo "bundle-tauri: @tauri-apps/api $api_version does not match the tauri crate $tauri_version" >&2
+    echo "bundle-tauri: pin \"@tauri-apps/api\" to $tauri_minor.x in ui/package.json" >&2
+    exit 1
+    ;;
+esac
+
+run_tauri() {
+    npx --yes "@tauri-apps/cli@$tauri_minor" "$@"
+}
+
+# The CLI rewrites ui/Cargo.toml (`tauri-build = { version = "2", features = [] }`) while it
+# bundles; restore the original on any exit so a packaging run leaves the tree clean.
+manifest="$root/ui/Cargo.toml"
+manifest_backup=$(mktemp)
+cp "$manifest" "$manifest_backup"
+trap 'cp -f "$manifest_backup" "$manifest" 2>/dev/null || true; rm -f "$manifest_backup"' EXIT
+
 npm run build
 
 # The installed app must work on its own: the monitor and the CLI ship beside the shell as Tauri
@@ -46,14 +73,18 @@ mkdir -p binaries
 cp "$root/target/release/agenthound$ext" "binaries/agenthound-$triple$ext"
 cp "$root/target/release/agenthoundd$ext" "binaries/agenthoundd-$triple$ext"
 
-cargo tauri build --features desktop --bundles "$bundles"
+# A marker so only the bundles this run built are printed: an older run's files sit in the same
+# directory and must not be mistaken for this run's artifacts.
+marker="$root/target/release/.bundle-start"
+touch "$marker"
+run_tauri build --features desktop --bundles "$bundles"
 
-# Bundle paths, whatever the platform put them in.
 found=0
 while IFS= read -r bundle; do
     echo "$bundle"
     found=1
-done < <(find "$root/target/release/bundle" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.msi' \) 2>/dev/null | sort)
+done < <(find "$root/target/release/bundle" -type f -newer "$marker" \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.msi' \) 2>/dev/null | sort)
+rm -f "$marker"
 if [ "$found" -eq 0 ]; then
     echo "bundle-tauri: no bundle produced for $bundles" >&2
     exit 1
