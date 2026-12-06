@@ -24,7 +24,7 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
-| T-268 | (partial) the probe proves the proc connector with a `/bin/true` self-test, else the poll runs and Doctor names the reason (`process.connector_fallback`); `process.silent` names a warm session with no process event for 10 s; `e2e_exfil_a_session` under `unshare -r` still fails | 2026-12-06 |
+| T-268 | the probe proves the proc connector with a `/bin/true` self-test, else polls and Doctor names why; `process.silent` gap; the sensor never drains a connector the probe rejected; the poll is seeded before the baseline agent read and baseline agents are sampled; session e2e tests run in their own namespace | 2026-12-06 |
 | T-267 | workspace tests are deterministic on a host with an agent: inv_001/inv_003 share the upload lock (a host-wide npm install added +15), the idle-loop wake test re-runs itself where no agent is visible, ui env tests share one lock; `runtime_egress_` under no-agent.sh is a filed finding | 2026-12-06 |
 | T-266 | ipc_* tests seed their telemetry change through the config sensor (baseline file, then the change), so both pass on any date; the stored-row seed never reached detection | 2026-12-06 |
 | T-265 | allowlist row and its allowlist.add event are written in one store transaction (§6.1 sentence restored); a forced event failure leaves neither | 2026-12-06 |

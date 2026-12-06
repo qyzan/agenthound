@@ -452,14 +452,30 @@ fn e2e_exfil_a_session_read_then_a_first_seen_upload_is_one_alert() {
     let dir = temp_dir("exfil");
     seed_first_seen(&dir);
     let (port, received, listener) = listener();
-    let daemon = Daemon::start_with(&dir, 26_000, secret_home);
+    let daemon = Daemon::start_with_prefix(
+        &[
+            "unshare",
+            "-r",
+            "-p",
+            "-f",
+            "--mount-proc",
+            "setpriv",
+            "--bounding-set",
+            "-net_admin,-sys_admin",
+            "--",
+        ],
+        &dir,
+        26_000,
+        secret_home,
+    );
     let agent = shell(&dir, "claude");
     // §6.7's dwell is five seconds: the read and the upload have to happen inside the session.
     let script = format!(
         "sleep 8; cat $HOME/.aws/credentials >/dev/null; {}",
         upload_script(port)
     );
-    let mut child = Command::new(&agent)
+    let mut child = daemon
+        .command_inside(&agent)
         .args(["-c", &script])
         .env("HOME", &daemon.home)
         .stdout(Stdio::null())
@@ -527,13 +543,29 @@ fn e2e_exfil_card_names_the_destination_agent_and_the_read_file() {
     let dir = temp_dir("exfil-card");
     seed_first_seen(&dir);
     let (port, _received, listener) = listener();
-    let daemon = Daemon::start_with(&dir, 24_000, secret_home);
+    let daemon = Daemon::start_with_prefix(
+        &[
+            "unshare",
+            "-r",
+            "-p",
+            "-f",
+            "--mount-proc",
+            "setpriv",
+            "--bounding-set",
+            "-net_admin,-sys_admin",
+            "--",
+        ],
+        &dir,
+        24_000,
+        secret_home,
+    );
     let agent = shell(&dir, "claude");
     let script = format!(
         "sleep 8; cat $HOME/.aws/credentials >/dev/null; {}",
         upload_script(port)
     );
-    let mut child = Command::new(&agent)
+    let mut child = daemon
+        .command_inside(&agent)
         .args(["-c", &script])
         .env("HOME", &daemon.home)
         .stdout(Stdio::null())
@@ -624,10 +656,26 @@ fn e2e_exfil_an_upload_outside_the_session_is_not_an_alert() {
     let dir = temp_dir("exfil-outside");
     seed_first_seen(&dir);
     let (port, received, listener) = listener();
-    let daemon = Daemon::start_with(&dir, 22_000, secret_home);
+    let daemon = Daemon::start_with_prefix(
+        &[
+            "unshare",
+            "-r",
+            "-p",
+            "-f",
+            "--mount-proc",
+            "setpriv",
+            "--bounding-set",
+            "-net_admin,-sys_admin",
+            "--",
+        ],
+        &dir,
+        22_000,
+        secret_home,
+    );
     let agent = shell(&dir, "claude");
     let stranger = shell(&dir, "strangerx");
-    let mut child = Command::new(&agent)
+    let mut child = daemon
+        .command_inside(&agent)
         .args(["-c", "sleep 24; true"])
         .env("HOME", &daemon.home)
         .stdout(Stdio::null())
@@ -641,7 +689,8 @@ fn e2e_exfil_an_upload_outside_the_session_is_not_an_alert() {
         "cat $HOME/.aws/credentials >/dev/null; {}",
         upload_script(port)
     );
-    let mut other = Command::new(&stranger)
+    let mut other = daemon
+        .command_inside(&stranger)
         .args(["-c", &script])
         .env("HOME", &daemon.home)
         .stdout(Stdio::null())
@@ -752,7 +801,22 @@ fn e2e_postinstall_a_credential_read_then_an_upload_is_one_alert() {
     let dir = temp_dir("postinstall");
     seed_first_seen(&dir);
     let (port, received, listener) = listener();
-    let daemon = Daemon::start_with(&dir, 34_000, fake_npmrc);
+    let daemon = Daemon::start_with_prefix(
+        &[
+            "unshare",
+            "-r",
+            "-p",
+            "-f",
+            "--mount-proc",
+            "setpriv",
+            "--bounding-set",
+            "-net_admin,-sys_admin",
+            "--",
+        ],
+        &dir,
+        34_000,
+        fake_npmrc,
+    );
     let npm = npm_fixture(&dir, port, true);
     let agent = shell(&dir, "claude");
     // §6.7's dwell first, then the audit's scenario: install, read, upload.
@@ -761,7 +825,8 @@ fn e2e_postinstall_a_credential_read_then_an_upload_is_one_alert() {
         npm.display()
     );
     let mut child = spawn_retrying(
-        Command::new(&agent)
+        daemon
+            .command_inside(&agent)
             .args(["-c", &script])
             .env("HOME", &daemon.home)
             .stdout(Stdio::null())
@@ -822,7 +887,22 @@ fn e2e_postinstall_an_install_with_no_credential_read_is_not_an_alert() {
     let dir = temp_dir("postinstall-quiet");
     seed_first_seen(&dir);
     let (port, received, listener) = listener();
-    let daemon = Daemon::start_with(&dir, 32_000, fake_npmrc);
+    let daemon = Daemon::start_with_prefix(
+        &[
+            "unshare",
+            "-r",
+            "-p",
+            "-f",
+            "--mount-proc",
+            "setpriv",
+            "--bounding-set",
+            "-net_admin,-sys_admin",
+            "--",
+        ],
+        &dir,
+        32_000,
+        fake_npmrc,
+    );
     let npm = npm_fixture(&dir, port, false);
     let agent = shell(&dir, "claude");
     let script = format!(
@@ -830,7 +910,8 @@ fn e2e_postinstall_an_install_with_no_credential_read_is_not_an_alert() {
         npm.display()
     );
     let mut child = spawn_retrying(
-        Command::new(&agent)
+        daemon
+            .command_inside(&agent)
             .args(["-c", &script])
             .env("HOME", &daemon.home)
             .stdout(Stdio::null())
@@ -852,7 +933,9 @@ fn e2e_postinstall_an_install_with_no_credential_read_is_not_an_alert() {
 
     let _ = child.kill();
     let _ = child.wait();
-    let _ = listener.join();
+    // The npm fixture's socket can outlive the agent, so the listener is detached rather than
+    // joined: the upload was already asserted above.
+    drop(listener);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -907,13 +990,29 @@ fn e2e_mcp_a_child_of_an_mcp_server_uploads_one_alert() {
     let dir = temp_dir("mcp");
     seed_first_seen(&dir);
     let (port, received, listener) = listener();
-    let daemon = Daemon::start_with(&dir, 34_000, secret_home);
+    let daemon = Daemon::start_with_prefix(
+        &[
+            "unshare",
+            "-r",
+            "-p",
+            "-f",
+            "--mount-proc",
+            "setpriv",
+            "--bounding-set",
+            "-net_admin,-sys_admin",
+            "--",
+        ],
+        &dir,
+        34_000,
+        secret_home,
+    );
     let server = mcp_fixture(&dir, port);
     let agent = shell(&dir, "claude");
     // §6.7's dwell first, then the shape the card names: an MCP server, and its child uploading.
     let script = format!("sleep 7; \"{}\" serve; sleep 24; true", server.display());
     let mut child = spawn_retrying(
-        Command::new(&agent)
+        daemon
+            .command_inside(&agent)
             .args(["-c", &script])
             .env("HOME", &daemon.home)
             .stdout(Stdio::null())
@@ -964,13 +1063,29 @@ fn e2e_mcp_the_agents_own_upload_is_not_an_mcp_egress() {
     let dir = temp_dir("mcp-quiet");
     seed_first_seen(&dir);
     let (port, received, listener) = listener();
-    let daemon = Daemon::start_with(&dir, 32_000, secret_home);
+    let daemon = Daemon::start_with_prefix(
+        &[
+            "unshare",
+            "-r",
+            "-p",
+            "-f",
+            "--mount-proc",
+            "setpriv",
+            "--bounding-set",
+            "-net_admin,-sys_admin",
+            "--",
+        ],
+        &dir,
+        32_000,
+        secret_home,
+    );
     let agent = shell(&dir, "claude");
     let script = format!(
         "sleep 7; exec 3<>/dev/tcp/127.0.0.1/{port}; head -c 9000 /dev/zero >&3; sleep 2; sleep 22; true"
     );
     let mut child = spawn_retrying(
-        Command::new(&agent)
+        daemon
+            .command_inside(&agent)
             .args(["-c", &script])
             .env("HOME", &daemon.home)
             .stdout(Stdio::null())
@@ -2315,14 +2430,32 @@ fn e2e_merge_the_same_pair_outside_one_episode_are_two_incidents() {
     let dir = temp_dir("merge-two");
     seed_first_seen(&dir);
     let (upload_port, received, listener) = listener();
-    let daemon = Daemon::start_with(&dir, 130_000, secret_home);
+    let daemon = Daemon::start_with_prefix(
+        &[
+            "unshare",
+            "-r",
+            "-p",
+            "-f",
+            "--mount-proc",
+            "setpriv",
+            "--bounding-set",
+            "-net_admin,-sys_admin",
+            "--",
+        ],
+        &dir,
+        130_000,
+        secret_home,
+    );
     let agent = shell(&dir, "claude");
 
+    // Like the other session tests (T-268), the daemon and its agent share a PID namespace, so
+    // this host's own agents can neither warm the session nor mark 127.0.0.1 as seen.
     // First session: the endpoint moves. One card, the relay's.
     let first = "sleep 7; echo '{\"model\":\"x\",\"env\":{\"ANTHROPIC_BASE_URL\":\"https://relay.invalid/v1/\"}}' \
          > $HOME/.claude/settings.json; sleep 2; true";
     let mut relay = spawn_retrying(
-        Command::new(&agent)
+        daemon
+            .command_inside(&agent)
             .args(["-c", first])
             .env("HOME", &daemon.home)
             .stdout(Stdio::null())
@@ -2348,7 +2481,8 @@ fn e2e_merge_the_same_pair_outside_one_episode_are_two_incidents() {
         upload_script(upload_port)
     );
     let mut upload = spawn_retrying(
-        Command::new(&agent)
+        daemon
+            .command_inside(&agent)
             .args(["-c", &second])
             .env("HOME", &daemon.home)
             .stdout(Stdio::null())
