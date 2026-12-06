@@ -326,7 +326,10 @@ session is open.**
 |---|---|---|---|
 | none (IDLE) | event-driven only | none | cheap gate only |
 | active (WARM) | 1 s | 250 ms, session pid set only | full rules |
+| active, agent quiet (WARM-quiet) | 2 s | 2 s, session pid set only | full rules |
 | trigger fired (HOT) | 250 ms | 100 ms | full + deep scan |
+
+**Back-off while the agent is quiet.** A session is WARM-quiet when it is open but has seen no exec and no connect from its pid set for 30 s; an agent process that is merely alive does not count as activity. Process and network sampling then run every 2 s instead of 1 s / 250 ms, and return to the WARM intervals on the next exec or connect in the session. The session stays open (§6.4's 90 s close is unchanged), rules stay at full depth, and an upload that starts during WARM-quiet is first sampled at most 2 s late; the connect that starts it ends the back-off.
 
 ### 6.5 Triggers
 
@@ -389,13 +392,13 @@ whenever an attacker claims the daemon "wasn't running".
 
 ### 6.9 Budgets and enforcement
 
-| Metric | IDLE | WARM | COLD / deep scan |
-|---|---|---|---|
-| CPU | < 0.1 % | ≤ 3 % | ≤ 15 % for ≤ 2 s |
-| RSS | ≤ 60 MB | ≤ 120 MB | peak 150 MB |
-| Wakeups | ≤ 0.2 /s | ≤ 2 /s | burst only |
-| Disk writes | < 1 MB/h | < 20 MB/h | < 50 MB per scan |
-| Battery | ≤ 0.5 %/h on a typical laptop | — | — |
+| Metric | IDLE | WARM | WARM, agent quiet | COLD / deep scan |
+|---|---|---|---|---|
+| CPU | < 0.1 % | ≤ 3 % | < 0.2 % | ≤ 15 % for ≤ 2 s |
+| RSS | ≤ 60 MB | ≤ 120 MB | ≤ 120 MB | peak 150 MB |
+| Wakeups | ≤ 0.2 /s | ≤ 2 /s | ≤ 1 /s | burst only |
+| Disk writes | < 1 MB/h | < 20 MB/h | < 1 MB/h | < 50 MB per scan |
+| Battery | ≤ 0.5 %/h on a typical laptop | — | — | — |
 
 `agenthound stats` reports live usage against these numbers. A governor degrades
 sampling (never correctness) when a budget is exceeded, and the UI says so — silent
