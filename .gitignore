@@ -1,11 +1,28 @@
+# Build output and caches
 /target
 node_modules/
 ui/dist/
-ui/tsconfig.tsbuildinfo
+ui/gen/
+ui/binaries/
 *.tsbuildinfo
+spikes/*/out/
+spikes/*/target/
+
 # SBOM scratch (scripts/sbom.sh writes into target/sbom)
 .sbom-*.json
 *.cdx.json
 
-# Tauri build output: ACL schemas written by tauri-build on every desktop build (T-143)
-ui/gen/
+# Internal working notes: kept on the author's machine, never pushed
+docs/plan/log/
+docs/plan/audit-*.md
+docs/plan/freebuff-runbook.md
+docs/design/
+
+# Local secrets, editor and OS files
+.env
+.env.*
+!.env.example
+.DS_Store
+.idea/
+.vscode/
+*.log

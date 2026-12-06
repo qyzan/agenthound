@@ -6,14 +6,11 @@ you should read only the parts a task names.
 
 ## Current state
 
-Design is complete; every card through M5 is implemented and verified by its own command.
-M6.5 (runtime wiring) is closed: `agenthound up --headless` runs the sensors, detector, spool and
-IPC loop end to end, the event carries its per-kind fields (T-134), the config sensor appends
-`config.change` rows (T-135), a settings write reaches the file sink in under 2 s (T-132), and
-the four shipped rules are Rust detectors plus TOML (T-133). Live board:
-[`docs/plan/state.md`](docs/plan/state.md).
-Task list: [`docs/plan/backlog.md`](docs/plan/backlog.md). Next task: the first row of
-**Now** on the board.
+v0.1.0 release candidate: every card through T-290 is implemented and the workspace gates are
+green. The daemon, the CLI and the desktop app run end to end; `agenthound up --headless` runs the
+sensors, detector, spool and IPC loop, and the desktop app starts and stops the daemon from its own
+window. Live board: [`docs/plan/state.md`](docs/plan/state.md). Open cards:
+[`docs/plan/backlog.md`](docs/plan/backlog.md). Next task: the first row of **Now** on the board.
 
 ## Read protocol
 
@@ -21,10 +18,8 @@ Read at most five files per turn, in this order:
 
 1. this file;
 2. `docs/plan/state.md` — the board, never history;
-3. the newest file in `docs/plan/log/` — what the last agent did; a day continues in
-   `YYYY-MM-DD-2.md`, `-3`, …, so the newest means the highest `-N` suffix;
-4. the one task card you are executing;
-5. only the files that card lists under **Read**.
+3. your card's row in `docs/plan/backlog.md` (`git log -1 --format=%B` shows what the last card did);
+4. only the files that card lists under **Read**.
 
 Do **not** read `ARCHITECTURE.md` (900+ lines) or `docs/detection-spec.md` end to end.
 Grep the section you need and read a window around it:
@@ -60,27 +55,21 @@ A card is done when all five hold:
    [`docs/detection-spec.md`](docs/detection-spec.md) §8).
 3. `cargo fmt --check` and `cargo clippy -- -D warnings` pass on the workspace.
 4. Docs that the change invalidates are updated in the same turn — and only those.
-5. The log entry for today is written.
+5. `docs/plan/state.md` is rewritten (move the card, keep it under ~60 lines) and the
+   card changes state in `docs/plan/backlog.md`.
 
-## Log format
+## Commit message
 
-Append to the day's current part: `docs/plan/log/YYYY-MM-DD.md`, and once it passes
-~30 KB start `YYYY-MM-DD-2.md` (then `-3`, …) instead of growing the old file. Never
-append to an earlier part of the day. Create the file from
-[`docs/plan/log/README.md`](docs/plan/log/README.md) if missing. Keep one entry per
-task, newest at the bottom, maximum ~25 lines:
+The commit is the record; `log/` and the audits are local working notes and are never
+pushed. End the commit body with the one thing a resuming agent needs:
 
-```md
-## T-0xx — <title> (<status: done|partial|blocked>)
-- changed: path/a.rs, path/b.rs
-- why: one sentence, the reason not the diff
-- verify: `cargo test -p core` → pass
-- next: T-0yy (default) or the blocker
-- note: only if a future agent would otherwise re-derive it
 ```
+T-0xx: imperative summary
 
-Then update `docs/plan/state.md` (move the card, keep it under 80 lines) and mark the
-task in `backlog.md`. Do not paste diffs, logs, or full command output into the log.
+Why: one sentence, the reason not the diff.
+Verify: `cargo test -p core` — pass.
+Next: T-0yy (default) or the blocker.
+```
 
 ## Commit and branch
 
@@ -97,15 +86,15 @@ task in `backlog.md`. Do not paste diffs, logs, or full command output into the 
 | agent discovery, signatures | `docs/inventory.md` |
 | sinks, envelope, privacy | `docs/alerting.md` |
 | app screens, settings keys | `docs/desktop.md` |
-| languages, crates, tooling | `docs/stack.md` |
+| languages, crates, tooling, budgets | `docs/stack.md` |
 | threats, actors, residual risk | `docs/threat-model.md` |
 | why a decision exists | `docs/adr/` |
 | what to build next | `docs/plan/backlog.md` |
-| what happened | `docs/plan/log/` |
+| what happened | `git log` |
 
 ## Forbidden
 
-- Reading the whole docs tree "for context"; the board and the latest log are the context.
+- Reading the whole docs tree "for context"; the board and the last commit are the context.
 - Running the full test suite when the card names one package; time is part of the budget.
 - Broad renames, mass reformatting, or "while I was here" changes.
 - Inventing new rules, sinks, screens, or config keys that no spec mentions.

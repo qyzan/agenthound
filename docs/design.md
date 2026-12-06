@@ -5,8 +5,9 @@ tone per severity, and the thing that matters — the verdict — as a single he
 default; light is the same design in daylight. Behaviour and copy still come from
 `docs/desktop.md`; this page only says how it looks.
 
-The reference artboards are in [`docs/design/calm/`](design/calm/README.md) — Home and Incident, dark
-and light. They are canvas files: sample data, canvas runtime, no app code.
+The reference artboards (Home and Incident, dark and light) were canvas files — sample data,
+canvas runtime, no app code — and are kept with the authors' local notes, not in this repository.
+What they settled is in the tokens and the component inventory below.
 
 ## Tokens
 
