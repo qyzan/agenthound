@@ -3,23 +3,21 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.12 — fifth audit redo · **Updated:** 2026-12-06 (T-263 merge done; fifth audit filed: `audit-2026-12-06-kelima.md`; work restarts from T-243 on `plan/audit5-2026-12-06`; `main` = **T-209** (`e325719`); branches `task/T-244-*`…`task/T-258-*`, `task/T-241-measure-pss` are reference only)
+**Milestone:** M6.12 done — release candidate · **Updated:** 2026-12-06 (final audit in `audit-2026-12-06-kelima.md` §11; the chain `plan/audit5-final` fast-forwards `main` from T-209; nothing pushed)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| — | Final audit of M6.12, release build, local test guide | — | next |
+| — | The user tests the release candidate locally, then fast-forwards `main` and pushes | — | next |
 
 ## Next
 
-1. M6.12 order: N (T-259, T-260, T-261) → O (T-262, T-263, T-264, T-265) → P (T-266, T-267, T-268, T-269) → Q (T-270, T-271) → R (T-272, T-273, T-274, T-275). Each card branches from the previous card's branch.
-2. Proof rule (user decision 2026-12-06): the report pastes the Verify `test result` lines verbatim and names the new tests; a code card whose commit touches nothing under `crates/ ui/ rules/ scripts/ tests/ xtask/` is blocked, not done.
-3. M6.11 decisions still hold (backlog M6.11 intro); do not reopen them.
+1. After the release: T-278 (WARM-quiet cost), T-279 (short connections under the poll), T-280 (spec: first-seen per IP or IP:port), T-281 (tray memory), T-275 (fanotify, deferred).
+2. The gates: `cargo run -p xtask -- check` (runs the no-agent gates itself), `cargo clippy -p ui --features desktop --all-targets -- -D warnings`, `npm --prefix ui test`.
 
 ## Blocked
-- **T-204 (partial):** fanotify reader not built (T-275).
-- **T-173 (partial):** PSS over budget; superseded by T-274's shipped-bundle number.
+- None. T-275 is deferred by the user, not blocked.
 
 ## Done (last 4)
 | ID | Task | Date |
