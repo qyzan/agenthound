@@ -416,23 +416,33 @@ impl Store {
             *chain = Chain::after(&to_store)?;
         }
         let id = to_store.id.clone().unwrap();
-        let prev = to_store.prev.as_ref().map(|e| e.as_str().to_string());
-        let payload = canonical(&to_store, true)?;
-        let mono = to_store.mono as i64;
-        let ts = to_store.ts.clone();
-        let class_days = Self::retention_class(&to_store).days();
         drop(chain);
 
         let conn = self.conn.lock().unwrap();
+        Self::insert_sealed_row(&conn, &to_store)?;
+        drop(conn);
+
+        self.enforce_cap()?;
+        Ok(id)
+    }
+
+    /// The `events` INSERT, shared by `append` and `add_allow_audited` so a sealed row is written
+    /// the same way alone or inside a transaction (T-265).
+    fn insert_sealed_row(conn: &Connection, sealed: &Event) -> Result<(), StoreError> {
+        let Some(id) = sealed.id.as_ref() else {
+            return Err(ChainError::Unsealed.into());
+        };
+        let prev = sealed.prev.as_ref().map(|e| e.as_str().to_string());
+        let payload = canonical(sealed, true)?;
+        let mono = sealed.mono as i64;
+        let ts = sealed.ts.clone();
+        let class_days = Self::retention_class(sealed).days();
         conn.execute(
             "INSERT INTO events (id, prev, mono, ts, payload, class_days) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![id.as_str(), prev, mono, ts, payload, class_days],
         )?;
-        drop(conn);
-
-        self.enforce_cap()?;
-        Ok(id)
+        Ok(())
     }
 
     // aliases returning id
@@ -781,13 +791,54 @@ impl Store {
         who: &str,
         ts: &str,
     ) -> Result<AllowEntry, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        Self::insert_allow(&conn, kind, value, reason, who, ts)
+    }
+
+    /// `add_allow` and its audit event in ONE transaction (§6.1, T-265): the row and the
+    /// `allowlist.add` event both commit, or neither exists. The chain head moves only after the
+    /// commit, so a failed add leaves the next append chained to the same head.
+    pub fn add_allow_audited(
+        &self,
+        kind: &str,
+        value: &str,
+        reason: &str,
+        who: &str,
+        ts: &str,
+        event: &Event,
+    ) -> Result<(AllowEntry, EventId), StoreError> {
+        self.assert_redacted(event)?;
+        let mut chain = self.chain.lock().unwrap();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let entry = Self::insert_allow(&tx, kind, value, reason, who, ts)?;
+        let mut next = chain.clone();
+        let sealed = next.seal(event.clone())?;
+        let id = sealed.id.clone().ok_or(ChainError::Unsealed)?;
+        Self::insert_sealed_row(&tx, &sealed)?;
+        tx.commit()?;
+        *chain = next;
+        drop(conn);
+        drop(chain);
+
+        self.enforce_cap()?;
+        Ok((entry, id))
+    }
+
+    fn insert_allow(
+        conn: &Connection,
+        kind: &str,
+        value: &str,
+        reason: &str,
+        who: &str,
+        ts: &str,
+    ) -> Result<AllowEntry, StoreError> {
         let reason = reason.trim();
         if reason.is_empty() || value.trim().is_empty() {
             // A decision without a why, or without a what, is not reviewable. The API refuses it
             // first; the store refuses it too so no caller can write one.
             return Err(StoreError::MissingField);
         }
-        let conn = self.conn.lock().unwrap();
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS allowlist (\
                 entry_id TEXT PRIMARY KEY,\

@@ -927,3 +927,83 @@ fn store_prune_keeps_what_is_inside_its_window() {
     assert!(store.verify().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- §6.1 allowlist add: the row and its event in one transaction (T-265) ----
+
+fn allow_audit(mono: u64, value: &str) -> Event {
+    let mut event = Event::new(
+        EventKind::AllowlistAdd,
+        Sensor::Daemon,
+        Fidelity::High,
+        "2026-12-06T10:00:00.000Z",
+        mono,
+    );
+    let _ = event.set_extra("value", serde_json::json!(value));
+    event
+}
+
+#[test]
+fn allowlist_tx_writes_row_and_event_together() {
+    let dir = std::env::temp_dir().join("agenthound-allowlist-tx-positive");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Store::open(dir.join("t.db")).unwrap();
+
+    let audit = allow_audit(1, "https://api.example.com");
+    let (entry, id) = store
+        .add_allow_audited(
+            "destination",
+            "https://api.example.com",
+            "a reviewed API",
+            "uid:1000",
+            "2026-12-06T10:00:00.000Z",
+            &audit,
+        )
+        .unwrap();
+
+    let rows = store.allowlist().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].entry_id, entry.entry_id);
+    let event = store
+        .get(id.as_str())
+        .unwrap()
+        .expect("the event is stored");
+    assert!(matches!(event.kind, EventKind::AllowlistAdd));
+    assert_eq!(store.count().unwrap(), 1);
+    assert!(store.verify().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn allowlist_tx_rolls_back_row_when_event_fails() {
+    let dir = std::env::temp_dir().join("agenthound-allowlist-tx-negative");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Store::open(dir.join("t.db")).unwrap();
+    store.append(&ev(10)).unwrap();
+
+    // mono 5 regresses behind the head at 10, so the chain refuses to seal the event after the
+    // row has already been inserted inside the transaction.
+    let audit = allow_audit(5, "https://api.example.com");
+    let result = store.add_allow_audited(
+        "destination",
+        "https://api.example.com",
+        "a reviewed API",
+        "uid:1000",
+        "2026-12-06T10:00:00.000Z",
+        &audit,
+    );
+    assert!(matches!(
+        result,
+        Err(StoreError::Chain(ChainError::MonoRegressed { .. }))
+    ));
+    assert!(store.allowlist().unwrap().is_empty(), "no row survives");
+    assert_eq!(store.count().unwrap(), 1, "no event survives");
+    assert_eq!(store.head_mono(), Some(10), "the head did not move");
+
+    // The next normal append chains onto the unchanged head.
+    store.append(&ev(11)).unwrap();
+    assert_eq!(store.count().unwrap(), 2);
+    assert!(store.verify().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

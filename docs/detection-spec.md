@@ -532,8 +532,8 @@ install-time default.
 
 Every add is also appended as an event — `allowlist.add`, with the entry's `entry_kind`, `value`,
 `reason` and `who` (§1.1) — so the audit log answers "who allowed `api.corp.example`, and why"
-even after the entry is removed. The event is written by the same `allowlist.add` call that writes
-the row.
+even after the entry is removed. The event is written in the same store transaction as the row:
+either both exist or neither does.
 
 **What an entry does.** A D3 or D4 finding whose subject is an allowlisted destination or path
 carries `subject.allowlisted = true` and is not delivered: it stays in the store as evidence and

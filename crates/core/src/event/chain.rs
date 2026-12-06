@@ -8,7 +8,7 @@ use super::{Event, EventId, canonical, digest};
 ///
 /// One `Chain` per writer. `seal` is the only way to obtain an `id`, so an unsealed event
 /// can never be stored as if it were chained.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Chain {
     prev: Option<EventId>,
     last_mono: Option<u64>,

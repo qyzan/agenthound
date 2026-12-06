@@ -946,26 +946,25 @@ impl Api<'_> {
             value
         };
         let who = format!("uid:{}", caller_uid());
-        let entry = self
-            .store
-            .add_allow(&kind, &stored, &reason, &who, &crate::now_ts())
-            .map_err(|error| error.to_string())?;
+        let now = crate::now_ts();
         // §6.1: the entry is a decision, so it is also an event — the audit log answers who
-        // allowed what and why even after the entry is removed.
+        // allowed what and why even after the entry is removed. The row and this event commit in
+        // one transaction (T-265), so the event carries the values the store is given.
         let mut audit = Event::new(
             EventKind::AllowlistAdd,
             Sensor::Daemon,
             Fidelity::High,
-            entry.created_ts.clone(),
+            now.clone(),
             self.store.head_mono().unwrap_or(0).saturating_add(1),
         );
-        let _ = audit.set_extra("entry_kind", json!(entry.kind));
-        let _ = audit.set_extra("value", json!(entry.value));
-        let _ = audit.set_extra("reason", json!(entry.reason));
-        let _ = audit.set_extra("who", json!(entry.who));
-        if let Err(error) = self.store.append(&audit) {
-            crate::log_warn!("the allowlist add was not audited: {error}");
-        }
+        let _ = audit.set_extra("entry_kind", json!(kind));
+        let _ = audit.set_extra("value", json!(stored.trim()));
+        let _ = audit.set_extra("reason", json!(reason));
+        let _ = audit.set_extra("who", json!(who));
+        let (entry, _id) = self
+            .store
+            .add_allow_audited(&kind, &stored, &reason, &who, &now, &audit)
+            .map_err(|error| error.to_string())?;
         self.state.add_allow(entry.clone());
         Ok(json!({ "entry": entry_json(&entry) }))
     }

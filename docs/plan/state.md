@@ -9,7 +9,7 @@
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-265 | (redo of T-255) allowlist row + allowlist.add event in one transaction; restore §6.1's sentence | S | next |
+| T-266 | (redo of T-250) ipc_* tests pass on any date: RFC 3339 seed derived from now | S | next |
 
 ## Next
 
@@ -24,10 +24,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-265 | allowlist row and its allowlist.add event are written in one store transaction (§6.1 sentence restored); a forced event failure leaves neither | 2026-12-06 |
 | T-264 | exfil card: the episode and incident name the cited net.egress destination, bytes and agent; the rotate step names the read's path; the .env deny and the undo line appear only where they fit | 2026-12-06 |
 | T-263 | §6 merge: a sessionless finding never merges; a joining D1/D2 or band-raising rule pages once more with the card's `incident_id` | 2026-12-06 |
 | T-262 | §6 merges within one session; joining D1/D2 or band-raising rules page (spec only, docs) | 2026-12-06 |
-| T-261 | the §6.7 dwell of an agent counts from its `/proc/<pid>/stat` start time (clamped to `now`), not the poll tick that first saw it; `scripts/no-agent.sh` e2e `e2e_exfil_`/`e2e_cred_` pass | 2026-12-06 |
 
 ## Facts a resuming agent needs
 
