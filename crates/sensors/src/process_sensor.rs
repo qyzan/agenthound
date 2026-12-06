@@ -177,11 +177,17 @@ impl SensorProcess {
         let connector_source = self.connector_source;
 
         thread::spawn(move || {
-            // Best effort: an unprivileged daemon gets EPERM and polls procfs instead.
-            let mut connector = ProcConnector::open().ok();
+            // T-268: the connector is opened only when the probe chose it. Inside a user
+            // namespace it binds and then reports pids from the initial namespace, so a poll-
+            // chosen run must never drain it.
+            let mut connector = if connector_source {
+                ProcConnector::open().ok()
+            } else {
+                None
+            };
             // T-204: a probe that said `CAP_NET_ADMIN` but a kernel that still refuses the
             // socket must not leave the run blind, so the poll stays as the fallback.
-            let poll = !connector_source || connector.is_none();
+            let poll = poll_is_the_source(connector_source, connector.is_some());
 
             while running.load(Ordering::SeqCst) {
                 if let Some(connector) = connector.as_mut() {
@@ -510,5 +516,31 @@ mod tests {
         assert_eq!(info.pid, std::process::id());
         assert!(!info.comm.is_empty());
         assert!(info.start_time > 0);
+    }
+}
+
+/// T-268: whether the loop polls procfs. The poll is the source unless the probe chose the
+/// connector and the kernel gave the socket.
+fn poll_is_the_source(connector_source: bool, connector_opened: bool) -> bool {
+    !connector_source || !connector_opened
+}
+
+#[cfg(test)]
+mod source_plan_tests {
+    use super::poll_is_the_source;
+
+    #[test]
+    fn process_source_plan_poll_when_the_probe_chose_the_poll() {
+        // The probe chose the poll: the connector is never opened, so the poll is the source
+        // whether or not a socket could have been opened.
+        assert!(poll_is_the_source(false, false));
+        assert!(poll_is_the_source(false, true));
+    }
+
+    #[test]
+    fn process_source_plan_connector_only_when_chosen_and_opened() {
+        assert!(!poll_is_the_source(true, true));
+        // The probe chose the connector but the kernel refused it: the poll keeps the run seeing.
+        assert!(poll_is_the_source(true, false));
     }
 }
