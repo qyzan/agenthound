@@ -29,6 +29,15 @@ jobs:
         run: cargo fmt --all --check
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # T-211 runs the daemon inside `unshare -r -p` so the machine's own agent cannot warm its
+      # session. Ubuntu 24.04+ blocks unprivileged user namespaces through AppArmor, and the
+      # runner image inherits that, so the daemon never starts and the e2e suite fails on a token
+      # that was never published. Loosen exactly that sysctl on the throwaway runner.
+      - name: Allow unprivileged user namespaces for the e2e suite
+        run: |
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - name: test
         run: cargo test --workspace
 

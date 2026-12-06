@@ -91,6 +91,10 @@ impl Daemon {
             }
             None => Command::new(env!("CARGO_BIN_EXE_agenthoundd")),
         };
+        // The daemon's stderr is the only place a refused `unshare` or a failed bind says why it
+        // died, and a failing suite has to be able to name that instead of "no token".
+        let stderr_path = dir.join("daemon.stderr");
+        let stderr = fs::File::create(&stderr_path).expect("create the daemon's stderr log");
         let child = command
             .env("HOME", &home)
             .env("XDG_DATA_HOME", &data)
@@ -99,17 +103,19 @@ impl Daemon {
             .env("AGENTHOUNDD_RUN_MS", run_ms.to_string())
             .env_remove("RUST_BACKTRACE")
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(stderr))
             .spawn()
             .expect("spawn agenthoundd");
 
         let deadline = Instant::now() + Duration::from_secs(5);
         while agenthound_core::ipc::read_token(&socket).is_none() {
-            assert!(
-                Instant::now() < deadline,
-                "the daemon never published a token at {}",
-                socket.display()
-            );
+            if Instant::now() >= deadline {
+                panic!(
+                    "the daemon never published a token at {}: {}",
+                    socket.display(),
+                    fs::read_to_string(&stderr_path).unwrap_or_default().trim()
+                );
+            }
             std::thread::sleep(Duration::from_millis(25));
         }
 

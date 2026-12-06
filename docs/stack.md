@@ -73,7 +73,8 @@ default TLS stack in the daemon (alerts use `rustls`, one implementation everywh
   it breaks the static-binary and cross-compile story.
 
 Gates (card T-061): `deny.toml` holds the license allowlist (Apache-2.0, MIT, MIT-0, BSD-3-Clause,
-BSL-1.0, CC0-1.0, MPL-2.0, Unicode-3.0, Unlicense, Zlib), denies wildcard requirements and any
+BSL-1.0, CC0-1.0, CDLA-Permissive-2.0, ISC, MPL-2.0, Unicode-3.0, Unlicense, Zlib), denies wildcard
+requirements and any
 registry other than crates.io, and has an empty advisory ignore list. `cargo deny check` and
 `cargo audit` run on every PR, and `scripts/sbom.sh` writes a CycloneDX 1.6 file per package.
 MSRV is 1.89 because rusqlite 0.41 (libsqlite3-sys 0.39.1, SQLite 3.54.1) is the first release that

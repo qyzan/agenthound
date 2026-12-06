@@ -18,6 +18,10 @@ allow = [
     "BSD-3-Clause",
     "BSL-1.0",
     "CC0-1.0",
+    "CDLA-Permissive-2.0", # webpki-root-certs: Mozilla's CA bundle as data, no code under it and no
+                          # obligation beyond keeping the notice
+    "ISC", # aws-lc-rs/aws-lc-sys, ring, rustls-webpki, untrusted, inotify: OpenBSD-style, the same
+           # permissions as MIT in fewer words
     "MIT",
     "MIT-0",
     "MPL-2.0", # cssparser/selectors via Tauri's HTML parser: file-scope copyleft, no obligation on
