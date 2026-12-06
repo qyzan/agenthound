@@ -192,7 +192,7 @@ struct Sessions {
     /// `agenthound run` claimed these, so Agents shows `proxied`.
     wrapper: Vec<WrapperRow>,
     /// The run loop saw an agent binary open these, so Agents shows `direct`.
-    sensor: Vec<(u32, String, i64)>,
+    sensor: Vec<(u32, String, i64, usize)>,
 }
 
 struct WrapperRow {
@@ -270,7 +270,7 @@ impl ApiState {
     }
 
     /// What the run loop can see this tick (ADR-0012 §2): one row per agent pid.
-    pub fn set_sensor_sessions(&self, rows: Vec<(u32, String, i64)>) {
+    pub fn set_sensor_sessions(&self, rows: Vec<(u32, String, i64, usize)>) {
         self.sessions().sensor = rows;
     }
 
@@ -298,7 +298,7 @@ impl ApiState {
             .collect();
         let claimed: std::collections::HashSet<u32> =
             sessions.wrapper.iter().map(|row| row.pid).collect();
-        for (pid, family, started_at) in &sessions.sensor {
+        for (pid, family, started_at, children) in &sessions.sensor {
             if claimed.contains(pid) {
                 continue;
             }
@@ -310,6 +310,8 @@ impl ApiState {
                 "started_at": started_at,
                 "mode": "direct",
                 "source": "sensor",
+                // T-282: the agent's own processes folded into this root (Electron helpers).
+                "children": children,
             }));
         }
         rows
@@ -543,6 +545,38 @@ pub(crate) fn source_report(capabilities: sensors::Capabilities) -> Value {
             "medium"
         },
         "reason": format!("process events: {}; {reads}", process.describe()),
+    })
+}
+
+/// T-282: the process-tree row says which source this run actually uses and what that source
+/// cannot see. With the poll, a process that starts and exits between two polls can be missed
+/// or attributed late; only the connector proves otherwise.
+pub(crate) fn process_tree_report(running: bool, capabilities: sensors::Capabilities) -> Value {
+    let source = capabilities.sources().process;
+    if !running {
+        return json!({
+            "id": "process-tree",
+            "fidelity": "none",
+            "reason": "sensor-process is not running",
+        });
+    }
+    let reason = match source {
+        sensors::ProcessSource::Connector => {
+            "exec and exit events from the proc connector (CAP_NET_ADMIN, proven at start)"
+                .to_string()
+        }
+        sensors::ProcessSource::Poll => format!(
+            "procfs poll (5 s at IDLE, 1 s in a session): a process shorter than the poll interval can be missed or attributed late{}",
+            capabilities
+                .fallback_reason
+                .map(|why| format!("; connector not used: {why}"))
+                .unwrap_or_default()
+        ),
+    };
+    json!({
+        "id": "process-tree",
+        "fidelity": if source == sensors::ProcessSource::Connector { "full" } else { "medium" },
+        "reason": reason,
     })
 }
 
@@ -819,10 +853,17 @@ impl Api<'_> {
     fn agents_list(&self) -> Result<Value, String> {
         let installs = inventory::scan(self.home()?);
         let allow = &self.settings.inventory.allow;
+        // T-282: a family is running when it has a live session root, wrapper or sensor.
+        let live = self.state.session_rows();
         let rows: Vec<Value> = installs
             .iter()
             .map(|install| {
                 let family = install.family.clone().unwrap_or_default();
+                let pids: Vec<u64> = live
+                    .iter()
+                    .filter(|row| row["family"].as_str() == Some(family.as_str()))
+                    .filter_map(|row| row["pid"].as_u64())
+                    .collect();
                 // A family absent from a *configured* allowlist is shadow; an empty allowlist
                 // means "not configured yet", not "every agent is shadow".
                 let shadow = !allow.is_empty() && !family.is_empty() && !allow.contains(&family);
@@ -833,6 +874,8 @@ impl Api<'_> {
                     "version": Value::Null,
                     "shadow": shadow,
                     "channel": install.scope,
+                    "running": !family.is_empty() && !pids.is_empty(),
+                    "pids": if family.is_empty() { Vec::new() } else { pids },
                 })
             })
             .collect();
@@ -1856,19 +1899,7 @@ impl Api<'_> {
         };
         let capability = |id: &str, fidelity: &str, reason: &str| json!({ "id": id, "fidelity": fidelity, "reason": reason });
         let capabilities = vec![
-            capability(
-                "process-tree",
-                if has("sensor-process") {
-                    "full"
-                } else {
-                    "none"
-                },
-                if has("sensor-process") {
-                    "exec and exit events are being read"
-                } else {
-                    "sensor-process is not running"
-                },
-            ),
+            process_tree_report(has("sensor-process"), self.state.capabilities()),
             capability(
                 "file-access",
                 if has("sensor-file") { "full" } else { "none" },
@@ -2193,6 +2224,49 @@ mod tests {
                 .all(|entry| entry["id"] != "process.connector_fallback"),
             "no reason, no fallback entry: {entries:?}"
         );
+    }
+
+    /// T-282: the process-tree row names the source the probe chose, never the other one.
+    #[test]
+    fn doctor_process_source_poll_names_the_poll_and_connector_names_the_connector() {
+        let poll = process_tree_report(
+            true,
+            sensors::Capabilities {
+                net_admin: false,
+                sys_admin: false,
+                fallback_reason: None,
+            },
+        );
+        let reason = poll["reason"].as_str().unwrap();
+        assert!(reason.contains("procfs poll"), "{reason}");
+        assert!(reason.contains("missed or attributed late"), "{reason}");
+        assert!(!reason.contains("netlink"), "{reason}");
+        assert_eq!(poll["fidelity"].as_str(), Some("medium"));
+
+        let fell = process_tree_report(
+            true,
+            sensors::Capabilities {
+                net_admin: true,
+                sys_admin: false,
+                fallback_reason: Some("the proc connector bound but delivered no exec"),
+            },
+        );
+        let reason = fell["reason"].as_str().unwrap();
+        assert!(reason.contains("procfs poll"), "{reason}");
+        assert!(reason.contains("delivered no exec"), "{reason}");
+
+        let connector = process_tree_report(
+            true,
+            sensors::Capabilities {
+                net_admin: true,
+                sys_admin: false,
+                fallback_reason: None,
+            },
+        );
+        let reason = connector["reason"].as_str().unwrap();
+        assert!(reason.contains("proc connector"), "{reason}");
+        assert!(!reason.contains("procfs poll"), "{reason}");
+        assert_eq!(connector["fidelity"].as_str(), Some("full"));
     }
 
     #[test]

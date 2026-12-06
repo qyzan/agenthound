@@ -10,6 +10,9 @@ display = "Cursor"
 vendor = "Anysphere"
 surfaces = ["cli", "ide"]
 binaries = ["agent", "cursor-agent", "cursor"]
+# T-282: `agent` is also GNOME's geoclue demo; it is Cursor only under the Agent CLI's install.
+generic_binaries = ["agent"]
+exe_paths = ["~/.local/share/cursor-agent/*", "~/.local/bin/*"]
 process_patterns = ["(^|/)Cursor$", "cursor-agent"]
 config_dirs = ["~/.cursor", "~/.config/cursor", "~/Library/Application Support/Cursor"]
 config_files = [

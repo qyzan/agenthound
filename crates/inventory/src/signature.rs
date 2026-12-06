@@ -20,6 +20,14 @@ pub struct Signature {
     pub surfaces: Vec<String>,
     #[serde(default)]
     pub binaries: Vec<String>,
+    /// T-282: the `binaries` whose comm is too common to mean this agent on its own (`agent`).
+    /// Such a process is this family only when its executable path matches `exe_paths`.
+    #[serde(default)]
+    pub generic_binaries: Vec<String>,
+    /// T-282: install-location globs (`~` is the home, `*` matches any run of characters) a
+    /// `generic_binaries` process must resolve under.
+    #[serde(default)]
+    pub exe_paths: Vec<String>,
     #[serde(default)]
     pub process_patterns: Vec<String>,
     #[serde(default)]
@@ -116,6 +124,76 @@ impl Signature {
     }
 }
 
+/// T-282: the family a process belongs to, from its kernel `comm` and the executable path the
+/// caller could read (`/proc/<pid>/exe`, else argv[0]). A comm no family lists is nobody's; a
+/// comm a family lists as generic needs a path under that family's `exe_paths`, and a process
+/// whose path is unknown is not claimed; any other listed comm matches by name alone.
+pub fn match_agent_family(
+    signatures: &[Signature],
+    comm: &str,
+    exe: Option<&str>,
+    home: &Path,
+) -> Option<String> {
+    for signature in signatures {
+        if !signature.binaries.iter().any(|binary| binary == comm) {
+            continue;
+        }
+        if !signature
+            .generic_binaries
+            .iter()
+            .any(|binary| binary == comm)
+        {
+            return Some(signature.family.clone());
+        }
+        let matches = exe.is_some_and(|exe| {
+            signature
+                .exe_paths
+                .iter()
+                .any(|pattern| glob_match(&expand_home(pattern, home), exe))
+        });
+        if matches {
+            return Some(signature.family.clone());
+        }
+    }
+    None
+}
+
+/// `true` when some family lists `comm` as generic, so a caller knows to read the path.
+pub fn is_generic_comm(signatures: &[Signature], comm: &str) -> bool {
+    signatures.iter().any(|signature| {
+        signature
+            .generic_binaries
+            .iter()
+            .any(|binary| binary == comm)
+    })
+}
+
+fn expand_home(pattern: &str, home: &Path) -> String {
+    match pattern.strip_prefix("~/") {
+        Some(rest) => format!("{}/{rest}", home.display()),
+        None => pattern.to_string(),
+    }
+}
+
+/// Anchored glob where `*` matches any run of characters (path separators included).
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    let (first, rest) = parts.split_first().expect("split yields one part");
+    let Some(mut remaining) = text.strip_prefix(first) else {
+        return false;
+    };
+    let Some((last, middle)) = rest.split_last() else {
+        return remaining.is_empty();
+    };
+    for part in middle {
+        match remaining.find(part) {
+            Some(at) => remaining = &remaining[at + part.len()..],
+            None => return false,
+        }
+    }
+    remaining.ends_with(last)
+}
+
 pub fn load_signatures(path: impl AsRef<Path>) -> Result<Vec<Signature>, SignatureError> {
     let path = path.as_ref();
     if path.is_file() {
@@ -173,4 +251,54 @@ pub fn load(path: impl AsRef<Path>) -> Result<Vec<Signature>, SignatureError> {
 }
 pub fn load_all(path: impl AsRef<Path>) -> Result<Vec<Signature>, SignatureError> {
     load_signatures(path)
+}
+
+#[cfg(test)]
+mod agent_match_tests {
+    use super::*;
+
+    fn family(comm: &str, exe: Option<&str>) -> Option<String> {
+        match_agent_family(&default_signatures(), comm, exe, Path::new("/home/fake"))
+    }
+
+    #[test]
+    fn agent_match_geoclue_demo_is_not_cursor() {
+        assert_eq!(
+            family("agent", Some("/usr/libexec/geoclue-2.0/demos/agent")),
+            None
+        );
+        // A path that cannot be read is not claimed either.
+        assert_eq!(family("agent", None), None);
+    }
+
+    #[test]
+    fn agent_match_cursor_cli_install_is_cursor() {
+        assert_eq!(
+            family(
+                "agent",
+                Some("/home/fake/.local/share/cursor-agent/versions/1.0/agent")
+            )
+            .as_deref(),
+            Some("cursor")
+        );
+        assert_eq!(
+            family("cursor-agent", None).as_deref(),
+            Some("cursor"),
+            "a non-generic name still matches by comm"
+        );
+    }
+
+    #[test]
+    fn agent_match_claude_and_freebuff_by_comm() {
+        for exe in [
+            "/home/fake/.local/bin/claude",
+            "/home/fake/.config/Claude/claude-code/2.1.0/abc123/claude",
+        ] {
+            assert_eq!(family("claude", Some(exe)).as_deref(), Some("claude-code"));
+        }
+        assert_eq!(
+            family("freebuff", Some("/opt/Freebuff/freebuff")).as_deref(),
+            Some("freebuff")
+        );
+    }
 }

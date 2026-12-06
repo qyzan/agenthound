@@ -116,6 +116,9 @@ endpoints = ["127.0.0.1:11434"]
 Field contract:
 
 - `binaries` — names resolved on PATH, then hashed.
+- `generic_binaries` / `exe_paths` — a `binaries` name too common to mean the agent on its
+  own (`agent`) counts as this family only when the process's executable path matches one
+  of the `exe_paths` globs (`~` is the home); every other binary matches by name alone.
 - `process_patterns` — regex over full cmdline, needed when the process name is just
   `node` or `python`.
 - `config_dirs` / `config_files` — presence, and the exact paths config-guard hashes.

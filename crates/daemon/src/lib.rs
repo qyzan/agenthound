@@ -949,6 +949,42 @@ fn agent_families() -> BTreeMap<String, String> {
     families
 }
 
+/// T-282: the signatures and the home a process's install path is matched against.
+fn agent_registry() -> &'static (Vec<inventory::signature::Signature>, PathBuf) {
+    static REGISTRY: std::sync::OnceLock<(Vec<inventory::signature::Signature>, PathBuf)> =
+        std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        (inventory::signature::default_signatures(), home)
+    })
+}
+
+/// The path a process runs from: `/proc/<pid>/exe` when readable (the user's own processes),
+/// else argv[0] of its cmdline.
+fn process_exe(pid: u32) -> Option<String> {
+    if let Ok(path) = std::fs::read_link(format!("/proc/{pid}/exe")) {
+        let text = path.display().to_string();
+        return Some(text.trim_end_matches(" (deleted)").to_string());
+    }
+    let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let first = raw.split(|byte| *byte == 0).next()?;
+    (!first.is_empty()).then(|| String::from_utf8_lossy(first).into_owned())
+}
+
+/// T-282: whether this process is the agent its comm names. A registry comm is enough, unless a
+/// family marks it generic (`agent`): then the executable path has to be the family's install,
+/// so a system helper that shares the name is nobody's agent.
+fn is_agent_process(comm: &str, pid: u32) -> bool {
+    let (signatures, home) = agent_registry();
+    if !inventory::signature::is_generic_comm(signatures, comm) {
+        return true;
+    }
+    let exe = process_exe(pid);
+    inventory::signature::match_agent_family(signatures, comm, exe.as_deref(), home).is_some()
+}
+
 /// T-261: the instant an agent really started, from its `/proc/<pid>/stat` start time (clock
 /// ticks since boot). The procfs poll first sees a new pid up to `IDLE_INTERVAL` after it starts,
 /// so §6.7's dwell is counted from here rather than from the tick that saw it.
@@ -999,23 +1035,42 @@ fn note_baseline_agents(
     agent_families: &BTreeMap<String, String>,
 ) {
     let now = Instant::now();
-    for info in sensors::read_proc_table() {
-        if agent_binaries.contains(&info.comm) {
-            session.note_agent(info.pid, now - WARM_DWELL);
-            // T-268: a baseline agent's tree is sampled like one that exec'd in this run. The
-            // sampler walks `session_pids`, so an agent it never lists has no egress row.
-            if agent_families.contains_key(&info.comm) && !session_pids.contains(&info.pid) {
-                if session_pids.len() >= NET_SESSION_MAX {
-                    session_pids.remove(0);
-                }
-                session_pids.push(info.pid);
+    let table = sensors::read_proc_table();
+    let ppids: BTreeMap<u32, u32> = table.iter().map(|info| (info.pid, info.ppid)).collect();
+    for info in &table {
+        if !agent_binaries.contains(&info.comm) {
+            continue;
+        }
+        if !is_agent_process(&info.comm, info.pid) {
+            continue;
+        }
+        session.note_agent(info.pid, now - WARM_DWELL);
+        // T-282: the parent edges up from the agent, so a child of an agent that was already
+        // running folds into its root instead of listing as a session of its own.
+        let mut cursor = info.pid;
+        for _ in 0..LINEAGE_HOPS {
+            let Some(parent) = ppids.get(&cursor).copied() else {
+                break;
+            };
+            session.note_parent(cursor, parent);
+            if parent == 0 {
+                break;
             }
-            // ADR-0012 §2: a `direct` session row names its family, but this is a starting state,
-            // not an exec: it must not make every descendant of the agent inherit a family that
-            // no exec event ever established.
-            if let Some(family) = agent_families.get(&info.comm) {
-                session.note_starting_family(info.pid, family.clone());
+            cursor = parent;
+        }
+        // T-268: a baseline agent's tree is sampled like one that exec'd in this run. The
+        // sampler walks `session_pids`, so an agent it never lists has no egress row.
+        if !session_pids.contains(&info.pid) {
+            if session_pids.len() >= NET_SESSION_MAX {
+                session_pids.remove(0);
             }
+            session_pids.push(info.pid);
+        }
+        // ADR-0012 §2: a `direct` session row names its family, but this is a starting state,
+        // not an exec: it must not make every descendant of the agent inherit a family that
+        // no exec event ever established.
+        if let Some(family) = agent_families.get(&info.comm) {
+            session.note_starting_family(info.pid, family.clone());
         }
     }
 }
@@ -1179,23 +1234,57 @@ impl Session {
     /// a descendant of an agent carries its family, a stranger's carries none.
     /// ADR-0012 §2: the agents this loop has open right now, as `sessions.list` shows the ones a
     /// sensor found — the mode there is `direct`, because no wrapper claimed them.
-    fn live_agents(&self) -> Vec<(u32, String, i64)> {
+    fn live_agents(&self) -> Vec<(u32, String, i64, usize)> {
         let now = Instant::now();
+        let mut folded: BTreeMap<u32, usize> = BTreeMap::new();
+        for pid in self.agents.keys() {
+            let root = self.root_of(*pid);
+            if root != *pid {
+                *folded.entry(root).or_default() += 1;
+            }
+        }
         self.agents
             .iter()
+            .filter(|(pid, _)| self.root_of(**pid) == **pid)
             .map(|(pid, first)| {
                 let since = now.saturating_duration_since(*first).as_secs();
                 (
                     *pid,
-                    self.families
-                        .get(pid)
-                        .or_else(|| self.starting_families.get(pid))
-                        .cloned()
-                        .unwrap_or_default(),
+                    self.agent_family(*pid).unwrap_or_default(),
                     api::unix_now().saturating_sub(i64::try_from(since).unwrap_or(0)),
+                    folded.get(pid).copied().unwrap_or(0),
                 )
             })
             .collect()
+    }
+
+    fn agent_family(&self, pid: u32) -> Option<String> {
+        self.families
+            .get(&pid)
+            .or_else(|| self.starting_families.get(&pid))
+            .cloned()
+    }
+
+    /// T-282: the agent root `pid` belongs to — the topmost ancestor (within `LINEAGE_HOPS`)
+    /// that is a live agent of the same family. An Electron app's zygote, gpu and utility
+    /// processes all carry the app's comm; they are its children, not sessions of their own.
+    fn root_of(&self, pid: u32) -> u32 {
+        let family = self.agent_family(pid);
+        let mut root = pid;
+        let mut cursor = pid;
+        for _ in 0..LINEAGE_HOPS {
+            let Some(parent) = self.parents.get(&cursor).copied() else {
+                break;
+            };
+            if parent == 0 {
+                break;
+            }
+            if self.agents.contains_key(&parent) && self.agent_family(parent) == family {
+                root = parent;
+            }
+            cursor = parent;
+        }
+        root
     }
 
     fn family_of(&self, ppid: u32) -> Option<String> {
@@ -2370,9 +2459,11 @@ fn drain_processes(
         session.note_comm(event.pid, &event.comm);
         // T-200: the exec of a registry binary names its family; everything a family member
         // starts inherits it, and a process with no agent ancestor carries none.
-        let family = agent_families
-            .get(&event.comm)
-            .cloned()
+        let agent =
+            agent_binaries.contains(&event.comm) && is_agent_process(&event.comm, event.pid);
+        let family = agent
+            .then(|| agent_families.get(&event.comm).cloned())
+            .flatten()
             .or_else(|| session.family_of(event.ppid));
         if let Some(family) = family.as_ref() {
             session.note_family(event.pid, family.clone());
@@ -2381,7 +2472,6 @@ fn drain_processes(
             // §6.4 WARM-quiet: an exec in the session line is activity (a fork is not).
             session.note_activity(now);
         }
-        let agent = agent_binaries.contains(&event.comm);
         if agent {
             // T-261: the dwell counts from the agent's real start, not from the poll tick.
             session.note_agent(event.pid, agent_start(now, event.start_time));
@@ -2754,7 +2844,7 @@ fn is_rotation(path: &Path, session: &mut Session, now: Instant) -> bool {
         && session
             .live_agents()
             .iter()
-            .any(|(_, family, _)| family.as_str() == owner)
+            .any(|(_, family, _, _)| family.as_str() == owner)
 }
 
 /// One `file.read` row per secret a session touches, and none outside a session (T-203).
@@ -6588,5 +6678,54 @@ mod process_silent_tests {
         update_process_silent(&mut gaps, Some(base), 0, base + Duration::from_secs(12));
         update_process_silent(&mut gaps, None, 0, base + Duration::from_secs(12));
         assert!(gaps.is_empty(), "a cold session clears it: {gaps:?}");
+    }
+}
+
+#[cfg(test)]
+mod session_roots_tests {
+    use super::*;
+
+    fn open(session: &mut Session, pid: u32, ppid: u32, family: &str) {
+        session.note_parent(pid, ppid);
+        session.note_family(pid, family.to_string());
+        session.note_agent(pid, Instant::now());
+    }
+
+    /// T-282: an Electron app is one session: its zygote, gpu and utility processes carry the
+    /// app's comm but are the root's children.
+    #[test]
+    fn session_roots_a_freebuff_root_with_electron_children_is_one_session() {
+        let mut session = Session::default();
+        open(&mut session, 100, 1, "freebuff");
+        open(&mut session, 101, 100, "freebuff"); // --type=zygote
+        open(&mut session, 102, 100, "freebuff"); // --type=gpu-process
+        open(&mut session, 103, 100, "freebuff"); // --type=utility
+        open(&mut session, 104, 101, "freebuff"); // a renderer under the zygote
+        let rows = session.live_agents();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(
+            (rows[0].0, rows[0].1.as_str(), rows[0].3),
+            (100, "freebuff", 4)
+        );
+    }
+
+    #[test]
+    fn session_roots_two_independent_claude_processes_are_two_roots() {
+        let mut session = Session::default();
+        open(&mut session, 200, 1187, "claude-code");
+        open(&mut session, 300, 1187, "claude-code");
+        let rows = session.live_agents();
+        let pids: Vec<u32> = rows.iter().map(|row| row.0).collect();
+        assert_eq!(pids, vec![200, 300]);
+        assert!(rows.iter().all(|row| row.3 == 0));
+    }
+
+    /// An agent of another family under a root is its own session, not a folded child.
+    #[test]
+    fn session_roots_a_different_family_below_a_root_stays_a_root() {
+        let mut session = Session::default();
+        open(&mut session, 10, 1, "claude-code");
+        open(&mut session, 11, 10, "codex");
+        assert_eq!(session.live_agents().len(), 2);
     }
 }

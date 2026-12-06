@@ -10,6 +10,7 @@
 | ID | Task | Size | Status |
 |---|---|---|---|
 | — | The user tests the release candidate locally, then fast-forwards `main` and pushes | — | next |
+| T-283 | UI: readable controls, no overflow, one row per agent family, full-width layout | M | next |
 
 ## Next
 

@@ -459,6 +459,7 @@ budget stays. M6.11's decisions still hold (merge pages when D1/D2 or band-raisi
 | T-279 | M | T-268 | NEW-37: under the procfs poll, a session child's connection that closes within one poll interval still becomes a `net.egress` row | `crates/sensors/src/process_sensor.rs`, `crates/sensors/src/net_sensor.rs` | `scripts/no-agent.sh cargo test -p daemon --test runtime runtime_egress_` → pass |
 | T-280 | S | — | **Spec card.** NEW-38: whether "first seen" is per IP or per IP:port (and what loopback means), so one agent's local traffic does not hide another's localhost upload | `docs/detection-spec.md` §2 | decision recorded |
 | T-281 | M | T-273, ADR-0013 | NEW-39: the hidden window releases its WebKit web process (tray state well below the open window) without breaking the tray menu | `ui/src/main.rs` | measured per ADR-0013's method |
+| T-282 | M | T-268 | Agent processes are matched by comm AND install path (geoclue's demos/agent is not Cursor); one session per agent root (Electron children fold in); Running reported from live roots; Doctor names the real process source | crates/daemon/src/lib.rs, rules/agents/*.toml, crates/inventory, crates/daemon/src/api.rs | the tests above | ✅ |
 
 ---
 
