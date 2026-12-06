@@ -120,6 +120,21 @@ impl Daemon {
             std::thread::sleep(Duration::from_millis(25));
         }
 
+        // The socket is bound before the sensors start, so a token is not yet a running watch:
+        // the run logs its `profile …` line once every sensor, and every inotify watch, is up.
+        // Tests that read a file in the first moment have to wait for that line, not a guess.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let log = fs::read_to_string(&stderr_path).unwrap_or_default();
+            if log.contains("profile ") {
+                break;
+            }
+            if Instant::now() >= deadline {
+                panic!("the daemon never started its sensors: {}", log.trim());
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
         Self {
             child,
             home,
