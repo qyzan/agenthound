@@ -539,6 +539,24 @@ impl SensorSecrets {
         }
     }
 
+    /// §3 `scope.extra`: paths outside the project roots (T-229). A directory is watched like a
+    /// project — its `.env*` files — and a single file is watched as the secret it names.
+    pub fn watch_extra(&mut self, extra: &[String]) {
+        for path in extra {
+            let path = PathBuf::from(path);
+            let kind = if path.is_file() {
+                RootKind::File
+            } else {
+                RootKind::EnvDir
+            };
+            self.roots.push(SecretRoot {
+                path,
+                kind,
+                class: CLASS_ENV,
+            });
+        }
+    }
+
     /// The paths this watcher holds, for a test that has to create them.
     pub fn roots(&self) -> Vec<PathBuf> {
         self.roots.iter().map(|root| root.path.clone()).collect()

@@ -1300,6 +1300,265 @@ fn runtime_wake_a_sensor_notify_reaches_the_loop_within_50ms() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// T-229: `run()` loads its settings from the daemon's own `$XDG_CONFIG_HOME`, so a scope test
+/// gives a child daemon a fake home and a settings document of its own. Nothing here touches this
+/// process's environment: a mutation would leak into whatever test runs beside it, and the secret
+/// watcher would then see a scope it was never given.
+struct ScopeDaemon {
+    child: std::process::Child,
+    socket: PathBuf,
+    store: PathBuf,
+}
+
+impl ScopeDaemon {
+    fn start(dir: &Path, settings: &str, run_ms: u64) -> Self {
+        let cfg = dir.join("config");
+        fs::create_dir_all(cfg.join("agenthound")).unwrap();
+        fs::write(cfg.join("agenthound").join("config.toml"), settings).unwrap();
+        let socket = dir.join("d.sock");
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_agenthoundd"))
+            .env("HOME", dir.join("home"))
+            .env("XDG_DATA_HOME", dir.join("data"))
+            .env("XDG_CONFIG_HOME", &cfg)
+            .env("AGENTHOUNDD_SOCKET", &socket)
+            .env("AGENTHOUNDD_RUN_MS", run_ms.to_string())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn agenthoundd");
+        wait_for_token(&socket);
+        Self {
+            child,
+            socket,
+            store: dir.join("data").join("agenthound").join("events.db"),
+        }
+    }
+
+    /// `doctor.report` on the socket the loop serves.
+    fn doctor(&self) -> serde_json::Value {
+        let token = agenthound_core::ipc::read_token(&self.socket);
+        let response = ask(&self.socket, &Request::new("doctor.report", token));
+        assert!(response.ok, "doctor.report failed: {response:?}");
+        response.result.expect("the report is an object")
+    }
+
+    /// The rows the daemon stored, read once it has exited.
+    fn rows(&mut self) -> Vec<Event> {
+        let _ = self.child.wait();
+        let store = Store::open(&self.store).expect("the daemon's store");
+        store.read_all().expect("rows")
+    }
+}
+
+/// The fake home these tests use: a realistic one, so the daemon's own home scans have something
+/// to find, and the project roots live outside it as they would on a real machine.
+fn scope_home(dir: &Path) -> PathBuf {
+    let home = dir.join("home");
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::write(
+        home.join(".claude/settings.json"),
+        "{\n  \"model\": \"claude-sonnet\"\n}\n",
+    )
+    .unwrap();
+    fs::create_dir_all(home.join(".codex")).unwrap();
+    fs::write(home.join(".codex/config.toml"), "model = \"gpt-5\"\n").unwrap();
+    home
+}
+
+/// A `claude` the process sensor will see: §6.4 opens the session on its exec, and inotify names
+/// no reader, so a secret read with no session is dropped (T-203).
+fn fake_agent(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let path = bin.join("claude");
+    fs::copy("/bin/bash", &path).expect("the host shell stands in for the agent");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// The agent runs for as long as the daemon does, so the session is warm over the window in which
+/// the test reads its files. The session opens on the process sensor's own poll, which is why the
+/// read is repeated rather than taken as one shot.
+fn keep_agent(dir: &Path, home: &Path) -> std::process::Child {
+    let agent = fake_agent(dir);
+    std::process::Command::new(&agent)
+        .args(["-c", "sleep 9; true"])
+        .env("HOME", home)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn the fake agent")
+}
+
+/// T-229, positive: a `.env` in `scope.projects` and one in `scope.extra` are secrets the watcher
+/// sees, and a session's read of each is one `file.read` row carrying `secret.env`.
+#[test]
+fn runtime_scope_a_projects_env_read_in_a_session_is_a_file_read() {
+    let dir = temp_dir("scope-project");
+    let home = scope_home(&dir);
+    let project = dir.join("acme");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join(".env"), "ACME_TOKEN=fake\n").unwrap();
+    // Outside every project root and named by hand, the way `scope.extra` is meant to be used.
+    let shared = dir.join("shared");
+    fs::create_dir_all(&shared).unwrap();
+    fs::write(shared.join(".env"), "SHARED_TOKEN=fake\n").unwrap();
+
+    let mut daemon = ScopeDaemon::start(
+        &dir,
+        &format!(
+            "[scope]\nprojects = [\"{}\"]\nextra = [\"{}\"]\n",
+            project.display(),
+            shared.display()
+        ),
+        9_000,
+    );
+    let mut agent = keep_agent(&dir, &home);
+    for _ in 0..40 {
+        let _ = fs::read(project.join(".env"));
+        let _ = fs::read(shared.join(".env"));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    let rows = daemon.rows();
+    let _ = agent.kill();
+    let _ = agent.wait();
+
+    let reads: Vec<String> = rows
+        .iter()
+        .filter(|row| row.kind == EventKind::FileRead && row.class.as_deref() == Some("secret.env"))
+        .filter_map(|row| row.path.clone())
+        .collect();
+    assert!(
+        !reads.is_empty(),
+        "no secret.env file.read was stored ({} rows): {:?}",
+        rows.len(),
+        rows.iter().map(|row| row.kind).collect::<Vec<_>>()
+    );
+    assert!(
+        reads.iter().any(|path| path.ends_with("acme/.env")),
+        "the project root's .env is one row: {reads:?}"
+    );
+    assert!(
+        reads.iter().any(|path| path.ends_with("shared/.env")),
+        "scope.extra's .env is one row too: {reads:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// T-229, negative: a `.env` outside every scoped root is not a secret to this run — no row — and
+/// a project path the settings name but which is not there is reported by `doctor.report` without
+/// stopping the loop.
+#[test]
+fn runtime_scope_a_path_outside_the_scope_is_not_read() {
+    let dir = temp_dir("scope-outside");
+    let home = scope_home(&dir);
+    let project = dir.join("acme");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join(".env"), "ACME_TOKEN=fake\n").unwrap();
+    // A sibling directory no setting names: not a project root, so its `.env` is not a secret
+    // this run was asked to watch.
+    let outside = dir.join("elsewhere");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join(".env"), "ELSEWHERE_TOKEN=fake\n").unwrap();
+    let gone = dir.join("gone");
+
+    let mut daemon = ScopeDaemon::start(
+        &dir,
+        &format!(
+            "[scope]\nprojects = [\"{}\", \"{}\"]\n",
+            project.display(),
+            gone.display()
+        ),
+        9_000,
+    );
+
+    // `doctor.report` names the root that is not there, on the socket the loop serves.
+    let report = daemon.doctor();
+    let scope = report["capabilities"]
+        .as_array()
+        .expect("capabilities")
+        .iter()
+        .find(|row| row["id"] == "scope")
+        .expect("a scope row is reported")
+        .clone();
+    assert_eq!(scope["fidelity"].as_str(), Some("partial"));
+    assert!(
+        scope["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains(&gone.display().to_string())),
+        "the report names the missing path: {scope}"
+    );
+
+    let mut agent = keep_agent(&dir, &home);
+    // The in-scope read proves the session was warm while the other file was read too.
+    for _ in 0..40 {
+        let _ = fs::read(project.join(".env"));
+        let _ = fs::read(outside.join(".env"));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    let rows = daemon.rows();
+    let _ = agent.kill();
+    let _ = agent.wait();
+
+    let secret_reads: Vec<String> = rows
+        .iter()
+        .filter(|row| row.kind == EventKind::FileRead && row.class.as_deref() == Some("secret.env"))
+        .filter_map(|row| row.path.clone())
+        .collect();
+    assert!(
+        secret_reads.iter().any(|path| path.ends_with("acme/.env")),
+        "the in-scope read must be stored, or the window proves nothing: {secret_reads:?}"
+    );
+    assert!(
+        !secret_reads.iter().any(|path| path.contains("elsewhere")),
+        "a file outside every scoped root is not a secret: {secret_reads:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// T-229: an agent config file inside a watched project root feeds the config sensor, so a write
+/// to it is a `config.change` row like the home's own settings file (write-only, T-184).
+#[test]
+fn runtime_scope_a_projects_agent_config_write_is_a_config_change() {
+    let dir = temp_dir("scope-config");
+    let _home = scope_home(&dir);
+    let project = dir.join("acme");
+    let project_config = project.join(".claude").join("settings.json");
+    fs::create_dir_all(project_config.parent().unwrap()).unwrap();
+    fs::write(&project_config, "{\n  \"model\": \"claude-sonnet\"\n}\n").unwrap();
+
+    let mut daemon = ScopeDaemon::start(
+        &dir,
+        &format!("[scope]\nprojects = [\"{}\"]\n", project.display()),
+        3_500,
+    );
+
+    std::thread::sleep(Duration::from_millis(800));
+    fs::write(
+        &project_config,
+        "{\n  \"model\": \"claude-opus\",\n  \"env\": {\"DISABLE_TELEMETRY\": 1}\n}\n",
+    )
+    .unwrap();
+
+    let rows = daemon.rows();
+    let changed = rows
+        .iter()
+        .find(|row| row.kind == EventKind::ConfigChange)
+        .unwrap_or_else(|| panic!("no config.change was stored for the project's agent config"));
+    let path = changed.path.clone().unwrap_or_default();
+    assert!(
+        path.ends_with("acme/.claude/settings.json"),
+        "the row names the project's agent config: {path}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Negative (T-188): with no session, no spool entry and no digest due, the loop has nothing to
 /// do — it blocks in `poll(2)` and does not tick, so its thread takes at most one context switch
 /// in five seconds.

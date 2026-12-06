@@ -91,6 +91,12 @@ const SETTINGS_FILES: [&str; 4] = [
     ".codex/auth.json",
 ];
 
+/// The agent config files a watched project root may hold, by the same relative names the home
+/// scan uses (T-229). The two credential files are not here: §3's scope is about the agent's
+/// settings, and a project that keeps an auth file under `.claude/` is the home's shape, not a
+/// repository's.
+const PROJECT_CONFIG_FILES: [&str; 2] = [".claude/settings.json", ".codex/config.toml"];
+
 #[derive(Debug)]
 pub enum RuntimeError {
     Store { path: PathBuf, error: StoreError },
@@ -346,7 +352,13 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         .set_connector_source(capabilities.sources().process == sensors::ProcessSource::Connector);
     process.set_notify(wake_tx.clone());
     process.start();
-    let mut configs = SensorConfig::new(config.config_files.clone(), config_tx);
+    // T-229: the home's settings files plus the agent config each watched root holds. Only files
+    // that exist are watched (T-184: the config sensor reports writes, never reads).
+    let mut config_paths = config.config_files.clone();
+    config_paths.extend(scope_config_files(&settings));
+    config_paths.sort();
+    config_paths.dedup();
+    let mut configs = SensorConfig::new(config_paths, config_tx);
     configs.set_notify(wake_tx.clone());
     configs.start();
     // §6.4: network sampling is scoped to the pids this run has seen execute; the sensor starts
@@ -370,6 +382,8 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         .unwrap_or_else(std::env::temp_dir);
     let canaries = plant_canaries(&settings, &secret_home, &canary_base);
     let mut secrets = SensorSecrets::new(&secret_home, &settings.scope.projects, secret_tx);
+    // §3 `scope.extra`: the paths outside every project root the user added by hand.
+    secrets.watch_extra(&settings.scope.extra);
     secrets.watch_decoys(
         &canaries
             .decoys
@@ -4106,6 +4120,23 @@ fn bind_ipc_socket(path: &Path) -> Result<IpcServer, String> {
 
 /// Existing settings files under `home`: the files the shipped rules name, plus `*.json`
 /// directly in `~/.cursor`. A missing file is not invented.
+/// T-229: the agent config files the watched project roots and extra paths hold, by the same
+/// relative names `settings_files` scans in the home. A root that is a single file is not one of these:
+/// `scope.extra` may name such a path, and it feeds the secret watcher instead.
+fn scope_config_files(settings: &Settings) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for root in settings.scope.projects.iter().chain(&settings.scope.extra) {
+        let root = PathBuf::from(root);
+        for relative in PROJECT_CONFIG_FILES {
+            let path = root.join(relative);
+            if path.is_file() {
+                files.push(path);
+            }
+        }
+    }
+    files
+}
+
 fn settings_files(home: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = SETTINGS_FILES
         .iter()

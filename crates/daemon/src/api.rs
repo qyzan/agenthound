@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use agenthound_core::ipc::Methods;
-use agenthound_core::settings::{Document, Settings, Sink, config_path};
+use agenthound_core::settings::{Document, Scope, Settings, Sink, config_path};
 use agenthound_core::{
     AllowEntry, Event, EventKind, Fidelity, Sensor, SnoozeEntry, Status, Store, Triage,
 };
@@ -320,6 +320,47 @@ pub struct Api<'a> {
     home: Option<PathBuf>,
     base: PathBuf,
     state: &'a ApiState,
+}
+
+/// T-229's doctor row: the paths §3's scope watches, and the ones the user named that are not
+/// there. The fidelity falls to `partial` (or `none` when nothing named exists) so a scope that
+/// lost its project directory is visible without stopping the daemon.
+pub(crate) fn scope_report(scope: &Scope) -> Value {
+    let roots: Vec<&String> = scope.projects.iter().chain(&scope.extra).collect();
+    let missing: Vec<&String> = roots
+        .iter()
+        .filter(|root| !Path::new(root.as_str()).exists())
+        .copied()
+        .collect();
+    let fidelity = if roots.is_empty() {
+        "full"
+    } else if missing.len() == roots.len() {
+        "none"
+    } else if missing.is_empty() {
+        "full"
+    } else {
+        "partial"
+    };
+    let reason = if roots.is_empty() {
+        "scope.home only: no project roots or extra paths are set".to_string()
+    } else if missing.is_empty() {
+        format!(
+            "{} path(s) watched: their .env* files and their agent config written files",
+            roots.len()
+        )
+    } else {
+        format!(
+            "{} of {} path(s) watched; not there: {} (a missing path is not fatal)",
+            roots.len() - missing.len(),
+            roots.len(),
+            missing
+                .iter()
+                .map(|path| path.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    json!({ "id": "scope", "fidelity": fidelity, "reason": reason })
 }
 
 /// T-204's doctor row: the process-event source in use and what the secret reader can name.
@@ -1493,6 +1534,9 @@ impl Api<'_> {
             // T-204: which source each sensor is using, from the capabilities this process
             // holds — a run never claims a privilege it does not have.
             source_report(sensors::Capabilities::probe()),
+            // T-229: §3's scope — what is watched, and which named path is not there. A missing
+            // root is reported here, never fatal: the roots that do exist are still watched.
+            scope_report(&self.settings.scope),
             capability(
                 "default-mode",
                 if self.status.verdict.is_empty() {
