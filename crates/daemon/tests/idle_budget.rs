@@ -139,6 +139,140 @@ fn run_install(dir: &Path, label: &str, home: &Path) -> Measurement {
     measured
 }
 
+/// T-271: the daemon's WARM-quiet budget (ARCHITECTURE §6.9) is measured with a baseline agent
+/// alive in the same namespace and silent. The agent is a copy of bash named `claude`, so its
+/// comm is what the daemon's agent registry matches; it runs `sleep 300; true`, so it stays alive
+/// without exec'ing again (a single command would exec into sleep).
+const WARM_QUIET_RUN_MS: &str = "150000";
+const WARM_QUIET_WARM_UP: Duration = Duration::from_secs(35);
+const MAX_WARM_QUIET_WAKEUPS_PER_S: f64 = 1.0;
+const MAX_WARM_QUIET_CPU_PCT: f64 = 0.2;
+const MAX_WARM_QUIET_RSS_MB: f64 = 120.0;
+
+/// Start a silent baseline agent and the daemon in one namespace, then measure the warm-quiet
+/// window. The agent is started by the same `sh` that execs the daemon, so it is a child of it.
+fn run_warm_quiet(dir: &Path, label: &str, home: &Path) -> (u32, Measurement) {
+    let socket = dir.join(format!("{label}.sock"));
+    let data = dir.join(format!("{label}-data"));
+    fs::create_dir_all(&data).expect("temp data dir");
+    let bin = dir.join(format!("{label}-bin"));
+    fs::create_dir_all(&bin).expect("temp bin dir");
+    let agent_path = bin.join("claude");
+    fs::copy("/bin/bash", &agent_path).expect("copy bash as a baseline agent named claude");
+    let log_path = dir.join(format!("{label}.stderr"));
+    let log = fs::File::create(&log_path).expect("stderr file");
+
+    let mut child = Command::new(ISOLATION[0])
+        .args(&ISOLATION[1..])
+        .args(["sh", "-c"])
+        .arg("\"$0\" -c 'sleep 300; true' & exec \"$1\"")
+        .arg(&agent_path)
+        .arg(env!("CARGO_BIN_EXE_agenthoundd"))
+        .env("AGENTHOUNDD_SOCKET", &socket)
+        .env("AGENTHOUNDD_RUN_MS", WARM_QUIET_RUN_MS)
+        .env("XDG_DATA_HOME", &data)
+        .env("HOME", home)
+        .stderr(Stdio::from(log))
+        .spawn()
+        .expect("failed to spawn agenthoundd with a baseline agent");
+    let pid = match daemon_pid(child.id(), READY_TIMEOUT) {
+        Some(pid) => pid,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "{label}: no daemon process under unshare pid {}",
+                child.id()
+            );
+        }
+    };
+    let agent_pid = children_named(pid, "claude")
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("{label}: no baseline claude process under daemon pid {pid}"));
+    println!("idle_budget: {label} daemon pid={pid} baseline agent pid={agent_pid}");
+
+    if let Err(error) = wait_until_ready(&mut child, &socket, READY_TIMEOUT) {
+        kill_daemon(pid);
+        let _ = child.wait();
+        panic!("{label} daemon never became ready: {error}");
+    }
+    let measured = measure(&mut child, pid, WARM_QUIET_WARM_UP, WINDOW);
+    kill_daemon(pid);
+    let _ = child.kill();
+    let _ = child.wait();
+    let measured = match measured {
+        Ok(measured) => measured,
+        Err(error) => panic!("{label} measurement failed: {error}"),
+    };
+    println!(
+        "idle_budget: {label} — {} samples over {WINDOW:?} after {WARM_QUIET_WARM_UP:?} — max RSS \
+         {:.1} MB (<= {MAX_WARM_QUIET_RSS_MB:.0}), CPU {:.3} % (< {MAX_WARM_QUIET_CPU_PCT}), \
+         wakeups {:.3}/s (<= {MAX_WARM_QUIET_WAKEUPS_PER_S}), disk {:.3} MB/h (< \
+         {MAX_DISK_MB_PER_H}); per-thread wakeups: {}",
+        measured.samples,
+        measured.max_rss_mb,
+        measured.cpu_pct,
+        measured.wakeups_per_s,
+        measured.disk_mb_per_h,
+        busiest_threads(&measured),
+    );
+    (agent_pid, measured)
+}
+
+/// The pids among `parent`'s direct children whose comm is `name`.
+fn children_named(parent: u32, name: &str) -> Vec<u32> {
+    let children =
+        fs::read_to_string(format!("/proc/{parent}/task/{parent}/children")).unwrap_or_default();
+    children
+        .split_whitespace()
+        .filter_map(|p| p.parse::<u32>().ok())
+        .filter(|p| {
+            fs::read_to_string(format!("/proc/{p}/comm"))
+                .map(|comm| comm.trim() == name)
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
+/// T-271 positive: a warm session whose agent has been silent for 30 s samples at the quiet
+/// period, inside the WARM-quiet budget. The baseline agent is alive the whole time.
+#[test]
+fn idle_budget_warm_quiet_() {
+    let dir = temp_dir();
+    let (agent_pid, measured) = run_warm_quiet(&dir, "warm-quiet", &realistic_home(&dir));
+    println!("idle_budget: warm-quiet agent pid={agent_pid} stayed alive through the window");
+    assert!(
+        measured.samples >= MIN_SAMPLES,
+        "expected at least {MIN_SAMPLES} samples, took {}",
+        measured.samples
+    );
+    assert!(
+        measured.max_rss_mb <= MAX_WARM_QUIET_RSS_MB,
+        "max RSS {:.1} MB exceeds the {MAX_WARM_QUIET_RSS_MB:.0} MB WARM-quiet budget",
+        measured.max_rss_mb
+    );
+    assert!(
+        measured.cpu_pct < MAX_WARM_QUIET_CPU_PCT,
+        "WARM-quiet CPU {:.3} % exceeds the {MAX_WARM_QUIET_CPU_PCT} % budget; busiest threads: {}",
+        measured.cpu_pct,
+        busiest_threads(&measured),
+    );
+    assert!(
+        measured.wakeups_per_s <= MAX_WARM_QUIET_WAKEUPS_PER_S,
+        "{:.3} wakeups/s exceed the {MAX_WARM_QUIET_WAKEUPS_PER_S}/s WARM-quiet budget; busiest \
+         threads: {}",
+        measured.wakeups_per_s,
+        busiest_threads(&measured),
+    );
+    assert!(
+        measured.disk_mb_per_h < MAX_DISK_MB_PER_H,
+        "{:.3} MB/h of data-dir growth exceeds the {MAX_DISK_MB_PER_H} MB/h budget",
+        measured.disk_mb_per_h
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// The sandbox the measured daemon runs in: a new pid, mount and user namespace (`/proc` is
 /// remounted, so no host agent process is visible to it). Same prefix as `e2e.rs`.
 const ISOLATION: &[&str] = &[

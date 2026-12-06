@@ -11,6 +11,9 @@ use crate::proc_connector::{ProcConnector, ProcEventKind, ProcNotification};
 /// Process sampling period while a session is warm (`ARCHITECTURE.md` §6.4: 1 s).
 pub const SAMPLE_INTERVAL: Duration = Duration::from_millis(1000);
 
+/// Process sampling period while a warm session's agent is quiet (`ARCHITECTURE.md` §6.4: 2 s).
+pub const QUIET_INTERVAL: Duration = Duration::from_secs(2);
+
 /// IDLE poll period when the proc connector is unavailable. §6.4 wants event-driven sampling
 /// while no session is open, and the connector gives exactly that; unprivileged (EPERM) the
 /// fallback still has to notice an agent starting, so it polls slowly enough to fit §6.9's
@@ -118,6 +121,8 @@ pub struct SensorProcess {
     tracker: Arc<Mutex<Tracker>>,
     /// Whether a session is open: the loop polls at §6.4's 1 s then, and slowly while IDLE.
     warm: Arc<AtomicBool>,
+    /// Set by the daemon while a warm session is quiet (§6.4): the poll then runs at 2 s.
+    quiet: Arc<AtomicBool>,
     /// Told whenever events are sent, so the daemon's loop can sleep until one arrives (T-183b).
     notify: Option<mpsc::Sender<()>>,
     /// T-204: with `CAP_NET_ADMIN` the connector is the source, so the loop drains it and does
@@ -133,6 +138,7 @@ impl SensorProcess {
             running: Arc::new(AtomicBool::new(false)),
             tracker: Arc::new(Mutex::new(Tracker::default())),
             warm: Arc::new(AtomicBool::new(false)),
+            quiet: Arc::new(AtomicBool::new(false)),
             notify: None,
             connector_source: false,
         }
@@ -151,6 +157,11 @@ impl SensorProcess {
     /// Tell the loop whether a session is open (§6.4: 1 s while WARM, a slow IDLE poll otherwise).
     pub fn set_warm(&self, warm: bool) {
         self.warm.store(warm, Ordering::SeqCst);
+    }
+
+    /// Tell the loop whether the warm session is quiet (§6.4 WARM-quiet: 2 s instead of 1 s).
+    pub fn set_quiet(&self, quiet: bool) {
+        self.quiet.store(quiet, Ordering::SeqCst);
     }
 
     /// Choose the connector as the source (T-204). If the kernel still refuses the socket, the
@@ -173,6 +184,7 @@ impl SensorProcess {
         let tracker = self.tracker.clone();
         let tx = self.tx.clone();
         let warm = self.warm.clone();
+        let quiet = self.quiet.clone();
         let notify = self.notify.clone();
         let connector_source = self.connector_source;
         // T-268: the poll seeds its lineage here, on the caller's thread, before `start` returns.
@@ -213,7 +225,11 @@ impl SensorProcess {
                     let _ = notify.send(());
                 }
                 thread::sleep(if warm.load(Ordering::SeqCst) {
-                    SAMPLE_INTERVAL
+                    if quiet.load(Ordering::SeqCst) {
+                        QUIET_INTERVAL
+                    } else {
+                        SAMPLE_INTERVAL
+                    }
                 } else {
                     IDLE_INTERVAL
                 });

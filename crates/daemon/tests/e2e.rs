@@ -532,6 +532,97 @@ fn e2e_exfil_a_session_read_then_a_first_seen_upload_is_one_alert() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// T-271 negative for the WARM-quiet back-off: the agent reads `~/.aws/credentials` at 8 s, then
+/// goes quiet (its only exec is the `sleep` that waits), and uploads 20 000 bytes at ~45 s, inside
+/// the quiet period. The upload still starts the exfil episode: exactly one AI-EXF-014 citing the
+/// read and the upload, so the 2 s sampling in quiet does not lose a first-seen egress.
+#[test]
+fn e2e_exfil_after_quiet_a_read_then_a_quiet_upload_is_one_alert() {
+    let _serial = UPLOAD_TESTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = temp_dir("exfil-quiet");
+    seed_first_seen(&dir);
+    let (port, received, listener) = listener();
+    // The lifetime must outlast the 45 s upload plus its alert; it is not a deadline.
+    let daemon = Daemon::start_with_prefix(
+        &[
+            "unshare",
+            "-r",
+            "-p",
+            "-f",
+            "--mount-proc",
+            "setpriv",
+            "--bounding-set",
+            "-net_admin,-sys_admin",
+            "--",
+        ],
+        &dir,
+        120_000,
+        secret_home,
+    );
+    let agent = shell(&dir, "claude");
+    // The read at 8 s execs `cat`; the `sleep 37` that follows is the agent's last exec before the
+    // upload, so the session is quiet from about 38 s and the upload lands at about 45 s.
+    let script = format!(
+        "sleep 8; cat $HOME/.aws/credentials >/dev/null; sleep 37; {}",
+        upload_script(port)
+    );
+    let mut child = daemon
+        .command_inside(&agent)
+        .args(["-c", &script])
+        .env("HOME", &daemon.home)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start the agent");
+
+    let deadline = Instant::now() + Duration::from_secs(80);
+    loop {
+        if !exfil_lines(&daemon).is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no AI-EXF-014 reached {} after the quiet upload: {:?}",
+            daemon.alert_path.display(),
+            daemon.alerts()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Give a wrong second firing the chance to appear before counting.
+    std::thread::sleep(Duration::from_millis(800));
+
+    let lines = exfil_lines(&daemon);
+    assert_eq!(
+        lines.len(),
+        1,
+        "one read and one quiet upload is one alert: {lines:?}"
+    );
+    let envelope: serde_yaml::Value =
+        serde_yaml::from_str(&lines[0]).expect("the sink line is JSON");
+    assert_eq!(envelope["rule"]["id"].as_str(), Some("AI-EXF-014"));
+    assert_eq!(
+        envelope["evidence"]
+            .as_sequence()
+            .expect("evidence ids")
+            .len(),
+        2,
+        "the envelope cites the read and the upload: {}",
+        lines[0]
+    );
+    assert_eq!(
+        received.load(std::sync::atomic::Ordering::SeqCst),
+        20_000,
+        "the upload really happened"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = listener.join();
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// T-264 (audit NEW-18): the exfil card names what the rows name. The row's destination is the
 /// upload's `dst` and its bytes, its agent is the process that uploaded (the read has none), and
 /// the rotate step names the credential file the read came from. No `.env` step: none was read.

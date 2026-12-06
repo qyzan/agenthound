@@ -9,7 +9,7 @@
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-271 | (redo of T-254) the WARM-quiet back-off runs; idle_budget gains a WARM-quiet case with a live agent | M | next |
+| T-272 | (redo of T-256) delete NEW-22 dead code; volume modifier from the family p90 | S | next |
 
 ## Next
 
@@ -24,10 +24,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-271 | WARM-quiet back-off: 2 s process, net and loop ticks after 30 s with no exec or connect; `idle_budget_warm_quiet_` is red (1.580/s wakeups, 0.632 % CPU) because three 2 s sleepers floor at 1.5/s; unexplained CPU | 2026-12-06 |
 | T-270 | spec only: ARCHITECTURE §6.4 gains the WARM-quiet row (2 s sampling after 30 s with no exec or connect; an alive agent does not count) and §6.9 gains a *WARM, agent quiet* column; `docs/stack.md` untouched | 2026-12-06 |
 | T-269 | the IDLE gate measures 60 s where no agent is visible (`unshare` + setpriv prefix); the real-home wakeups are one non-main thread, 0.183/s on both homes; budget unchanged | 2026-12-06 |
 | T-268 | the probe proves the proc connector with a `/bin/true` self-test, else polls and Doctor names why; `process.silent` gap; the sensor never drains a connector the probe rejected; the poll is seeded before the baseline agent read and baseline agents are sampled; session e2e tests run in their own namespace | 2026-12-06 |
-| T-267 | workspace tests are deterministic on a host with an agent: inv_001/inv_003 share the upload lock (a host-wide npm install added +15), the idle-loop wake test re-runs itself where no agent is visible, ui env tests share one lock; `runtime_egress_` under no-agent.sh is a filed finding | 2026-12-06 |
 
 ## Facts a resuming agent needs
 

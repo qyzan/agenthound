@@ -129,6 +129,10 @@ pub(crate) use log_warn;
 
 /// One drain per 250 ms while a session is open (ARCHITECTURE §6.4's WARM row).
 const TICK: Duration = Duration::from_millis(250);
+/// The loop's tick while a warm session's agent is quiet (`ARCHITECTURE.md` §6.4: 2 s).
+const QUIET_TICK: Duration = Duration::from_secs(2);
+/// How long a warm session must go without an exec or a connect from its pids to be quiet (§6.4).
+const QUIET_AFTER: Duration = Duration::from_secs(30);
 
 /// The loop's wait when nothing is open: the socket accept and the stop flag are polled, so this
 /// is the floor rather than 250 ms (T-183 cut the fixed tick; the remaining 1/s is named in the
@@ -666,6 +670,9 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         // and never stored: a pid is not a fact that outlives its process.
         api_state.set_sensor_sessions(session.live_agents());
         process.set_warm(warm);
+        let quiet = warm && session.is_quiet(Instant::now());
+        process.set_quiet(quiet);
+        net.set_quiet(quiet);
         let sampling = if warm {
             session_pids.clone()
         } else {
@@ -680,7 +687,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             &store,
             &mut tick_rows,
             ipc.as_ref(),
-            &session,
+            &mut session,
             &mut gaps,
         )?;
         detect_into(
@@ -780,7 +787,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         // 1 s (its retry ladder is due-driven), and otherwise the loop sleeps exactly until the
         // next digest window closes or `run_for` expires — or until a sensor or client rings it.
         let timeout = if warm {
-            Some(TICK)
+            Some(if quiet { QUIET_TICK } else { TICK })
         } else if !delivery.manager.spool.entries.is_empty()
             || delivery.manager.spool.delivery_incomplete
         {
@@ -1048,6 +1055,11 @@ struct Session {
     process_events: usize,
     /// Agent pids this run has seen, with when it first saw them (the dwell's clock).
     agents: BTreeMap<u32, Instant>,
+    /// The last exec of a process in the session line, or connect or egress of a session pid.
+    /// The dwell and a merely live agent never set it (§6.4 WARM-quiet).
+    last_activity: Option<Instant>,
+    /// When the session last became warm; cleared when it closes, so a new episode starts anew.
+    warmed_at: Option<Instant>,
     /// While set and in the future, a session that has closed is still warm for §6.4's 90 s.
     warm_until: Option<Instant>,
     /// The first seconds of a pending agent's line (T-187): §6.7's dwell gates network
@@ -1096,6 +1108,11 @@ const LIFECYCLE_HOOKS: [&str; 5] = [
 impl Session {
     fn note_agent(&mut self, pid: u32, now: Instant) {
         self.agents.entry(pid).or_insert(now);
+    }
+
+    /// An exec in the session line, or a connect or egress of a session pid (§6.4).
+    fn note_activity(&mut self, now: Instant) {
+        self.last_activity = Some(now);
     }
 
     fn note_exit(&mut self, pid: u32) {
@@ -1278,7 +1295,94 @@ impl Session {
         if dwelt {
             self.warm_until = Some(now + SESSION_SILENCE);
         }
-        dwelt || self.warm_until.is_some_and(|until| now < until)
+        let warm = dwelt || self.warm_until.is_some_and(|until| now < until);
+        if warm {
+            self.warmed_at.get_or_insert(now);
+        } else {
+            self.warmed_at = None;
+        }
+        warm
+    }
+
+    /// §6.4 WARM-quiet: warm, and no exec or connect from the session for 30 s. The clock starts
+    /// at the later of the session's last activity and the moment it warmed, so an agent that is
+    /// merely alive, or a dwell that keeps the session warm, never ends the quiet. Call
+    /// `is_warm` first in the same tick: it is what records when the session warmed.
+    fn is_quiet(&self, now: Instant) -> bool {
+        let Some(warmed) = self.warmed_at else {
+            return false;
+        };
+        let since = self.last_activity.map_or(warmed, |last| last.max(warmed));
+        now.duration_since(since) >= QUIET_AFTER
+    }
+}
+
+#[cfg(test)]
+mod quiet_tests {
+    use super::*;
+
+    /// A session whose agent (pid 7) has outlived the dwell, observed at `base + 6 s`.
+    fn warm_session(base: Instant) -> Session {
+        let mut session = Session::default();
+        session.note_agent(7, base);
+        assert!(session.is_warm(base + Duration::from_secs(6)));
+        session
+    }
+
+    /// T-271 positive: an alive agent with no exec or connect for 30 s is quiet, counted from the
+    /// moment the session warmed. Being alive is not activity.
+    #[test]
+    fn quiet_after_30s_with_an_alive_agent_and_no_activity() {
+        let base = Instant::now();
+        let mut session = warm_session(base);
+        assert!(!session.is_quiet(base + Duration::from_secs(20)));
+        assert!(session.is_warm(base + Duration::from_secs(35)));
+        assert!(session.is_quiet(base + Duration::from_secs(36)));
+    }
+
+    /// T-271: the dwell check alone, called every second while the agent lives, never ends quiet.
+    #[test]
+    fn quiet_dwell_check_alone_never_ends_quiet() {
+        let base = Instant::now();
+        let mut session = warm_session(base);
+        for second in 7..=60 {
+            let now = base + Duration::from_secs(second);
+            assert!(session.is_warm(now), "still warm at {second} s");
+        }
+        assert!(session.last_activity.is_none());
+        assert!(session.is_quiet(base + Duration::from_secs(60)));
+    }
+
+    /// T-271 negative: an exec at 29 s restarts the 30 s, so 31 s is not quiet.
+    #[test]
+    fn quiet_exec_at_29s_is_not_quiet_at_31s() {
+        let base = Instant::now();
+        let mut session = warm_session(base);
+        session.note_activity(base + Duration::from_secs(29));
+        assert!(session.is_warm(base + Duration::from_secs(31)));
+        assert!(!session.is_quiet(base + Duration::from_secs(31)));
+        assert!(session.is_quiet(base + Duration::from_secs(59)));
+    }
+
+    /// T-271: a connect (activity) ends a quiet period; the next 30 s of silence restore it.
+    #[test]
+    fn quiet_connect_ends_quiet() {
+        let base = Instant::now();
+        let mut session = warm_session(base);
+        assert!(session.is_quiet(base + Duration::from_secs(40)));
+        session.note_activity(base + Duration::from_secs(40));
+        assert!(session.is_warm(base + Duration::from_secs(50)));
+        assert!(!session.is_quiet(base + Duration::from_secs(50)));
+        assert!(session.is_quiet(base + Duration::from_secs(70)));
+    }
+
+    /// Not warm means not quiet: a session that never saw an agent is never quiet.
+    #[test]
+    fn quiet_needs_a_warm_session() {
+        let base = Instant::now();
+        let mut session = Session::default();
+        assert!(!session.is_warm(base + Duration::from_secs(120)));
+        assert!(!session.is_quiet(base + Duration::from_secs(120)));
     }
 }
 
@@ -2273,6 +2377,10 @@ fn drain_processes(
         if let Some(family) = family.as_ref() {
             session.note_family(event.pid, family.clone());
         }
+        if family.is_some() && matches!(event.event_type, ProcessEventType::Exec) {
+            // §6.4 WARM-quiet: an exec in the session line is activity (a fork is not).
+            session.note_activity(now);
+        }
         let agent = agent_binaries.contains(&event.comm);
         if agent {
             // T-261: the dwell counts from the agent's real start, not from the poll tick.
@@ -2521,11 +2629,17 @@ fn drain_net(
     store: &Store,
     observed: &mut Vec<Value>,
     ipc: Option<&IpcServer>,
-    session: &Session,
+    session: &mut Session,
     gaps: &mut Vec<String>,
 ) -> Result<usize, RuntimeError> {
     let mut appended = 0;
     while let Ok(event) = rx.try_recv() {
+        if matches!(
+            event.event_type,
+            NetEventType::Created | NetEventType::Closed
+        ) {
+            session.note_activity(Instant::now());
+        }
         match event.event_type {
             NetEventType::SampleGap => {
                 if !gaps.iter().any(|gap| gap == "net.sample_gap") {
@@ -5955,7 +6069,7 @@ mod tests {
             &store,
             &mut Vec::new(),
             None,
-            &Session::default(),
+            &mut Session::default(),
             &mut gaps,
         )
         .unwrap();
@@ -5979,7 +6093,7 @@ mod tests {
             &store,
             &mut Vec::new(),
             None,
-            &Session::default(),
+            &mut Session::default(),
             &mut gaps,
         )
         .unwrap();

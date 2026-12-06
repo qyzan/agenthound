@@ -12,6 +12,9 @@ use crate::sock_diag;
 /// The sampling period of `sensor-net` (backlog T-022): one `/proc` socket snapshot per tick.
 pub const SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
 
+/// The sampling period while a warm session's agent is quiet (`ARCHITECTURE.md` §6.4: 2 s).
+pub const QUIET_INTERVAL: Duration = Duration::from_secs(2);
+
 /// A network event from the sensor-net module.
 #[derive(Clone, Debug)]
 pub struct NetEvent {
@@ -111,6 +114,8 @@ pub struct SensorNet {
     live: Arc<Mutex<HashMap<u64, LiveSocket>>>,
     /// Sampling period; a tick that takes longer than this is a gap.
     interval: Duration,
+    /// Set by the daemon while the session is quiet (§6.4 WARM-quiet): the period is 2 s.
+    quiet: Arc<AtomicBool>,
     /// Wakes the loop when the session set changes or `stop` is called, so a sensor with nothing to
     /// sample parks instead of ticking (T-183).
     wake_tx: Arc<Mutex<mpsc::Sender<()>>>,
@@ -127,6 +132,7 @@ impl SensorNet {
             session_pids: Arc::new(Mutex::new(Vec::new())),
             live: Arc::new(Mutex::new(HashMap::new())),
             interval: SAMPLE_INTERVAL,
+            quiet: Arc::new(AtomicBool::new(false)),
             wake_tx: Arc::new(Mutex::new(wake_tx)),
             wake_rx: Arc::new(Mutex::new(wake_rx)),
         }
@@ -168,6 +174,24 @@ impl SensorNet {
             }
         }
         emitted
+    }
+
+    /// Switch between the WARM period and the quiet 2 s period. A change wakes the loop, so the
+    /// return to 250 ms does not wait out a 2 s sleep.
+    pub fn set_quiet(&self, quiet: bool) {
+        let was = self.quiet.swap(quiet, Ordering::SeqCst);
+        if was != quiet {
+            self.wake();
+        }
+    }
+
+    /// The period the loop sleeps between samples right now.
+    fn period(&self) -> Duration {
+        if self.quiet.load(Ordering::SeqCst) {
+            QUIET_INTERVAL
+        } else {
+            self.interval
+        }
     }
 
     /// Nudge the sampling loop: a session opened, closed, or `stop` was called.
@@ -223,7 +247,12 @@ impl SensorNet {
             let tick = Instant::now();
             self.sample_once();
             self.emit_gap_if_overrun(tick.elapsed());
-            thread::sleep(self.interval);
+            // Sleep on the wake channel, so a change of period (or of the pid set) takes effect
+            // at once; queued nudges are drained so they never accumulate.
+            if let Ok(wake) = self.wake_rx.lock() {
+                let _ = wake.recv_timeout(self.period());
+                while wake.try_recv().is_ok() {}
+            }
         }
     }
 
@@ -324,7 +353,7 @@ impl SensorNet {
     /// Report a sampling gap when a tick took longer than the sampling period, i.e. when the
     /// snapshot did not cover its window. Returns whether a gap event was sent.
     pub fn emit_gap_if_overrun(&self, elapsed: Duration) -> bool {
-        if elapsed <= self.interval {
+        if elapsed <= self.period() {
             return false;
         }
         let event = NetEvent {
