@@ -2512,15 +2512,16 @@ fn runtime_egress_a_session_connection_becomes_a_row() {
     let (port, received, listener) = listener();
     let agent = shell(&dir, "claude");
     let sender = shell(&dir, "senderx");
-    // §6.7's dwell is five seconds: the agent has to outlive it before anything is sampled.
+    // §6.7's dwell is five seconds, and the agent is only observed on the process sensor's next
+    // poll: give both room, then hold the socket open well past a 250 ms sampler tick so a slow
+    // runner cannot open and close the connection while the session is still cold.
     let script = format!(
-        "sleep 6; {} -c \"{}\"; sleep 2",
-        sender.display(),
-        sender_script(port)
+        "sleep 8; {} -c \"exec 3<>/dev/tcp/127.0.0.1/{port}; head -c 20000 /dev/zero >&3; sleep 8\"; sleep 2",
+        sender.display()
     );
     let mut config = config(&dir, Vec::new());
     config.home = Some(home.clone());
-    config.run_for = Some(Duration::from_millis(15_000));
+    config.run_for = Some(Duration::from_millis(40_000));
     let runner = std::thread::spawn(move || run(&config));
     // The sensor seeds its table when it starts: an agent already running before that is a
     // baseline entry with no exec to store, so the agent starts after the daemon.
@@ -2533,7 +2534,7 @@ fn runtime_egress_a_session_connection_becomes_a_row() {
         .spawn()
         .expect("start the agent");
 
-    let deadline = Instant::now() + Duration::from_secs(14);
+    let deadline = Instant::now() + Duration::from_secs(38);
     let mut rows = Vec::new();
     while Instant::now() < deadline {
         rows = egress_rows(&dir);
