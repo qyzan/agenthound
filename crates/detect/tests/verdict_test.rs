@@ -206,3 +206,93 @@ fn verdict_merge_empty() {
     let merged = merge_verdicts(&[]);
     assert!(merged.is_empty());
 }
+
+/// T-263: two findings with no session never merge, even when both carry the `-` placeholder
+/// and fire within 90 s (detection-spec §6: a finding with no session is a card of its own).
+#[test]
+fn verdict_should_merge_sessionless_findings_never_merge() {
+    use detect::scoring::{Confidence, DedupeKey, Presentation};
+    let key_a = DedupeKey::new(
+        "AI-CRED-002",
+        "-",
+        vec!["~/.claude/.credentials.json".to_string()],
+    );
+    let key_b = DedupeKey::new("AI-REL-001", "-", vec!["relay.example.net".to_string()]);
+    let a = Verdict::new(
+        "AI-CRED-002",
+        82,
+        Confidence::Likely,
+        Presentation::Critical,
+        key_a,
+        1_000,
+    );
+    let b = Verdict::new(
+        "AI-REL-001",
+        90,
+        Confidence::Likely,
+        Presentation::Critical,
+        key_b,
+        2_000,
+    );
+    assert!(
+        !should_merge(&a, &b),
+        "two sessionless findings must not merge"
+    );
+    assert_eq!(merge_verdicts(&[a, b]).len(), 2);
+
+    // An empty session is no session too.
+    let key_c = DedupeKey::new("AI-CRED-002", "", vec![]);
+    let key_d = DedupeKey::new("AI-REL-001", "", vec![]);
+    let c = Verdict::new(
+        "AI-CRED-002",
+        82,
+        Confidence::Likely,
+        Presentation::Critical,
+        key_c,
+        1_000,
+    );
+    let d = Verdict::new(
+        "AI-REL-001",
+        90,
+        Confidence::Likely,
+        Presentation::Critical,
+        key_d,
+        2_000,
+    );
+    assert!(!should_merge(&c, &d));
+}
+
+/// T-263: the same real session within 90 s still merges; the same session past 90 s does not,
+/// and a sessionless finding never joins a session's card.
+#[test]
+fn verdict_should_merge_same_real_session_within_90s_only() {
+    use detect::scoring::{Confidence, DedupeKey, Presentation};
+    let mk = |rule: &str, session: &str, mono: u64| {
+        Verdict::new(
+            rule,
+            70,
+            Confidence::Likely,
+            Presentation::High,
+            DedupeKey::new(rule, session, vec![]),
+            mono,
+        )
+    };
+    let read = mk("AI-EXF-014", "4242", 1_000_000_000_000);
+    let relay = mk("AI-REL-001", "4242", 1_000_000_000_000 + 20_000_000_000);
+    assert!(
+        should_merge(&read, &relay),
+        "same session, 20 s apart, merges"
+    );
+
+    let late = mk("AI-REL-001", "4242", 1_000_000_000_000 + 95_000_000_000);
+    assert!(
+        !should_merge(&read, &late),
+        "same session, 95 s apart, is another episode"
+    );
+
+    let stranger = mk("AI-REL-001", "-", 1_000_000_000_000 + 20_000_000_000);
+    assert!(
+        !should_merge(&read, &stranger),
+        "a sessionless finding never joins a session"
+    );
+}

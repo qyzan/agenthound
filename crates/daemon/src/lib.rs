@@ -3611,22 +3611,41 @@ struct Merge {
     cards: Vec<Card>,
 }
 
+/// What a join hands back: the card's id, its evidence, rules and score, and whether the joining
+/// firing raised the card's band.
+struct Joined {
+    incident_id: String,
+    evidence: Vec<String>,
+    rules: Vec<String>,
+    score: i64,
+    raised: bool,
+}
+
 /// One spooled incident, with what made it.
 struct Card {
     incident_id: String,
     verdict: Verdict,
     rules: Vec<String>,
+    /// The highest band any firing on the card has reached (§6: a join that raises it pages).
+    band: Presentation,
+}
+
+/// §4's bands in order, so a join can tell whether it raised the card's band.
+fn band_rank(presentation: Presentation) -> u8 {
+    match presentation {
+        Presentation::Log => 0,
+        Presentation::Info => 1,
+        Presentation::High => 2,
+        Presentation::Critical => 3,
+    }
 }
 
 impl Merge {
-    /// The card this firing joins, as `(id, evidence, rules, score)`, or `None` when the firing is
-    /// a story of its own. Joining adds the rule and the evidence ids and raises the score; it
-    /// never touches the id, which is what the alert and the card are keyed on.
-    fn join(
-        &mut self,
-        verdict: &Verdict,
-        finding: &Finding,
-    ) -> Option<(String, Vec<String>, Vec<String>, i64)> {
+    /// The card this firing joins, as `(id, evidence, rules, score, raised)`, or `None` when the
+    /// firing is a story of its own. Joining adds the rule and the evidence ids and raises the
+    /// score; it never touches the id, which is what the alert and the card are keyed on. `raised`
+    /// is true when the firing is in a higher band than the card was (§6).
+    fn join(&mut self, verdict: &Verdict, finding: &Finding) -> Option<Joined> {
         // A card older than §2's episode gap can never merge again.
         self.cards.retain(|card| {
             verdict
@@ -3650,20 +3669,27 @@ impl Merge {
         if !card.rules.contains(&finding.rule) {
             card.rules.push(finding.rule.clone());
         }
-        Some((
-            card.incident_id.clone(),
-            card.verdict.evidence_ids.clone(),
-            card.rules.clone(),
-            i64::from(card.verdict.score),
-        ))
+        let raised = band_rank(verdict.presentation) > band_rank(card.band);
+        if raised {
+            card.band = verdict.presentation;
+        }
+        Some(Joined {
+            incident_id: card.incident_id.clone(),
+            evidence: card.verdict.evidence_ids.clone(),
+            rules: card.rules.clone(),
+            score: i64::from(card.verdict.score),
+            raised,
+        })
     }
 
     /// A card this run spooled: a related rule may still join it for the rest of the episode.
     fn start(&mut self, incident_id: String, verdict: Verdict, rule: String) {
+        let band = verdict.presentation;
         self.cards.push(Card {
             incident_id,
             verdict,
             rules: vec![rule],
+            band,
         });
     }
 }
@@ -4101,9 +4127,29 @@ fn detect_into(
         // grows its rules and evidence and nothing is spooled again — one story, one alert
         // (T-223).
         let verdict = verdict_of(&finding, detection.events(), gate.session);
-        if let Some((id, evidence, rules, score)) = gate.merge.join(&verdict, &finding) {
-            if let Err(error) = store.extend_incident(&id, &evidence, &rules, score) {
+        if let Some(joined) = gate.merge.join(&verdict, &finding) {
+            let id = joined.incident_id;
+            if let Err(error) =
+                store.extend_incident(&id, &joined.evidence, &joined.rules, joined.score)
+            {
                 log_warn!("incident {id} was not extended: {error}");
+            }
+            // §6: a joining D1/D2 firing, or one that raises the card's band, pages once more
+            // with the card's incident_id and a new alert_id. Any other join only adds evidence.
+            let pages_again = (finding.tier == "D1" || finding.tier == "D2" || joined.raised)
+                && pages(presentation)
+                && !allowlisted;
+            if pages_again {
+                let mut envelope = envelope_from(
+                    &finding,
+                    detection.events(),
+                    false,
+                    *state.default_privacy(),
+                );
+                envelope.incident_id = id;
+                if let Err(error) = delivery.manager.spool.enqueue(envelope) {
+                    log_warn!("spool rejected {}: {error}", finding.rule);
+                }
             }
             continue;
         }

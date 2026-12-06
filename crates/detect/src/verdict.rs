@@ -191,13 +191,20 @@ pub fn should_merge(a: &Verdict, b: &Verdict) -> bool {
     if a.episode_id.is_some() && a.episode_id == b.episode_id {
         return true;
     }
-    // Same session (via dedupe key) and within time proximity → merge
-    if a.dedupe_key.session_id == b.dedupe_key.session_id
-        && a.timestamp_mono.abs_diff(b.timestamp_mono) <= 90_000_000_000
-    {
-        return true;
+    // Same real session (via dedupe key) and within time proximity → merge. A finding with no
+    // session (`-` or empty) is a story of its own and never merges (detection-spec §6).
+    match (real_session(a), real_session(b)) {
+        (Some(x), Some(y)) => {
+            x == y && a.timestamp_mono.abs_diff(b.timestamp_mono) <= 90_000_000_000
+        }
+        _ => false,
     }
-    false
+}
+
+/// The session a verdict belongs to, or `None` when it has none (`-` or empty).
+fn real_session(verdict: &Verdict) -> Option<&str> {
+    let session = verdict.dedupe_key.session_id.as_str();
+    (!session.is_empty() && session != "-").then_some(session)
 }
 
 /// Merge a list of verdicts into consolidated verdicts.
