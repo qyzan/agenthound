@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use agenthound_core::ipc::{IpcConnection, Request, Response, Snooze, handle_request_with};
 
-use agenthound_core::settings::{Document, Preset, Privacy, Settings, Sink, config_path};
+use agenthound_core::settings::{Document, LogLevel, Preset, Privacy, Settings, Sink, config_path};
 use agenthound_core::{
     Event, EventKind, Fidelity, Incident, IpcServer, Proc, ProcAgent, Sensor, Status, Store,
     StoreError, Triage,
@@ -56,6 +56,75 @@ pub const RETRY_LADDER_MONO: [u64; 5] = [1_000, 5_000, 30_000, 120_000, 600_000]
 /// §8's dead-man switch beats once an hour; the run loop's wait is cut short to it so an idle
 /// install still pings with nothing else due.
 pub const HEARTBEAT_INTERVAL_MONO: u64 = 60 * 60 * 1000;
+
+/// `app.log_level` (T-235): the daemon's stderr threshold, as a rank so a comparison is one load.
+/// Info by default; the settings seed it at start and `settings.set` follows it.
+static LOG_LEVEL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(LOG_INFO);
+
+/// The two `log_level_` tests and the `settings.set` test that moves the threshold take turns:
+/// the level is process-wide, like the filter it feeds.
+#[cfg(test)]
+pub(crate) static LOG_LEVEL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+const LOG_ERROR: u8 = 0;
+const LOG_WARN: u8 = 1;
+const LOG_INFO: u8 = 2;
+const LOG_DEBUG: u8 = 3;
+const LOG_TRACE: u8 = 4;
+
+/// The rank `app.log_level` names. Anything above it is not written (T-235).
+fn log_rank(level: LogLevel) -> u8 {
+    match level {
+        LogLevel::Error => LOG_ERROR,
+        LogLevel::Warn => LOG_WARN,
+        LogLevel::Info => LOG_INFO,
+        LogLevel::Debug => LOG_DEBUG,
+        LogLevel::Trace => LOG_TRACE,
+    }
+}
+
+/// What the daemon currently writes: `settings.set app.log_level` and the run's first pass both
+/// land here, so a running daemon follows the setting like the cord and the profile do.
+pub fn set_log_level(level: LogLevel) {
+    LOG_LEVEL.store(log_rank(level), std::sync::atomic::Ordering::SeqCst);
+}
+
+/// One line, when the level in force allows it.
+///
+/// Split from stderr on purpose: the only way to test a filter is to read what it produced, so
+/// the tests give it a `Vec<u8>` and assert the bytes a user would see.
+pub(crate) fn log_to(
+    sink: &mut dyn std::io::Write,
+    level: LogLevel,
+    message: std::fmt::Arguments<'_>,
+) {
+    if log_rank(level) > LOG_LEVEL.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let _ = writeln!(sink, "agenthoundd: {message}");
+}
+
+macro_rules! log_warn {
+    ($($arg:tt)*) => {
+        crate::log_to(
+            &mut std::io::stderr(),
+            agenthound_core::settings::LogLevel::Warn,
+            format_args!($($arg)*),
+        )
+    };
+}
+
+macro_rules! log_info {
+    ($($arg:tt)*) => {
+        crate::log_to(
+            &mut std::io::stderr(),
+            agenthound_core::settings::LogLevel::Info,
+            format_args!($($arg)*),
+        )
+    };
+}
+
+pub(crate) use log_warn;
 
 /// One drain per 250 ms while a session is open (ARCHITECTURE §6.4's WARM row).
 const TICK: Duration = Duration::from_millis(250);
@@ -253,7 +322,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
                 });
             }
             Err(error) => {
-                eprintln!("agenthoundd: no ipc socket at {}: {error}", path.display());
+                log_warn!("no ipc socket at {}: {error}", path.display());
                 None
             }
         },
@@ -261,6 +330,9 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     };
 
     let settings = load_settings();
+    // T-235: `app.log_level` is the stderr threshold from here on, and `settings.set` moves it
+    // under a running daemon (api.rs).
+    set_log_level(settings.app.log_level);
     // T-190: ARCHITECTURE §8's retention runs first, before anything reads the store into memory,
     // and again when the earliest surviving row or incident falls due.
     let retention = retention_windows(&settings.storage.retention);
@@ -405,6 +477,13 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     if secrets_live {
         secrets.start();
     }
+    // T-235: the one line that says which depth profile this run is in, so the level filter has
+    // something a `debug`/`info` user can read and a `warn` user does not see.
+    log_info!(
+        "profile {} — {}",
+        profile_name(preset),
+        profile_sources(preset, capabilities).join("; ")
+    );
     let mut session_pids: Vec<u32> = Vec::new();
     let mut session = Session::default();
     // T-186: `(pid, start time)` of every process this run stored an exec for, so an exit is a
@@ -465,7 +544,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     let mut learn = Learning::since(match store.learn_since(api::unix_now()) {
         Ok(since) => u64::try_from(since).unwrap_or(0),
         Err(error) => {
-            eprintln!("agenthoundd: the learn window was not read: {error}");
+            log_warn!("the learn window was not read: {error}");
             u64::try_from(api::unix_now()).unwrap_or(0)
         }
     });
@@ -476,7 +555,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         if wanted != preset {
             apply_preset(wanted, &net, &mut net_live, &mut secrets, &mut secrets_live);
             preset = wanted;
-            eprintln!("agenthoundd: detect.preset is now {}", profile_name(preset));
+            log_info!("detect.preset is now {}", profile_name(preset));
         }
         let mut tick_rows: Vec<Value> = Vec::new();
         appended += drain_files(&file_rx, &store, &mut tick_rows, ipc.as_ref())?;
@@ -552,7 +631,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         );
         // §5: one "baseline ready" summary per family, the first tick after its window closes.
         for (family, summary) in learn.notices(u64::try_from(api::unix_now()).unwrap_or(0)) {
-            eprintln!("agenthoundd: baseline ready for {family}\n{summary}");
+            log_info!("baseline ready for {family}\n{summary}");
         }
         if let Some(server) = &ipc {
             let mut status = live_status(
@@ -611,7 +690,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             // burst. The next interval is counted from this attempt either way.
             delivery.manager.spool.record_heartbeat_at(elapsed);
             if let Err(status) = alert::send_heartbeat(&url, secret.as_deref()) {
-                eprintln!("agenthoundd: the heartbeat did not reach {url}: {status:?}");
+                log_warn!("the heartbeat did not reach {url}: {status:?}");
             }
         }
 
@@ -763,15 +842,17 @@ fn prune_retention(store: &Store, retention: &BTreeMap<String, i64>) -> Option<i
     match store.prune_at_unix(api::unix_now(), retention) {
         Ok(report) => {
             if report.rows() > 0 {
-                eprintln!(
-                    "agenthoundd: retention removed {} rows, {} incidents and {} triage entries",
-                    report.events, report.incidents, report.triage
+                log_info!(
+                    "retention removed {} rows, {} incidents and {} triage entries",
+                    report.events,
+                    report.incidents,
+                    report.triage
                 );
             }
             report.next_due
         }
         Err(error) => {
-            eprintln!("agenthoundd: retention did not run: {error}");
+            log_warn!("retention did not run: {error}");
             None
         }
     }
@@ -2479,8 +2560,8 @@ fn plant_canaries(settings: &Settings, home: &Path, base: &Path) -> Canaries {
     });
     // `run()` set umask 077 before this: the registry and the decoy are the owner's only.
     if let Err(error) = std::fs::write(&registry_path, document.to_string()) {
-        eprintln!(
-            "agenthoundd: canary registry at {} was not written: {error}",
+        log_warn!(
+            "canary registry at {} was not written: {error}",
             registry_path.display()
         );
     }
@@ -2495,8 +2576,8 @@ fn plant_canaries(settings: &Settings, home: &Path, base: &Path) -> Canaries {
     if !missing.is_empty()
         && let Err(error) = std::fs::write(&decoy_path, format!("{planted}{missing}"))
     {
-        eprintln!(
-            "agenthoundd: canary decoy at {} was not planted: {error}",
+        log_warn!(
+            "canary decoy at {} was not planted: {error}",
             decoy_path.display()
         );
     }
@@ -2874,7 +2955,7 @@ fn serve_connections(
             Err(agenthound_core::IpcError::NotOwner) => continue,
             Ok(None) => break,
             Err(error) => {
-                eprintln!("agenthoundd: cannot accept on the ipc socket: {error}");
+                log_warn!("cannot accept on the ipc socket: {error}");
                 break;
             }
         }
@@ -3692,7 +3773,7 @@ fn detect_into(
         let verdict = verdict_of(&finding, detection.events(), gate.session);
         if let Some((id, evidence, rules, score)) = gate.merge.join(&verdict, &finding) {
             if let Err(error) = store.extend_incident(&id, &evidence, &rules, score) {
-                eprintln!("agenthoundd: incident {id} was not extended: {error}");
+                log_warn!("incident {id} was not extended: {error}");
             }
             continue;
         }
@@ -3706,7 +3787,7 @@ fn detect_into(
         let triage = match store.triage(&incident_id) {
             Ok(triage) => triage.unwrap_or_default(),
             Err(error) => {
-                eprintln!("agenthoundd: triage for {incident_id} was not read: {error}");
+                log_warn!("triage for {incident_id} was not read: {error}");
                 Triage::default()
             }
         };
@@ -3726,7 +3807,7 @@ fn detect_into(
                 *state.default_privacy(),
             );
             if let Err(error) = delivery.manager.spool.enqueue(envelope) {
-                eprintln!("agenthoundd: spool rejected {}: {error}", finding.rule);
+                log_warn!("spool rejected {}: {error}", finding.rule);
                 alerted.insert(incident_id);
                 continue;
             }
@@ -3744,7 +3825,7 @@ fn detect_into(
             rules: vec![finding.rule.clone()],
         };
         if let Err(error) = store.record_incident(&incident) {
-            eprintln!("agenthoundd: incident {incident_id} was not stored: {error}");
+            log_warn!("incident {incident_id} was not stored: {error}");
         }
         // §6: this card stays open for the rest of its episode, so a related rule can join it.
         gate.merge
@@ -4336,6 +4417,87 @@ mod tests {
     use super::*;
     use agenthound_core::ipc::Methods;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    /// T-235: `app.log_level` is a threshold on what reaches stderr — read as the bytes a user
+    /// would see, through the same function every daemon line goes through.
+    #[test]
+    fn log_level_warn_hides_info_lines() {
+        let _guard = LOG_LEVEL_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut out: Vec<u8> = Vec::new();
+        set_log_level(LogLevel::Info);
+        log_to(
+            &mut out,
+            LogLevel::Info,
+            format_args!("profile balanced — process: procfs poll"),
+        );
+        log_to(
+            &mut out,
+            LogLevel::Warn,
+            format_args!("the learn window was not read: denied"),
+        );
+        set_log_level(LogLevel::Warn);
+        log_to(
+            &mut out,
+            LogLevel::Info,
+            format_args!("detect.preset is now quiet"),
+        );
+        log_to(
+            &mut out,
+            LogLevel::Warn,
+            format_args!("the spool rejected AI-REM-011: revoked"),
+        );
+        set_log_level(LogLevel::default());
+        let text = String::from_utf8(out).expect("stderr is text");
+        assert!(
+            text.contains("agenthoundd: profile balanced — process: procfs poll"),
+            "info is written at the default level: {text:?}"
+        );
+        assert!(
+            text.contains("agenthoundd: the learn window was not read: denied"),
+            "a warning is written at info: {text:?}"
+        );
+        assert!(
+            !text.contains("detect.preset is now quiet"),
+            "warn hides info lines: {text:?}"
+        );
+        assert!(
+            text.contains("agenthoundd: the spool rejected AI-REM-011: revoked"),
+            "and keeps the warnings: {text:?}"
+        );
+    }
+
+    /// T-235, the other end: `error` hides the warnings and keeps the errors, so the threshold is
+    /// a floor rather than a switch that silences everything below `debug`.
+    #[test]
+    fn log_level_error_keeps_errors_and_hides_warnings() {
+        let _guard = LOG_LEVEL_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut out: Vec<u8> = Vec::new();
+        set_log_level(LogLevel::Error);
+        log_to(
+            &mut out,
+            LogLevel::Warn,
+            format_args!("retention did not run: busy"),
+        );
+        log_to(
+            &mut out,
+            LogLevel::Error,
+            format_args!("the store could not be opened"),
+        );
+        set_log_level(LogLevel::default());
+        let text = String::from_utf8(out).expect("stderr is text");
+        assert!(
+            !text.contains("retention did not run"),
+            "error hides warnings: {text:?}"
+        );
+        assert!(
+            text.contains("agenthoundd: the store could not be opened"),
+            "and keeps errors: {text:?}"
+        );
+    }
 
     /// T-145: `mono` has to keep rising across a daemon restart. A boot clock already past the
     /// stored head needs no help; a machine that rebooted does.

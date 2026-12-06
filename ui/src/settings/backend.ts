@@ -2,7 +2,7 @@
 // plus the two actions §3 lists as actions rather than keys. The default implementation is the
 // real socket; a test supplies its own.
 
-import { daemonRequest, openConfigFile } from "../ipc_client";
+import { applyAutostart, daemonRequest, openConfigFile } from "../ipc_client";
 import type { Source } from "./schema";
 
 export interface SettingsSnapshot {
@@ -53,6 +53,11 @@ export const ipcSettings: SettingsBackend = {
     },
     async set(path, value) {
         await daemonRequest("settings.set", { path, value });
+        // T-235: the login entry lives in the session's config home, not the daemon's store, so
+        // the key that names it is applied by the shell once the daemon has accepted the value.
+        if (path === "app.autostart") {
+            await applyAutostart(value === true);
+        }
     },
     async reset() {
         await daemonRequest("settings.reset");

@@ -43,6 +43,16 @@ export async function startMonitoring(): Promise<DaemonState> {
 }
 
 /**
+ * `app.autostart` (`docs/desktop.md` §3): the shell writes or removes the session's login entry
+ * (`$XDG_CONFIG_HOME/autostart/agenthound.desktop`), because only the shell knows which binary a
+ * session should run. Outside the shell nothing is installed, like the tray.
+ */
+export async function applyAutostart(enabled: boolean): Promise<void> {
+    if (!inShell()) return;
+    await invoke("apply_autostart", { enabled });
+}
+
+/**
  * *Open in editor* (`docs/desktop.md` §3, `ARCHITECTURE.md` §11.4): the shell opens
  * `app.config_path` with the desktop's own handler. Never a daemon method — the daemon has no
  * window — and a plain browser has nothing to open with, so there it is a no-op like the tray.

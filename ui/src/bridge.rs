@@ -135,6 +135,61 @@ pub fn open_config_with(path: &str, program: &str) -> Result<(), String> {
         .map_err(|error| format!("cannot run {program}: {error}"))
 }
 
+/// `$XDG_CONFIG_HOME/autostart` — where a freedesktop session looks for login entries — with
+/// `~/.config/autostart` when the variable is unset (T-235).
+pub fn autostart_dir() -> PathBuf {
+    match std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
+        Some(config) => PathBuf::from(config),
+        None => std::env::var_os("HOME")
+            .filter(|value| !value.is_empty())
+            .map(|home| PathBuf::from(home).join(".config"))
+            .unwrap_or_else(std::env::temp_dir),
+    }
+    .join("autostart")
+}
+
+/// The entry `app.autostart` installs.
+pub fn autostart_entry() -> PathBuf {
+    autostart_dir().join("agenthound.desktop")
+}
+
+/// What the session runs: this shell. The entry is the app's own, so it names the binary that
+/// wrote it rather than whatever `PATH` finds later.
+pub fn autostart_exec() -> String {
+    std::env::current_exe()
+        .map(|exe| exe.display().to_string())
+        .unwrap_or_else(|_| "agenthound".to_string())
+}
+
+/// The `.desktop` body (freedesktop *Desktop Entry*): the session's login list needs the type,
+/// the name and the command; the last line tells GNOME-family sessions it is wanted.
+fn desktop_entry(exec: &str) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nVersion=1.0\nName=AgentHound\n\
+         Comment=AI agent monitor\nExec={exec}\nTerminal=false\n\
+         X-GNOME-Autostart-enabled=true\n"
+    )
+}
+
+/// `app.autostart` (T-235): write the login entry, or remove it. `enabled = false` on a machine
+/// that never had one is not an error — the entry is absent either way, which is what was asked.
+pub fn apply_autostart(enabled: bool, exec: &str) -> Result<PathBuf, String> {
+    let path = autostart_entry();
+    if !enabled {
+        return match std::fs::remove_file(&path) {
+            Ok(()) => Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(path),
+            Err(error) => Err(format!("{}: {error}", path.display())),
+        };
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    }
+    std::fs::write(&path, desktop_entry(exec))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(path)
+}
+
 /// The same round trip with the method's arguments (`settings.set`'s `path`/`value`,
 /// `sinks.test`'s `index`, an incident `id`). `daemon_request` forwards what the window sent
 /// instead of dropping it (T-147).
@@ -145,6 +200,10 @@ pub fn request_with_args(method: &str, args: Value) -> Result<Value, ClientError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `apply_autostart` reads `$XDG_CONFIG_HOME`, so the tests that point it at a fake home take
+    /// turns.
+    static AUTOSTART_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// §8's *Start monitoring* has to find the daemon without a PATH lookup when the app ships it
     /// beside the shell: that is the only location the bundle guarantees.
@@ -159,6 +218,67 @@ mod tests {
         assert_eq!(sibling_daemon(&dir), Some(binary.clone()));
         let _ = std::fs::remove_file(&binary);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// T-235: `app.autostart` is a file in the session's login list, and turning it off takes the
+    /// entry away again — read from the fake `$XDG_CONFIG_HOME` the test points the shell at.
+    #[test]
+    fn autostart_on_writes_the_entry_and_off_removes_it() {
+        let _guard = AUTOSTART_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let home = std::env::temp_dir().join(format!(
+            "ah-ui-autostart-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|ago| ago.subsec_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&home).expect("fake home");
+        // SAFETY: `AUTOSTART_ENV_LOCK` keeps the environment-changing tests apart, and both save
+        // the previous value and put it back before they let go of the lock.
+        let saved = std::env::var_os("XDG_CONFIG_HOME");
+        unsafe { std::env::set_var("XDG_CONFIG_HOME", &home) };
+        let entry = home.join("autostart").join("agenthound.desktop");
+        assert_eq!(
+            autostart_entry(),
+            entry,
+            "the entry sits in the fake config home"
+        );
+        assert!(
+            !entry.exists(),
+            "nothing is installed until the key says so"
+        );
+
+        apply_autostart(true, "/opt/agenthound/bin/agenthound").expect("the entry is written");
+        let body = std::fs::read_to_string(&entry).expect("the entry is a file");
+        assert!(body.starts_with("[Desktop Entry]\n"), "{body:?}");
+        assert!(
+            body.contains("Exec=/opt/agenthound/bin/agenthound\n"),
+            "{body:?}"
+        );
+        assert!(
+            body.contains("Type=Application"),
+            "a session needs the type: {body:?}"
+        );
+        assert!(
+            autostart_dir().starts_with(&home),
+            "the directory is the fake one"
+        );
+
+        apply_autostart(false, "/opt/agenthound/bin/agenthound").expect("the entry is removed");
+        assert!(!entry.exists(), "off takes the entry away");
+        apply_autostart(false, "/opt/agenthound/bin/agenthound")
+            .expect("removing an absent entry is not an error");
+
+        unsafe {
+            match saved {
+                Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+                None => std::env::remove_var("XDG_CONFIG_HOME"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// ARCHITECTURE §11.4: *Open in editor* hands the absolute config path to the desktop's

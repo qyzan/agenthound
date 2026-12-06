@@ -33,6 +33,14 @@ fn open_config(path: String) -> Result<(), String> {
     bridge::open_config(&path)
 }
 
+/// `app.autostart` (T-235): the login entry is the shell's, because only the shell knows which
+/// binary the session should run.
+#[tauri::command]
+fn apply_autostart(enabled: bool) -> Result<String, String> {
+    bridge::apply_autostart(enabled, &bridge::autostart_exec())
+        .map(|path| path.display().to_string())
+}
+
 /// §5's methods take arguments (`settings.set`, `sinks.test`, `incident.ack`, …); the window
 /// sends them, and this passes them through unchanged (T-147).
 #[tauri::command]
@@ -175,6 +183,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            apply_autostart,
             daemon_status,
             daemon_request,
             focus_window,

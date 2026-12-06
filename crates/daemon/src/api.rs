@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use agenthound_core::ipc::Methods;
-use agenthound_core::settings::{Document, Preset, Scope, Settings, Sink, config_path};
+use agenthound_core::settings::{Document, LogLevel, Preset, Scope, Settings, Sink, config_path};
 use agenthound_core::{
     AllowEntry, Event, EventKind, Fidelity, Sensor, SnoozeEntry, Status, Store, Triage,
 };
@@ -83,7 +83,7 @@ impl OpenIncidents {
         let stored = match store.incidents() {
             Ok(stored) => stored,
             Err(error) => {
-                eprintln!("agenthoundd: incidents were not read for the verdict: {error}");
+                crate::log_warn!("incidents were not read for the verdict: {error}");
                 return Self { entries };
             }
         };
@@ -95,10 +95,7 @@ impl OpenIncidents {
             let triage = match store.triage(&incident.incident_id) {
                 Ok(triage) => triage.unwrap_or_default(),
                 Err(error) => {
-                    eprintln!(
-                        "agenthoundd: triage for {} was not read: {error}",
-                        incident.incident_id
-                    );
+                    crate::log_warn!("triage for {} was not read: {error}", incident.incident_id);
                     continue;
                 }
             };
@@ -199,7 +196,7 @@ impl ApiState {
     pub fn load_allowlist(&self, store: &Store) {
         match store.live_allowlist() {
             Ok(entries) => *self.allow() = entries,
-            Err(error) => eprintln!("agenthoundd: the allowlist was not read: {error}"),
+            Err(error) => crate::log_warn!("the allowlist was not read: {error}"),
         }
     }
 
@@ -246,7 +243,7 @@ impl ApiState {
     pub fn load_snoozes(&self, store: &Store) {
         match store.snoozes() {
             Ok(entries) => *self.snooze() = entries,
-            Err(error) => eprintln!("agenthoundd: the snoozes were not read: {error}"),
+            Err(error) => crate::log_warn!("the snoozes were not read: {error}"),
         }
     }
 
@@ -736,7 +733,7 @@ impl Api<'_> {
         let _ = audit.set_extra("reason", json!(entry.reason));
         let _ = audit.set_extra("who", json!(entry.who));
         if let Err(error) = self.store.append(&audit) {
-            eprintln!("agenthoundd: the allowlist add was not audited: {error}");
+            crate::log_warn!("the allowlist add was not audited: {error}");
         }
         self.state.add_allow(entry.clone());
         Ok(json!({ "entry": entry_json(&entry) }))
@@ -1291,6 +1288,8 @@ impl Api<'_> {
             // T-230: so does the depth profile — ADR-0014 rule 4 applies it on change, and the
             // sources it can switch are stopped and started in place by the run loop.
             self.state.set_preset(effective.detect.preset);
+            // T-235: the stderr threshold follows the same write, so a running daemon obeys it.
+            crate::set_log_level(effective.app.log_level);
         }
         Ok(json!({ "path": path.display().to_string(), "key": key }))
     }
@@ -1305,6 +1304,8 @@ impl Api<'_> {
         }
         // T-230: the document is gone, so the profile returns to its default like every other key.
         self.state.set_preset(Preset::default());
+        // T-235: and so does the log level (`info`).
+        crate::set_log_level(LogLevel::default());
         Ok(json!({ "reset": true, "path": path.display().to_string(), "existed": existed }))
     }
 
