@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 /// after the daemon has settled.
 const SAMPLE_EVERY: Duration = Duration::from_millis(200);
 const WARM_UP: Duration = Duration::from_secs(10);
-const WINDOW: Duration = Duration::from_secs(20);
+const WINDOW: Duration = Duration::from_secs(60);
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 const MIN_SAMPLES: usize = 20;
 /// ARCHITECTURE §6.9, IDLE column.
@@ -33,7 +33,7 @@ const MAX_CPU_PCT: f64 = 0.1;
 const MAX_WAKEUPS_PER_S: f64 = 0.2;
 const MAX_DISK_MB_PER_H: f64 = 1.0;
 /// The child has to outlive warm-up + window with room to spare.
-const RUN_MS: &str = "60000";
+const RUN_MS: &str = "100000";
 /// A watcher may cost an empty home and a real one differently by at most this much (T-185).
 const MAX_HOME_DELTA_PER_S: f64 = 0.1;
 
@@ -74,7 +74,11 @@ fn run_install(dir: &Path, label: &str, home: &Path) -> Measurement {
     let log_path = dir.join(format!("{label}.stderr"));
     let log = fs::File::create(&log_path).expect("stderr file");
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_agenthoundd"))
+    // T-269: run the daemon where no agent is visible (a fresh pid, mount and user namespace),
+    // so a live Claude Code or Freebuff on this host cannot warm the loop being measured.
+    let mut child = Command::new(ISOLATION[0])
+        .args(&ISOLATION[1..])
+        .arg(env!("CARGO_BIN_EXE_agenthoundd"))
         .env("AGENTHOUNDD_SOCKET", &socket)
         // Outlive the measurement window; the skeleton's default is 2 s.
         .env("AGENTHOUNDD_RUN_MS", RUN_MS)
@@ -83,7 +87,18 @@ fn run_install(dir: &Path, label: &str, home: &Path) -> Measurement {
         .stderr(Stdio::from(log))
         .spawn()
         .expect("failed to spawn agenthoundd");
-    let pid = child.id();
+    // The child is `unshare`; the daemon is its child, so measure that pid.
+    let pid = match daemon_pid(child.id(), READY_TIMEOUT) {
+        Some(pid) => pid,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "{label}: no daemon process under unshare pid {}",
+                child.id()
+            );
+        }
+    };
     println!(
         "idle_budget: {label} daemon pid={pid} home={} socket={}",
         home.display(),
@@ -99,8 +114,9 @@ fn run_install(dir: &Path, label: &str, home: &Path) -> Measurement {
         );
     }
 
-    let measured = measure(&mut child, WARM_UP, WINDOW);
+    let measured = measure(&mut child, pid, WARM_UP, WINDOW);
     let stderr_text = fs::read_to_string(&log_path).unwrap_or_default();
+    kill_daemon(pid);
     let _ = child.kill();
     let _ = child.wait();
 
@@ -121,6 +137,47 @@ fn run_install(dir: &Path, label: &str, home: &Path) -> Measurement {
         busiest_threads(&measured),
     );
     measured
+}
+
+/// The sandbox the measured daemon runs in: a new pid, mount and user namespace (`/proc` is
+/// remounted, so no host agent process is visible to it). Same prefix as `e2e.rs`.
+const ISOLATION: &[&str] = &[
+    "unshare",
+    "-r",
+    "-p",
+    "-f",
+    "--mount-proc",
+    "setpriv",
+    "--bounding-set",
+    "-net_admin,-sys_admin",
+    "--",
+];
+
+/// The daemon is the child of `unshare`: wait (bounded) for it to appear in `/proc`.
+fn daemon_pid(unshare_pid: u32, timeout: Duration) -> Option<u32> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let children =
+            fs::read_to_string(format!("/proc/{unshare_pid}/task/{unshare_pid}/children"))
+                .unwrap_or_default();
+        if let Some(pid) = children
+            .split_whitespace()
+            .find_map(|p| p.parse::<u32>().ok())
+        {
+            return Some(pid);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Killing `unshare` does not necessarily reach the daemon inside it, so kill the pid directly.
+fn kill_daemon(pid: u32) {
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGKILL);
+    }
 }
 
 /// The threads that spent the wakeups, busiest first, for a red budget's message.
@@ -219,7 +276,13 @@ fn idle_budget_fails_when_the_process_dies_early() {
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn a short-lived process");
-    let measured = measure(&mut dying, Duration::ZERO, Duration::from_secs(1));
+    let dying_pid = dying.id();
+    let measured = measure(
+        &mut dying,
+        dying_pid,
+        Duration::ZERO,
+        Duration::from_secs(1),
+    );
     let error = measured.expect_err("a process that exits mid-window must fail the measurement");
     assert!(
         error.contains("exited"),
@@ -251,8 +314,12 @@ fn wait_until_ready(child: &mut Child, socket: &Path, timeout: Duration) -> Resu
 
 /// Warm up for `warm_up`, then measure for `window`: RSS high-water mark, CPU from the process's
 /// own tick counters, wakeups from every thread's context switches, and data-dir growth.
-fn measure(child: &mut Child, warm_up: Duration, window: Duration) -> Result<Measurement, String> {
-    let pid = child.id();
+fn measure(
+    child: &mut Child,
+    pid: u32,
+    warm_up: Duration,
+    window: Duration,
+) -> Result<Measurement, String> {
     let warm = Instant::now();
     while warm.elapsed() < warm_up {
         ensure_alive(child, warm.elapsed(), "warm-up")?;

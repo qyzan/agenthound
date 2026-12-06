@@ -9,7 +9,7 @@
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-269 | NEW-30: the IDLE gate measures 60 s and names the thread behind extra wakeups; budget unchanged | S | next |
+| T-270 | Spec card: WARM back-off and the "WARM, agent quiet" budget column | S | next |
 
 ## Next
 
@@ -24,10 +24,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-269 | the IDLE gate measures 60 s where no agent is visible (`unshare` + setpriv prefix); the real-home wakeups are one non-main thread, 0.183/s on both homes; budget unchanged | 2026-12-06 |
 | T-268 | the probe proves the proc connector with a `/bin/true` self-test, else polls and Doctor names why; `process.silent` gap; the sensor never drains a connector the probe rejected; the poll is seeded before the baseline agent read and baseline agents are sampled; session e2e tests run in their own namespace | 2026-12-06 |
 | T-267 | workspace tests are deterministic on a host with an agent: inv_001/inv_003 share the upload lock (a host-wide npm install added +15), the idle-loop wake test re-runs itself where no agent is visible, ui env tests share one lock; `runtime_egress_` under no-agent.sh is a filed finding | 2026-12-06 |
 | T-266 | ipc_* tests seed their telemetry change through the config sensor (baseline file, then the change), so both pass on any date; the stored-row seed never reached detection | 2026-12-06 |
-| T-265 | allowlist row and its allowlist.add event are written in one store transaction (§6.1 sentence restored); a forced event failure leaves neither | 2026-12-06 |
 
 ## Facts a resuming agent needs
 
