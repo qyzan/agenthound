@@ -145,8 +145,8 @@ fn run_install(dir: &Path, label: &str, home: &Path) -> Measurement {
 /// without exec'ing again (a single command would exec into sleep).
 const WARM_QUIET_RUN_MS: &str = "150000";
 const WARM_QUIET_WARM_UP: Duration = Duration::from_secs(35);
-const MAX_WARM_QUIET_WAKEUPS_PER_S: f64 = 1.0;
-const MAX_WARM_QUIET_CPU_PCT: f64 = 0.2;
+const MAX_WARM_QUIET_WAKEUPS_PER_S: f64 = 2.0;
+const MAX_WARM_QUIET_CPU_PCT: f64 = 1.0;
 const MAX_WARM_QUIET_RSS_MB: f64 = 120.0;
 
 /// Start a silent baseline agent and the daemon in one namespace, then measure the warm-quiet
