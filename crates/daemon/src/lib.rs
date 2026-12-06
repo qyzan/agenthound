@@ -11,6 +11,7 @@
 //! idle-budget test (T-112) and is the only way the process exits on its own.
 
 mod api;
+pub mod wrapper;
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
@@ -495,7 +496,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     let agent_families = agent_families();
     let agent_binaries: HashSet<String> = agent_families.keys().cloned().collect();
     // T-187: an agent that was already running is past its dwell, not invisible.
-    note_baseline_agents(&mut session, &agent_binaries);
+    note_baseline_agents(&mut session, &agent_binaries, &agent_families);
     // An overrunning sample is a coverage gap, not a quiet success (ARCHITECTURE §6.4).
     let mut gaps: Vec<String> = Vec::new();
 
@@ -625,6 +626,10 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         }
         // §6.4: the sampler walks a session's pids, and nothing while the session is closed.
         let warm = session.is_warm(Instant::now());
+        // ADR-0012 §2: one list for the Agents screen — the wrapper's claims plus the sessions a
+        // sensor opened. Published every tick so a closed session leaves the list with the loop,
+        // and never stored: a pid is not a fact that outlives its process.
+        api_state.set_sensor_sessions(session.live_agents());
         process.set_warm(warm);
         let sampling = if warm {
             session_pids.clone()
@@ -906,11 +911,21 @@ fn agent_families() -> BTreeMap<String, String> {
 /// started before this run — so the baseline scan opens its session instead of treating it as
 /// "no news". Without this, an agent that was already up never had a session and its children
 /// were never recorded.
-fn note_baseline_agents(session: &mut Session, agent_binaries: &HashSet<String>) {
+fn note_baseline_agents(
+    session: &mut Session,
+    agent_binaries: &HashSet<String>,
+    agent_families: &BTreeMap<String, String>,
+) {
     let now = Instant::now();
     for info in sensors::read_proc_table() {
         if agent_binaries.contains(&info.comm) {
             session.note_agent(info.pid, now - WARM_DWELL);
+            // ADR-0012 §2: a `direct` session row names its family, but this is a starting state,
+            // not an exec: it must not make every descendant of the agent inherit a family that
+            // no exec event ever established.
+            if let Some(family) = agent_families.get(&info.comm) {
+                session.note_starting_family(info.pid, family.clone());
+            }
         }
     }
 }
@@ -964,6 +979,10 @@ struct Session {
     /// `pid → family` for the processes whose line resolves to an agent (T-200): the rule's
     /// registry names the agent's own exec, and everything it starts inherits it.
     families: BTreeMap<u32, String>,
+    /// `pid → family` for an agent that was already running when this loop started (ADR-0012 §2).
+    /// Kept apart from `families` on purpose: no exec established the attribution, so it labels a
+    /// session row and is never inherited by a child.
+    starting_families: BTreeMap<u32, String>,
     /// `pid → install` for the package managers that started an install (T-207): the tracked
     /// tree of a postinstall is that pid's descendants.
     installs: BTreeMap<u32, Install>,
@@ -996,6 +1015,7 @@ impl Session {
 
     fn note_exit(&mut self, pid: u32) {
         self.agents.remove(&pid);
+        self.starting_families.remove(&pid);
         self.installs.remove(&pid);
         // T-187: an agent that exits inside its dwell takes its first seconds with it.
         self.held.retain(|held| held.agent != pid);
@@ -1045,12 +1065,37 @@ impl Session {
     }
 
     /// T-200: the family `pid` belongs to, from its own exec or an ancestor's.
+    fn note_starting_family(&mut self, pid: u32, family: String) {
+        self.starting_families.insert(pid, family);
+    }
+
     fn note_family(&mut self, pid: u32, family: String) {
         self.families.insert(pid, family);
     }
 
     /// The family the process behind `ppid` carries, walking up at most `LINEAGE_HOPS` edges —
     /// a descendant of an agent carries its family, a stranger's carries none.
+    /// ADR-0012 §2: the agents this loop has open right now, as `sessions.list` shows the ones a
+    /// sensor found — the mode there is `direct`, because no wrapper claimed them.
+    fn live_agents(&self) -> Vec<(u32, String, i64)> {
+        let now = Instant::now();
+        self.agents
+            .iter()
+            .map(|(pid, first)| {
+                let since = now.saturating_duration_since(*first).as_secs();
+                (
+                    *pid,
+                    self.families
+                        .get(pid)
+                        .or_else(|| self.starting_families.get(pid))
+                        .cloned()
+                        .unwrap_or_default(),
+                    api::unix_now().saturating_sub(i64::try_from(since).unwrap_or(0)),
+                )
+            })
+            .collect()
+    }
+
     fn family_of(&self, ppid: u32) -> Option<String> {
         let mut cursor = Some(ppid);
         for _ in 0..LINEAGE_HOPS {
@@ -1600,7 +1645,7 @@ mod idle_gating_tests {
         // Let the agent fork its first child, so the baseline really contains both.
         std::thread::sleep(Duration::from_millis(300));
         let mut session = Session::default();
-        note_baseline_agents(&mut session, &agents);
+        note_baseline_agents(&mut session, &agents, &BTreeMap::new());
         assert!(
             session.is_warm(Instant::now()),
             "an agent that was already running opens the session at start"
@@ -4430,6 +4475,16 @@ fn settings_files(home: &Path) -> Vec<PathBuf> {
     }
 
     files
+}
+
+/// Where this process's daemon should have bound its socket: `$AGENTHOUNDD_SOCKET`, else
+/// `$XDG_RUNTIME_DIR/agenthound/daemon.sock`, else the temp dir. The CLI's `run` and `wrapper`
+/// commands ask for the same path the daemon uses, so the two cannot disagree.
+pub fn socket_path() -> PathBuf {
+    std::env::var_os("AGENTHOUNDD_SOCKET")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(default_socket_path)
 }
 
 /// `$XDG_RUNTIME_DIR/agenthound/daemon.sock`, else the temp dir.

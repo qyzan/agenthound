@@ -57,9 +57,12 @@ At minimum `run`:
 2. **Resolves the real binary, not the shim.** The shim directory of §3 is removed from the PATH
    used for the lookup, so `claude` under the wrapper resolves to the agent and not to the shim that
    launched `run`. If no binary is found it exits 127 with the name it looked for.
-3. **Announces the session**: `session.open { pid, family, argv0 }` after the child is spawned, with
-   the child's pid, the family the registry gives that binary (`claude-code`, `codex`, or the basename
-   when the registry does not know it), and `argv0`. The daemon answers `{ id }`.
+3. **Mints the session id, then announces the session**: the id has to be in the child's environment
+   from its first instruction, so the wrapper (not the daemon) mints it — `wrapped-<own pid>-<nanos>`
+   — spawns the child with it, and only then calls `session.open { id, pid, family, argv0 }` with the
+   child's pid, the family the registry gives that binary (`claude-code`, `codex`, or the basename
+   when the registry does not know it), and `argv0`. The daemon stores that id, so the row and the
+   process name the same thing from the first second.
 4. **Marks the environment of the child only**: `AGENTHOUND_SESSION=<id>` and `AGENTHOUND_WRAPPER=1`,
    added to the inherited environment. Descendants inherit them, so the process sensor's rows and
    the session line up without any new rule input: rules never read either variable (ADR-0002,
@@ -67,9 +70,10 @@ At minimum `run`:
 5. **Passes the terminal through untouched**: stdin, stdout, stderr, the working directory, the
    environment, and `SIGINT`/`SIGTERM`/`SIGHUP` forwarded to the child. It prints nothing of its own
    on success — no banner, no prompt, no colour.
-6. **Closes what it opened**: `session.close { id }` when the child exits, including when `run` is
-   interrupted. If the daemon is gone by then the call is skipped, not retried and not logged to the
-   terminal.
+6. **Closes what it opened**: `session.close { id }` when the child exits. If `run` itself is killed
+   first the call never happens — which is why the daemon also drops a claimed row whose pid is gone
+   (§2), so an interrupted launch leaves nothing behind either way. If the daemon is gone by the time
+   `run` closes, the call is skipped, not retried and not logged to the terminal.
 7. **Mirrors the exit status**: the child's code, or `128 + signal` when it died of a signal.
 
 What `proxied` means **today**: *this session was launched by agenthound, so it is attributed and
@@ -87,7 +91,7 @@ Two new method groups, no new stored state:
 
 | Method | Args → answer | What it does |
 |---|---|---|
-| `session.open` | `{ pid, family, argv0 }` → `{ id }` | one row, `mode: "proxied"`, `source: "wrapper"` |
+| `session.open` | `{ id, pid, family, argv0 }` → `{ id }` | one row, `mode: "proxied"`, `source: "wrapper"`; the id the wrapper minted is stored as given |
 | `session.close` | `{ id }` → `{ closed: true }` | idempotent; an unknown id answers `closed: false` |
 | `sessions.list` | `{}` → `[{ id, pid, family, argv0, started_at, mode, source }]` | the rows this daemon holds now |
 | `wrapper.status` | `{}` → `{ installed, shell, files: [{ path, sha256_before }], shim_dir, families }` | reads the shell files, never writes |
@@ -99,7 +103,8 @@ Two new method groups, no new stored state:
 "sensor"`). The daemon's existing `Session` already has the pid and the family; the wrapper rows add
 the id and the claim.
 
-The claim is **runtime state**, on purpose. It lives in `ApiState` beside the other run facts and is
+A claimed row whose pid no longer exists is dropped when the list is read, so a `run` that died
+without closing leaves no row. The claim is **runtime state**, on purpose. It lives in `ApiState` beside the other run facts and is
 not written to the store: after a daemon restart an in-flight wrapped session shows `direct` until
 the user launches it again. Writing it down would mean a table of pids that outlives the processes
 they name, and a stale `proxied` is a lie in the one place the user checks whether they are

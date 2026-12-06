@@ -628,6 +628,7 @@ dependencies = [
  "core",
  "daemon",
  "inventory",
+ "serde_json",
 ]
 
 [[package]]

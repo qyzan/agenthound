@@ -177,6 +177,27 @@ pub struct ApiState {
     /// The rule bundle this run loaded (T-232): its source and date, or the refusal that made it
     /// keep the last good one. Set once at start and read by `status.get` and `doctor.report`.
     rules_bundle: Mutex<String>,
+    /// ADR-0012 §2: the sessions this daemon holds now — the wrapper's claims and the pids a
+    /// sensor opened. Runtime state on purpose: a pid must not outlive its process in the store.
+    sessions: Mutex<Sessions>,
+}
+
+/// The two sources of `sessions.list` (ADR-0012 §2), kept apart so a wrapper row always wins the
+/// pid it names.
+#[derive(Default)]
+struct Sessions {
+    /// `agenthound run` claimed these, so Agents shows `proxied`.
+    wrapper: Vec<WrapperRow>,
+    /// The run loop saw an agent binary open these, so Agents shows `direct`.
+    sensor: Vec<(u32, String, i64)>,
+}
+
+struct WrapperRow {
+    id: String,
+    pid: u32,
+    family: String,
+    argv0: String,
+    started_at: i64,
 }
 
 impl ApiState {
@@ -200,6 +221,80 @@ impl ApiState {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone()
+    }
+
+    fn sessions(&self) -> MutexGuard<'_, Sessions> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// `session.open`: the wrapper's claim, from the CLI that launched the child.
+    pub fn open_session(&self, id: String, pid: u32, family: String, argv0: String) -> String {
+        let mut sessions = self.sessions();
+        sessions.wrapper.retain(|row| row.id != id);
+        sessions.wrapper.push(WrapperRow {
+            id: id.clone(),
+            pid,
+            family,
+            argv0,
+            started_at: unix_now(),
+        });
+        id
+    }
+
+    /// `session.close`: idempotent, because a wrapper that dies does not get to retry.
+    pub fn close_session(&self, id: &str) -> bool {
+        let mut sessions = self.sessions();
+        let before = sessions.wrapper.len();
+        sessions.wrapper.retain(|row| row.id != id);
+        sessions.wrapper.len() != before
+    }
+
+    /// What the run loop can see this tick (ADR-0012 §2): one row per agent pid.
+    pub fn set_sensor_sessions(&self, rows: Vec<(u32, String, i64)>) {
+        self.sessions().sensor = rows;
+    }
+
+    /// `sessions.list`: wrapper claims first, then the sessions no wrapper owns. A claim whose
+    /// pid is gone is dropped here — an interrupted `run` leaves nothing behind.
+    pub fn session_rows(&self) -> Vec<serde_json::Value> {
+        let mut sessions = self.sessions();
+        sessions
+            .wrapper
+            .retain(|row| std::path::Path::new(&format!("/proc/{}", row.pid)).exists());
+        let mut rows: Vec<serde_json::Value> = sessions
+            .wrapper
+            .iter()
+            .map(|row| {
+                json!({
+                    "id": row.id,
+                    "pid": row.pid,
+                    "family": row.family,
+                    "argv0": row.argv0,
+                    "started_at": row.started_at,
+                    "mode": "proxied",
+                    "source": "wrapper",
+                })
+            })
+            .collect();
+        let claimed: std::collections::HashSet<u32> =
+            sessions.wrapper.iter().map(|row| row.pid).collect();
+        for (pid, family, started_at) in &sessions.sensor {
+            if claimed.contains(pid) {
+                continue;
+            }
+            rows.push(json!({
+                "id": format!("sensor-{pid}"),
+                "pid": pid,
+                "family": family,
+                "argv0": serde_json::Value::Null,
+                "started_at": started_at,
+                "mode": "direct",
+                "source": "sensor",
+            }));
+        }
+        rows
     }
 
     pub fn set_no_egress(&self, cut: bool) {
@@ -517,11 +612,124 @@ impl Methods for Api<'_> {
             "doctor.report" => self.doctor_report(),
             "export.bundle" => self.export_bundle(args),
             "hook.event" => self.hook_event(args),
+            "sessions.list" => self.sessions_list(),
+            "session.open" => self.session_open(args),
+            "session.close" => self.session_close(args),
+            "wrapper.status" => self.wrapper_status(args),
+            "wrapper.install" => self.wrapper_install(args),
+            "wrapper.remove" => self.wrapper_remove(),
             // `core` reports the same refusal for a method it does not delegate; keeping the text
             // identical means the window's `unknown method` branch does not need to know which
             // side answered.
             _ => Err("unknown method".to_string()),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// sessions.list, session.open, session.close — the terminal wrapper (ADR-0012)
+// ---------------------------------------------------------------------------
+
+impl Api<'_> {
+    fn sessions_list(&self) -> Result<Value, String> {
+        Ok(Value::Array(self.state.session_rows()))
+    }
+
+    /// The wrapper proposes the id it already put in the child's environment, so the row and the
+    /// process name the same thing from the first second (ADR-0012 §1 item 3).
+    fn session_open(&self, args: &Value) -> Result<Value, String> {
+        let pid = args["pid"]
+            .as_u64()
+            .and_then(|pid| u32::try_from(pid).ok())
+            .ok_or("session.open needs pid")?;
+        let id = args["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or("session.open needs id")?
+            .to_string();
+        if id.starts_with("sensor-") {
+            return Err("a wrapper id may not look like a sensor row".to_string());
+        }
+        let family = args["family"].as_str().unwrap_or_default().to_string();
+        let argv0 = args["argv0"].as_str().unwrap_or_default().to_string();
+        let id = self.state.open_session(id, pid, family, argv0);
+        Ok(json!({ "id": id }))
+    }
+
+    fn session_close(&self, args: &Value) -> Result<Value, String> {
+        let id = args["id"].as_str().ok_or("session.close needs id")?;
+        Ok(json!({ "closed": self.state.close_session(id) }))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// wrapper.status / wrapper.install / wrapper.remove — ADR-0012 §3–§4
+// ---------------------------------------------------------------------------
+
+impl Api<'_> {
+    /// The families this machine's registry knows, mapped to their binaries: what the shell block
+    /// defines one function per. Falls back to the documented pair when nothing is installed.
+    fn wrapper_families(&self, args: &Value) -> Vec<String> {
+        if let Some(list) = args["families"].as_array() {
+            return list
+                .iter()
+                .filter_map(|family| family.as_str().map(str::to_string))
+                .collect();
+        }
+        let signatures = inventory::signature::default_signatures();
+        let installed: Vec<String> = self
+            .agents_list()
+            .ok()
+            .and_then(|rows| rows.as_array().cloned())
+            .map(|rows| {
+                signatures
+                    .iter()
+                    .filter(|signature| {
+                        rows.iter()
+                            .any(|row| row["family"].as_str() == Some(signature.family.as_str()))
+                    })
+                    .flat_map(|signature| signature.binaries.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if installed.is_empty() {
+            vec!["claude".to_string()]
+        } else {
+            installed
+        }
+    }
+
+    fn wrapper_status(&self, args: &Value) -> Result<Value, String> {
+        let families = self.wrapper_families(args);
+        let layout = crate::wrapper::Layout::from_env();
+        crate::wrapper::status(&layout, &families).map(|report| report.to_json())
+    }
+
+    /// ADR-0012 §4: no write without the user's confirmation, and the refusal names the paths.
+    fn wrapper_install(&self, args: &Value) -> Result<Value, String> {
+        if args["confirm"].as_bool() != Some(true) {
+            let layout = crate::wrapper::Layout::from_env();
+            let files = layout
+                .config
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| "no shell config (unknown $SHELL)".to_string());
+            return Err(format!(
+                "wrapper.install needs confirm: true; it would write {files} and {}",
+                layout.shim_dir.display()
+            ));
+        }
+        let families = self.wrapper_families(args);
+        let layout = crate::wrapper::Layout::from_env();
+        crate::wrapper::install(&layout, &families).map(|report| report.to_json())
+    }
+
+    fn wrapper_remove(&self) -> Result<Value, String> {
+        let layout = crate::wrapper::Layout::from_env();
+        crate::wrapper::remove(&layout).map(|(removed, report)| {
+            let mut answer = report.to_json();
+            answer["removed"] = json!(removed);
+            answer
+        })
     }
 }
 
@@ -2324,6 +2532,7 @@ mod tests {
             "sinks.test",
             "doctor.report",
             "export.bundle",
+            "sessions.list",
         ] {
             let answer = api.call(method, &json!({}));
             if let Err(error) = &answer {

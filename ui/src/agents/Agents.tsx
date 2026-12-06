@@ -5,7 +5,7 @@
 import React, { useEffect, useState } from "react";
 
 import { Pill, SeverityTag } from "../components/primitives";
-import { ipcAgents, type AgentRow, type AgentsBackend } from "./backend";
+import { ipcAgents, type AgentRow, type AgentsBackend, type SessionRow } from "./backend";
 import "./agents.css";
 
 export interface AgentsProps {
@@ -16,6 +16,9 @@ export interface AgentsProps {
 
 export function Agents({ backend = ipcAgents, revision = 0 }: AgentsProps) {
     const [rows, setRows] = useState<AgentRow[] | null>(null);
+    // `null` means the backend could not answer: the screen says so instead of showing an empty
+    // list, which would read as "nothing is running" (ADR-0012 §5).
+    const [sessions, setSessions] = useState<SessionRow[] | null>(null);
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
@@ -23,7 +26,47 @@ export function Agents({ backend = ipcAgents, revision = 0 }: AgentsProps) {
             .list()
             .then(setRows)
             .catch(problem => setError(String(problem)));
+        const listed = backend.sessions ? backend.sessions() : Promise.resolve(null);
+        listed
+            .then(setSessions)
+            .catch(() => setSessions(null));
     }, [backend, revision]);
+
+    const sessionList = (
+        <section aria-label="Running sessions" className="ah-agent-family">
+            <h2 className="ah-agent-family-title">Running sessions</h2>
+            {sessions === null && (
+                <p className="ah-muted">Session state not reported by this daemon.</p>
+            )}
+            {sessions !== null && sessions.length === 0 && (
+                <p className="ah-muted">No agent session is running.</p>
+            )}
+            {sessions !== null && sessions.length > 0 && (
+                <ul className="ah-agent-cards">
+                    {sessions.map(session => (
+                        <li
+                            key={session.id}
+                            className="ah-agent-card"
+                            data-session-mode={session.mode}
+                            data-session-pid={session.pid}
+                        >
+                            <span className="ah-agent-card-name">
+                                {session.family || "agent"}
+                            </span>
+                            {/* `proxied` means agenthound started it — not that it masks anything
+                                (ADR-0012 §1). */}
+                            <Pill tone={session.mode === "proxied" ? "high" : "neutral"}>
+                                {session.mode}
+                            </Pill>
+                            <code className="ah-agent-path">
+                                {session.argv0 ?? `pid ${session.pid}`}
+                            </code>
+                        </li>
+                    ))}
+                </ul>
+            )}
+        </section>
+    );
 
     if (error) {
         return (
@@ -51,6 +94,7 @@ export function Agents({ backend = ipcAgents, revision = 0 }: AgentsProps) {
             <div className="ah-agents">
                 <h1 className="ah-screen-title">Agents</h1>
                 <p className="ah-muted">No agent found on this machine.</p>
+                {sessionList}
             </div>
         );
     }
@@ -63,6 +107,7 @@ export function Agents({ backend = ipcAgents, revision = 0 }: AgentsProps) {
             <p className="ah-muted">
                 {rows.length} install(s) across {families.length} family(ies)
             </p>
+            {sessionList}
             {families.map(family => (
                 <section key={family} aria-label={family} className="ah-agent-family">
                     <h2 className="ah-agent-family-title">{family}</h2>
