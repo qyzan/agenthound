@@ -15,6 +15,7 @@ import { Wizard } from "../wizard/Wizard";
 import {
     daemonRequest,
     daemonStatus,
+    loadLocaleChoice,
     startMonitoring as ipcStartMonitoring,
     type DaemonState,
 } from "../ipc_client";
@@ -48,7 +49,7 @@ import {
     watchSystemTheme,
     type MediaQuery,
 } from "../theme/apply";
-import { t } from "../i18n/en";
+import { setLocale, t, useLocale } from "../i18n/en";
 
 export interface AppProps {
     /** Defaults to `status.get` through the shell; tests pass their own. */
@@ -65,6 +66,8 @@ export interface AppProps {
     stream?: EventStream;
     /** Defaults to `settings.get` → `app.theme`; tests pass their own. */
     loadTheme?: () => Promise<unknown>;
+    /** Defaults to `settings.get` → `app.locale`, read once at boot; tests pass their own. */
+    loadLocale?: () => Promise<unknown>;
     /** Defaults to the window's `matchMedia`; tests pass their own. */
     matchMedia?: MediaQuery;
     /** Defaults to `settings.set`; tests pass their own and read what the toggle wrote. */
@@ -82,6 +85,7 @@ export function App({
     subscribeTray = subscribeTrayMenus,
     stream = ipcEvents,
     loadTheme = loadThemeChoice,
+    loadLocale = loadLocaleChoice,
     matchMedia = browserMedia,
     setSetting = ipcSettings.set,
     settings = ipcSettings,
@@ -112,6 +116,9 @@ export function App({
     const [revision, setRevision] = useState(0);
     /** The theme the toggle writes next: the last resolved one, so `system` flips to a literal. */
     const [themeChoice, setThemeChoice] = useState<ThemeName | null>(null);
+    // §3's `app.locale`: the window redraws from the new table the moment it changes, and the
+    // language the daemon reports at boot is the one the first frame draws in (T-240).
+    const activeLocale = useLocale();
 
     // The icon's clock: a pause must visibly count down without a daemon round trip.
     useEffect(() => {
@@ -224,6 +231,23 @@ export function App({
             stop?.();
         };
     }, [loadTheme, matchMedia]);
+
+    // `app.locale` is read once, here, rather than in one screen: it belongs to the window, not to
+    // the settings page, and it must not be re-read on every batch (the settings screen's own
+    // `settings.load` is the one read a batch may not repeat, §11.7). A failed read leaves English.
+    useEffect(() => {
+        let cancelled = false;
+        loadLocale()
+            .then(choice => {
+                if (!cancelled) setLocale(choice === "id" ? "id" : "en");
+            })
+            .catch(() => {
+                if (!cancelled) setLocale("en");
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [loadLocale]);
 
     // §3's toggle: it writes `app.theme`, so the choice survives the window (the theme applies at
     // once rather than after the round trip). A failed write leaves the window on the new theme and
@@ -379,7 +403,7 @@ export function App({
           : t("app.watching");
 
     return (
-        <div className="ah-window">
+        <div className="ah-window" data-locale={activeLocale}>
             <header className="ah-header">
                 <div className="ah-header-row">
                     <div className="ah-brand">

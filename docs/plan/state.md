@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-06 (T-239 done — every visible string in the window is one catalogue, `ui/src/i18n/en.ts` × 458 through `t(key)`, no test edited; Next = T-240 Indonesian; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 182/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-06 (T-240 done — `ui/src/i18n/id.ts` translates all 464 keys and `app.locale` switches the window live, English as fallback, a test counting what id lacks; Next = T-241; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 183/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-240 | Indonesian ships: `ui/src/i18n/id.ts` translates every key, `app.locale` switches it live, a missing key falls back to English and is counted by a test | M | todo |
+| T-241 | The §7 window budget is the shipped bundle's real number: measure the built window with `scripts/measure-pss.sh` (not the spike harness), write ADR-0013 with the measured open/tray/closed PSS + 10 %, keep "closed = 0 MB" and the hidden-window freeze | S | todo |
 
 ## Next
 
@@ -27,10 +27,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-240 | `ui/src/i18n/id.ts` (464 keys) behind one `t`; `app.locale` switches the window live with English fallback, and a test counts any key id lacks | 2026-12-06 |
 | T-239 | every visible string of the window is `ui/src/i18n/en.ts` (458 keys) read through one `t(key)`; all 119 existing tests pass unedited, the new negative walks every `.tsx` | 2026-12-06 |
 | T-238 | 18 of the audit's 20 dead names deleted after a fresh grep each (`print_report`, `scan_cold`/`scan_refresh`/`scan_resume`, `take_refresh`, `prune_old_checkpoints`, `resolve_installs`, `scan_all`, `load_signature`, `from_families`, `mark_misconfigured`, `clear_delivery_incomplete`, `discover`, `validate_fixture`, `FixtureHarness`, `contains_mono`, `is_learn_mode`, `evidenceCount`); `load_report` and `lineage_len` kept, live code uses them | 2026-12-06 |
 | T-234 | `agenthound run -- <agent>` needs the daemon, records a `proxied` session, mirrors the exit status; `wrapper install` (after `--yes`) writes one delimited bash/zsh/fish block plus a PATH shim, `remove` restores the config byte for byte; `sessions.list` and Agents show `proxied`/`direct` | 2026-12-06 |
-| T-233 | ADR-0012: `agenthound run -- <agent>` requires the daemon, records and marks the session `proxied` (visibility, not masking), `sessions.list` exposes it, one delimited versioned block in bash/zsh/fish config plus a PATH shim, removal deletes exactly that region and no stored `prevent.wrapper` key | 2026-12-06 |
 
 ## Facts a resuming agent needs
 

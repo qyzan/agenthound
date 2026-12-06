@@ -1,6 +1,7 @@
 // The window's screens and the one place that decides which one is showing
 // (`docs/desktop.md` §2, §4). Kept free of React so the deep-link mapping is testable on its own.
 
+import { t } from "../i18n/en";
 import type { DeepLink } from "../tray/deepLink";
 
 export type Screen = "overview" | "agents" | "timeline" | "settings" | "doctor" | "setup";
@@ -15,11 +16,38 @@ export interface NavItem {
  * the one the design prints, and the screen id stays the implementation's name for it.
  */
 export const NAV: NavItem[] = [
-    { screen: "overview", label: "Home" },
-    { screen: "timeline", label: "Activity" },
-    { screen: "agents", label: "Agents" },
-    { screen: "doctor", label: "Health" },
-    { screen: "settings", label: "Settings" },
+    // A getter, not a value: the tab's label is read at draw time, so `app.locale` switches the
+    // navigation with the rest of the window instead of freezing the language it was imported in.
+    {
+        screen: "overview",
+        get label() {
+            return t("screens.home");
+        },
+    },
+    {
+        screen: "timeline",
+        get label() {
+            return t("screens.activity");
+        },
+    },
+    {
+        screen: "agents",
+        get label() {
+            return t("screens.agents");
+        },
+    },
+    {
+        screen: "doctor",
+        get label() {
+            return t("screens.health");
+        },
+    },
+    {
+        screen: "settings",
+        get label() {
+            return t("screens.settings");
+        },
+    },
 ];
 
 /** Where a deep link lands: a screen, and the incident to open when the link names one. */

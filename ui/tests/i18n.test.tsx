@@ -6,15 +6,54 @@
 import React from "react";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ShortcutSheet } from "../src/a11y/ShortcutSheet";
 import { SHORTCUTS } from "../src/a11y/shortcuts";
-import { en, t } from "../src/i18n/en";
+import { App } from "../src/app/App";
+import { en, missingKeys, setLocale, t, translate, type Locale } from "../src/i18n/en";
+import type { DaemonState } from "../src/ipc_client";
+import type { SettingsBackend, SettingsSnapshot } from "../src/settings/backend";
 
-afterEach(cleanup);
+afterEach(() => {
+    cleanup();
+    setLocale("en");
+});
+
+const text = () => document.body.textContent ?? "";
+
+/** A live daemon with a coverage gap: Overview's tag is the "needs attention" one. */
+const GAPPED: DaemonState = {
+    state: "live",
+    verdict: "Coverage incomplete",
+    posture: "unknown",
+    sensors: ["net"],
+    gaps: ["dns-name-visibility"],
+};
+
+const SETTINGS: SettingsSnapshot = {
+    values: {
+        "app.locale": "en",
+        "app.theme": "system",
+        "app.tray": true,
+        "app.config_path": null,
+        "app.log_level": "info",
+    },
+    sources: {},
+};
+
+function settingsBackend(): SettingsBackend {
+    return {
+        load: async () => SETTINGS,
+        set: async () => {},
+        reset: async () => {},
+        testSink: async () => ({ ok: true }),
+        openConfig: async () => {},
+        snoozes: async () => [],
+    };
+}
 
 /** Every `.tsx` under `dir`. */
 function sources(dir: string): string[] {
@@ -135,6 +174,53 @@ describe("i18n", () => {
     it("i18n_no_tsx_renders_a_literal_outside_the_catalogue", () => {
         const offenders = sources("src").flatMap(literalsIn);
         expect(offenders).toEqual([]);
+    });
+
+    it("i18n_every_en_key_has_an_indonesian_translation", () => {
+        expect(missingKeys("id")).toEqual([]);
+        expect(Object.keys(en).length).toBeGreaterThan(400);
+    });
+
+    it("i18n_a_missing_translation_falls_back_to_english", () => {
+        // A catalogue that lags behind `en.ts` must never draw a blank or a key: English shows.
+        expect(translate("fr" as Locale, "overview.needs_attention")).toBe("Needs attention");
+    });
+
+    it("i18n_app_locale_id_renders_perlu_perhatian_for_the_verdict", async () => {
+        render(
+            <App
+                loadStatus={async () => GAPPED}
+                loadLocale={async () => "id"}
+                subscribeDeepLink={() => () => {}}
+            />,
+        );
+
+        await waitFor(() => expect(text()).toContain("Perlu perhatian"));
+        expect(text()).not.toContain("Needs attention");
+        expect(screen.getByRole("button", { name: "Agen" })).toBeTruthy();
+    });
+
+    it("i18n_changing_the_language_setting_switches_the_window_live", async () => {
+        render(
+            <App
+                loadStatus={async () => GAPPED}
+                loadLocale={async () => "en"}
+                subscribeDeepLink={() => () => {}}
+                settings={settingsBackend()}
+            />,
+        );
+
+        fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+        const select = (await screen.findByLabelText("Language")) as HTMLSelectElement;
+        expect(select.value).toBe("en");
+
+        fireEvent.change(select, { target: { value: "id" } });
+
+        // The same window, still mounted: the heading and every label are Indonesian at once.
+        await waitFor(() => expect(text()).toContain("Pengaturan"));
+        expect(document.querySelector(".ah-window")?.getAttribute("data-locale")).toBe("id");
+        expect(screen.getByRole("button", { name: "Agen" })).toBeTruthy();
+        expect(text()).not.toContain("Needs attention");
     });
 
     it("i18n_a_rendered_screen_reads_its_text_from_the_catalogue", () => {

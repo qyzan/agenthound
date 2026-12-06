@@ -57,6 +57,15 @@ export async function applyAutostart(enabled: boolean): Promise<void> {
  * `app.config_path` with the desktop's own handler. Never a daemon method — the daemon has no
  * window — and a plain browser has nothing to open with, so there it is a no-op like the tray.
  */
+/**
+ * §3's `app.locale`, read once at boot the same way `app.theme` is (`loadThemeChoice`): the window
+ * needs it before the first frame is drawn, and a daemon that does not answer leaves English.
+ */
+export async function loadLocaleChoice(): Promise<unknown> {
+    const snapshot = await daemonRequest<{ values: Record<string, unknown> }>("settings.get");
+    return snapshot.values?.["app.locale"];
+}
+
 export async function openConfigFile(path: string): Promise<void> {
     if (!inShell()) return;
     // An editor that fails to launch is the desktop's problem, not a reason to break the window.

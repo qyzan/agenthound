@@ -1,6 +1,13 @@
 // Every user-visible string of the window, in one table (ARCHITECTURE §11.6). The window renders
 // through `t(key)`; no component spells English out itself, so a second language is one file
 // beside this one and no screen has to change.
+//
+// `app.locale` picks the table at runtime: `setLocale` switches the whole window at once, and a
+// key that a translation is missing falls back to English here rather than rendering blank.
+
+import { useEffect, useState } from "react";
+
+import { id } from "./id";
 
 export const en = {
     "agents.agent": "agent",
@@ -16,25 +23,25 @@ export const en = {
     "agents.not_on_your_allowlist": "Not on your allowlist",
     "agents.not_reported": "not reported",
     "agents.pid_pid": "pid {{pid}}",
-    "agents.reading_the_inventory": "Reading the inventory\u2026",
+    "agents.reading_the_inventory": "Reading the inventory…",
     "agents.running": "Running",
     "agents.running_sessions": "Running sessions",
     "agents.session_state_not_reported_by_this_daemon": "Session state not reported by this daemon.",
     "agents.version": "Version",
     "app.a_critical_incident_is_open": "A critical incident is open",
     "app.agenthound": "agenthound",
-    "app.asking_the_daemon": "Asking the daemon\u2026",
+    "app.asking_the_daemon": "Asking the daemon…",
     "app.before_it_went_quiet": "before it went quiet",
     "app.count_open": "{{count}} open",
     "app.critical": "Critical",
     "app.daemon_stale": "daemon stale",
     "app.dismiss": "Dismiss",
     "app.dismiss_notification": "Dismiss notification",
-    "app.paused_minutes_min_left": "Paused \u2014 {{minutes}} min left",
+    "app.paused_minutes_min_left": "Paused — {{minutes}} min left",
     "app.refresh": "Refresh",
     "app.screens": "Screens",
     "app.showing_the_last_data_from": "Showing the last data from ",
-    "app.snoozed_minutes_min_left": "Snoozed \u2014 {{minutes}} min left",
+    "app.snoozed_minutes_min_left": "Snoozed — {{minutes}} min left",
     "app.the_daemon_stopped_answering_at": "The daemon stopped answering at ",
     "app.toast": "toast",
     "app.tray": "Tray",
@@ -55,7 +62,7 @@ export const en = {
     "doctor.a_read_that_never_touches_the_filesystem_metadata_and_paths_deeper_than": "A read that never touches the filesystem metadata, and paths deeper than depth 6.",
     "doctor.always_on_monitoring": "Always-on monitoring",
     "doctor.cannot_see": "Cannot see",
-    "doctor.capabilities_at_full_fidelity": "capabilities at full fidelity \u00b7 ",
+    "doctor.capabilities_at_full_fidelity": "capabilities at full fidelity · ",
     "doctor.capability_that_this_build_does_not_know": "capability that this build does not know (",
     "doctor.command": "command",
     "doctor.config_and_secret_scope_paths_to_depth_6_with_a_200_ms_debounce": "Config and secret-scope paths to depth 6, with a 200 ms debounce.",
@@ -63,7 +70,7 @@ export const en = {
     "doctor.copy": "Copy",
     "doctor.copy_failed": "copy failed",
     "doctor.coverage_is_unknown_right_now_nothing_is_shown_as_healthy_on_a_guess": "Coverage is unknown right now. Nothing is shown as healthy on a guess.",
-    "doctor.degraded_state_s_doctor_exit": "degraded state(s) \u00b7 doctor exit ",
+    "doctor.degraded_state_s_doctor_exit": "degraded state(s) · doctor exit ",
     "doctor.degraded_states": "Degraded states",
     "doctor.doctor": "Doctor",
     "doctor.doctor_exit": "doctor exit ",
@@ -73,13 +80,13 @@ export const en = {
     "doctor.ebpf_opt_in": "eBPF (opt-in)",
     "doctor.every_process_start_its_parent_chain_and_exec_events": "Every process start, its parent chain and exec events.",
     "doctor.everything_the_unprivileged_sensors_cover_from_login_to_logout": "Everything the unprivileged sensors cover, from login to logout.",
-    "doctor.everything_until_the_ebpf_helper_is_installed_the_unprivileged_default_h": "Everything, until the eBPF helper is installed \u2014 the unprivileged default has no SNI.",
+    "doctor.everything_until_the_ebpf_helper_is_installed_the_unprivileged_default_h": "Everything, until the eBPF helper is installed — the unprivileged default has no SNI.",
     "doctor.exec_connect_and_write_events_as_they_happen_without_a_polling_gap": "Exec, connect and write events as they happen, without a polling gap.",
     "doctor.file_reads_and_writes": "File reads and writes",
     "doctor.full_fidelity_profile": "Full fidelity profile",
     "doctor.inotify_fanotify_needs_root": "inotify (fanotify needs root)",
     "doctor.it_is_not_shown_as_healthy": "); it is not shown as healthy.",
-    "doctor.needs_root_and_stays_off_until_you_run_it": " \u00b7 needs root, and stays off until you run it",
+    "doctor.needs_root_and_stays_off_until_you_run_it": " · needs root, and stays off until you run it",
     "doctor.none_reported": "None reported.",
     "doctor.nothing_on_this_stack_a_short_lived_process_below_the_1_s_poll_can_be_at": "Nothing on this stack; a short-lived process below the 1 s poll can be attributed late.",
     "doctor.nothing_that_happens_in_user_space_but_kernel_modules_or_a_hostile_root": "Nothing that happens in user space, but kernel modules or a hostile root stay outside.",
@@ -92,7 +99,7 @@ export const en = {
     "doctor.proc_net_socket_inodes": "/proc/net/* + socket inodes",
     "doctor.process_tree_and_lineage": "Process tree and lineage",
     "doctor.procfs_netlink_connector": "procfs + netlink connector",
-    "doctor.reading_this_machines_capabilities": "Reading this machine's capabilities\u2026",
+    "doctor.reading_this_machines_capabilities": "Reading this machine's capabilities…",
     "doctor.sees": "Sees",
     "doctor.setting": "setting",
     "doctor.the_daemon_reported": "The daemon reported ",
@@ -116,11 +123,11 @@ export const en = {
     "incident.export": "Export",
     "incident.export_a_safe_report": "Export a safe report",
     "incident.incident": "Incident",
-    "incident.incident_2": "\u00b7 incident ",
+    "incident.incident_2": "· incident ",
     "incident.incident_unavailable": "Incident unavailable: ",
     "incident.include_paths_and_hosts": "include paths and hosts",
-    "incident.it_was_me_mark_as_reviewed": "It was me \u2014 mark as reviewed",
-    "incident.loading_incident": "Loading incident\u2026",
+    "incident.it_was_me_mark_as_reviewed": "It was me — mark as reviewed",
+    "incident.loading_incident": "Loading incident…",
     "incident.no_remediation_step_was_reported": "No remediation step was reported.",
     "incident.none_reported": "none reported",
     "incident.not_set_before_this_change": "(not set before this change)",
@@ -136,8 +143,8 @@ export const en = {
     "incident.severity_not_reported": "Severity not reported",
     "incident.summary": "Summary",
     "incident.technical_details": "Technical details",
-    "incident.this_destination_yours_a_reason_is_required_d1_d2_still_page": "This destination yours? A reason is required \u2014 D1/D2 still page.",
-    "incident.threshold": "\u00b7 threshold ",
+    "incident.this_destination_yours_a_reason_is_required_d1_d2_still_page": "This destination yours? A reason is required — D1/D2 still page.",
+    "incident.threshold": "· threshold ",
     "incident.tier": "tier",
     "incident.what_happened": "What happened",
     "incident.what_happened_step_by_step": "What happened, step by step",
@@ -145,9 +152,9 @@ export const en = {
     "incident.why_this_destination_is_yours": "why this destination is yours",
     "incident.without_the_daemon_there_is_no_incident_to_show_and_none_is_invented": "Without the daemon there is no incident to show, and none is invented.",
     "incident.written_to": "written to ",
-    "overview.asking_the_daemon": "Asking the daemon\u2026",
-    "overview.channel": " \u00b7 {{channel}}",
-    "overview.count_gap_s_gaps": "{{count}} gap(s) \u2014 {{gaps}}",
+    "overview.asking_the_daemon": "Asking the daemon…",
+    "overview.channel": " · {{channel}}",
+    "overview.count_gap_s_gaps": "{{count}} gap(s) — {{gaps}}",
     "overview.coverage": "Coverage:",
     "overview.coverage_incomplete": "Coverage incomplete",
     "overview.coverage_is_unknown_not_clean_the_first_run_setup_runs_the_initial_scan": "Coverage is unknown, not clean. The first-run setup runs the initial scan and picks an alert channel; until it finishes, the verdict stays incomplete.",
@@ -180,6 +187,11 @@ export const en = {
     "overview.watching": "Watching",
     "overview.what_happened_was_not_reported": "What happened was not reported.",
     "overview.your_agents": "Your agents",
+    "screens.activity": "Activity",
+    "screens.agents": "Agents",
+    "screens.health": "Health",
+    "screens.home": "Home",
+    "screens.settings": "Settings",
     "settings.23_00_07_00": "23:00-07:00",
     "settings.4h": "4h",
     "settings.a_missed_heartbeat_tells_you_the_daemon_stopped_it_carries_no_incident_d": "A missed heartbeat tells you the daemon stopped; it carries no incident data.",
@@ -258,7 +270,7 @@ export const en = {
     "settings.home_dev_work": "/home/dev/work",
     "settings.hook_urls_without_root": "hook URLs, without root",
     "settings.http_status": " (HTTP {{status}})",
-    "settings.https_or_env_heartbeat_url": "https://\u2026 or env:HEARTBEAT_URL",
+    "settings.https_or_env_heartbeat_url": "https://… or env:HEARTBEAT_URL",
     "settings.ignore_hides_agents_that_are_installed_but_never_launched_by_this_user": "Ignore hides agents that are installed but never launched by this user.",
     "settings.ignore_them": "Ignore them",
     "settings.incidents_and_tamper_evidence": "Incidents and tamper evidence",
@@ -270,7 +282,7 @@ export const en = {
     "settings.language": "Language",
     "settings.launch_agents_through_the_masking_proxy": "Launch agents through the masking proxy",
     "settings.light": "Light",
-    "settings.loading_effective_settings": "Loading effective settings\u2026",
+    "settings.loading_effective_settings": "Loading effective settings…",
     "settings.log_level": "Log level",
     "settings.low_and_medium_batch_into_one_message_per_window_criticals_send_at_once": "Low and medium batch into one message per window; criticals send at once.",
     "settings.low_and_medium_wait_for_the_window_to_close_criticals_always_pass": "Low and medium wait for the window to close; criticals always pass.",
@@ -303,7 +315,7 @@ export const en = {
     "settings.quiet_drops_d3_d4_from_the_digest_d1_d2_still_page": "Quiet drops D3/D4 from the digest; D1/D2 still page.",
     "settings.quiet_hours": "Quiet hours",
     "settings.qwen_code": "Qwen Code",
-    "settings.reason_suffix": " \u00b7 {{reason}}",
+    "settings.reason_suffix": " · {{reason}}",
     "settings.remove": "Remove",
     "settings.remove_channel_index": "remove channel {{index}}",
     "settings.removes_every_stored_event_and_episode_the_word_to_type_is_the_confirmat": "Removes every stored event and episode. The word to type is the confirmation.",
@@ -316,7 +328,7 @@ export const en = {
     "settings.settings": "Settings",
     "settings.settings_unavailable": "Settings unavailable: ",
     "settings.shadow_agents": "Shadow agents",
-    "settings.silent_until": ") \u2014 silent until",
+    "settings.silent_until": ") — silent until",
     "settings.sni_only_with_capture_proxy_or_high_fidelity": "SNI, only with capture, proxy, or high-fidelity",
     "settings.snoozes": "Snoozes",
     "settings.snoozes_unavailable": "Snoozes unavailable: ",
@@ -340,11 +352,11 @@ export const en = {
     "settings.use_30s_15m_4h_or_30d": "use 30s, 15m, 4h or 30d",
     "settings.use_a_window_like_30d": "use a window like 30d",
     "settings.use_hh_mm_hh_mm": "use HH:MM-HH:MM",
-    "settings.v0_3_depends_on_the_proxy_bundle_adr_0004": "v0.3 \u2014 depends on the proxy bundle (ADR-0004).",
-    "settings.v0_3_status_from_the_shell_config_nothing_to_toggle_yet_adr_0004": "v0.3 \u2014 status from the shell config; nothing to toggle yet (ADR-0004).",
-    "settings.v0_3_the_settings_schema_has_no_prevent_section_yet_adr_0004": "v0.3 \u2014 the settings schema has no `prevent` section yet (ADR-0004).",
+    "settings.v0_3_depends_on_the_proxy_bundle_adr_0004": "v0.3 — depends on the proxy bundle (ADR-0004).",
+    "settings.v0_3_status_from_the_shell_config_nothing_to_toggle_yet_adr_0004": "v0.3 — status from the shell config; nothing to toggle yet (ADR-0004).",
+    "settings.v0_3_the_settings_schema_has_no_prevent_section_yet_adr_0004": "v0.3 — the settings schema has no `prevent` section yet (ADR-0004).",
     "settings.verbose": "verbose",
-    "settings.visible_in": "\u2014 visible in ",
+    "settings.visible_in": "— visible in ",
     "settings.warn": "Warn",
     "settings.warns_or_refuses_an_agent_with_a_hijacked_endpoint_or_a_full_access_flag": "Warns or refuses an agent with a hijacked endpoint or a full-access flag.",
     "settings.watch_home_directory": "Watch home directory",
@@ -358,7 +370,7 @@ export const en = {
     "shortcuts.close_the_sheet_a_dialog_or_the_current_row": "Close the sheet, a dialog, or the current row",
     "shortcuts.move_between_controls_focus_is_always_visible": "Move between controls; focus is always visible",
     "shortcuts.next_previous_row_in_the_timeline_or_incident_list": "Next / previous row in the timeline or incident list",
-    "shortcuts.open_agenthound_from_anywhere_tray_open": "Open agenthound from anywhere (tray \u2192 Open)",
+    "shortcuts.open_agenthound_from_anywhere_tray_open": "Open agenthound from anywhere (tray → Open)",
     "shortcuts.open_this_shortcut_sheet": "Open this shortcut sheet",
     "shortcutsheet.close": "Close",
     "shortcutsheet.everything_the_app_does_can_be_done_without_a_pointer": "Everything the app does can be done without a pointer.",
@@ -372,17 +384,17 @@ export const en = {
     "timeline.b": "B",
     "timeline.blind_period": "Blind period",
     "timeline.configuration_change": "Configuration change",
-    "timeline.destination": "\u2192 destination",
+    "timeline.destination": "→ destination",
     "timeline.gap": "gap",
     "timeline.ids_only_the_join_has_no_file_contents_and_no_command_line": "Ids only: the join has no file contents and no command line.",
-    "timeline.loading_episodes": "Loading episodes\u2026",
+    "timeline.loading_episodes": "Loading episodes…",
     "timeline.no_episodes_yet_nothing_is_happening_or_nothing_is_watching": "No episodes yet. Nothing is happening, or nothing is watching.",
-    "timeline.no_events_for": "\u2014 no events for",
+    "timeline.no_events_for": "— no events for",
     "timeline.no_rows_are_shown_rather_than_a_made_up_quiet_period": "No rows are shown rather than a made-up quiet period.",
     "timeline.open_incident": "Open incident",
     "timeline.read": "read ",
     "timeline.removed": "removed",
-    "timeline.socket": "\u2192 socket",
+    "timeline.socket": "→ socket",
     "timeline.the_leaf_the_sensor_recorded_no_file_contents_and_no_command_line": "The leaf the sensor recorded: no file contents and no command line.",
     "timeline.this_window_is_blind_not_quiet": "); this window is blind, not quiet.",
     "timeline.was_not_set": "was not set",
@@ -397,7 +409,7 @@ export const en = {
     "tray.open": "Open",
     "tray.pause_minutes_minutes": "pause {{minutes}} minutes",
     "tray.pause_monitoring": "Pause monitoring",
-    "tray.paused": "Paused \u2014 ",
+    "tray.paused": "Paused — ",
     "tray.quit": "Quit",
     "tray.quit_confirmation": "Quit confirmation",
     "tray.quit_stops_the_app_only_the_daemon_keeps_running_and_keeps_watching_th": "Quit stops the app only. The daemon keeps running and keeps watching this machine.",
@@ -421,26 +433,26 @@ export const en = {
     "wizard.choose_one_alert_sink_you_can_add_more_later_in_settings_this_step_is_sk": "Choose one alert sink. You can add more later in Settings. This step is skippable.",
     "wizard.coverage_limits": "Coverage limits",
     "wizard.done_of_total_scanned": "{{done}} of {{total}} scanned",
-    "wizard.file_contents_only_metadata_and_hashes": "File contents \u2014 only metadata and hashes",
+    "wizard.file_contents_only_metadata_and_hashes": "File contents — only metadata and hashes",
     "wizard.file_sink_local_jsonl": "File sink (local JSONL)",
     "wizard.first_run_wizard": "First-run wizard",
     "wizard.gaps_detected": "Gaps detected:",
     "wizard.generic_webhook": "Generic webhook",
     "wizard.i_understand_and_consent_to_agenthound_monitoring_on_this_machine": "I understand and consent to Agenthound monitoring on this machine",
     "wizard.initial_scan": "Initial scan",
-    "wizard.monitoring_now_active": "\u2713 Monitoring now active",
-    "wizard.network_payloads_only_destination_and_size": "Network payloads \u2014 only destination and size",
+    "wizard.monitoring_now_active": "✓ Monitoring now active",
+    "wizard.network_payloads_only_destination_and_size": "Network payloads — only destination and size",
     "wizard.next": "Next",
     "wizard.no": "No",
     "wizard.no_account_creation_no_email_required": "No account creation, no email required",
     "wizard.no_telemetry_no_analytics_no_phone_home": "No telemetry, no analytics, no phone-home",
     "wizard.none_skipped": "None (skipped)",
-    "wizard.not_monitoring_yet_the_scan_did_not_finish_so_coverage_is_incomplete": "Not monitoring yet \u2014 the scan did not finish, so coverage is incomplete.",
+    "wizard.not_monitoring_yet_the_scan_did_not_finish_so_coverage_is_incomplete": "Not monitoring yet — the scan did not finish, so coverage is incomplete.",
     "wizard.only_agents_started_through_agenthound_proxy_are_monitored": "Only agents started through Agenthound proxy are monitored",
     "wizard.re_run_scan": "Re-run scan",
     "wizard.scan_cancelled_coverage_stays_incomplete_until_a_scan_finishes_you_can_r": "Scan cancelled. Coverage stays incomplete until a scan finishes; you can re-run it now or with --full later.",
-    "wizard.scanning": "Scanning\u2026",
-    "wizard.secret_values_api_keys_passwords_tokens_redacted_before_storage": "Secret values (API keys, passwords, tokens) \u2014 redacted before storage",
+    "wizard.scanning": "Scanning…",
+    "wizard.secret_values_api_keys_passwords_tokens_redacted_before_storage": "Secret values (API keys, passwords, tokens) — redacted before storage",
     "wizard.send_test_alert": "Send test alert",
     "wizard.sending": "Sending...",
     "wizard.sensors_active": "Sensors active:",
@@ -452,7 +464,7 @@ export const en = {
     "wizard.summary": "Summary",
     "wizard.telegram_bot": "Telegram bot",
     "wizard.telegram_needs_a_chat_id_as_well_as_the_bot_token": "Telegram needs a chat id as well as the bot token",
-    "wizard.test_sent": "\u2713 Test sent",
+    "wizard.test_sent": "✓ Test sent",
     "wizard.the_scan_did_not_run": "The scan did not run: ",
     "wizard.this_channel_needs_a_value_before_it_can_be_saved": "this channel needs a value before it can be saved",
     "wizard.unknown_scan_cancelled": "unknown (scan cancelled)",
@@ -466,13 +478,59 @@ export const en = {
 
 export type Key = keyof typeof en;
 
-/** The English string `key` names, with `{{name}}` placeholders filled from `vars`. */
-export function t(key: Key, vars?: Record<string, string | number>): string {
-    let text: string = en[key];
+/** The languages that ship (`docs/desktop.md` §3's `app.locale`). */
+export type Locale = "en" | "id";
+
+const CATALOGUES: Record<Locale, Partial<Record<Key, string>>> = { en, id };
+
+let current: Locale = "en";
+const listeners = new Set<() => void>();
+
+/** The language the window is drawing now. */
+export function locale(): Locale {
+    return current;
+}
+
+/** Switch the window to `next`; every subscribed component redraws with the new table. */
+export function setLocale(next: Locale): void {
+    const chosen: Locale = next === "id" ? "id" : "en";
+    if (chosen === current) return;
+    current = chosen;
+    for (const listener of listeners) listener();
+}
+
+/** Subscribe to `setLocale`; returns the unsubscribe, so a hook can hand it to `useEffect`. */
+export function subscribeLocale(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => {
+        listeners.delete(listener);
+    };
+}
+
+/** A component that has to redraw when the language changes reads this. */
+export function useLocale(): Locale {
+    const [value, setValue] = useState<Locale>(current);
+    useEffect(() => subscribeLocale(() => setValue(current)), []);
+    return value;
+}
+
+/** `key` in `where`, with `{{name}}` placeholders filled from `vars`, falling back to English. */
+export function translate(where: Locale, key: Key, vars?: Record<string, string | number>): string {
+    let text: string = CATALOGUES[where]?.[key] ?? en[key];
     if (vars) {
         for (const [name, value] of Object.entries(vars)) {
             text = text.split(`{{${name}}}`).join(String(value));
         }
     }
     return text;
+}
+
+/** The string `key` names in the current language, with its placeholders filled. */
+export function t(key: Key, vars?: Record<string, string | number>): string {
+    return translate(current, key, vars);
+}
+
+/** The keys `where` has no translation for — counted by a test, never silent. */
+export function missingKeys(where: Locale): Key[] {
+    return (Object.keys(en) as Key[]).filter(key => CATALOGUES[where]?.[key] === undefined);
 }

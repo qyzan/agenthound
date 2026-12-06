@@ -15,7 +15,7 @@ import {
     type Control,
     type Source,
 } from "./schema";
-import { t } from "../i18n/en";
+import { setLocale, t } from "../i18n/en";
 
 // The forms of `docs/desktop.md` §3.1: the effective value is always visible with its source, one
 // line says what the value does, nothing invalid is written, destructive actions need a typed
@@ -53,6 +53,7 @@ export function Settings({ backend = ipcSettings, revision = 0, rulesBundle }: S
             .load()
             .then(next => {
                 setSnapshot(next);
+                setLocale(next.values["app.locale"] === "id" ? "id" : "en");
                 setLoadError(null);
             })
             .catch(error => setLoadError(String(error)));
@@ -73,6 +74,9 @@ export function Settings({ backend = ipcSettings, revision = 0, rulesBundle }: S
         });
         try {
             await backend.set(key, value);
+            // §3: the language is the one setting whose effect is visible at once, in this
+            // window, without waiting for the daemon's next batch (T-240).
+            if (key === "app.locale") setLocale(value === "id" ? "id" : "en");
             setSnapshot(prev =>
                 prev
                     ? {
