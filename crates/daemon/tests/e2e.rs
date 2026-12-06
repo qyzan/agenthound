@@ -152,6 +152,49 @@ impl Daemon {
     }
 }
 
+impl Daemon {
+    /// T-263: a command in the daemon's own user, PID and mount namespace, so the daemon sees it
+    /// as the session's agent. Only for a daemon started under `unshare -r -p -f --mount-proc`:
+    /// `nsenter` joins the namespace the unshare child made, whose pid 1 is the daemon's parent
+    /// inside it, and `--preserve-credentials` keeps the user the test runs as.
+    fn command_inside(&self, program: &Path) -> Command {
+        let unshare = self.child.id();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let inner = loop {
+            if let Some(pid) = first_child_pid(unshare) {
+                break pid;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "unshare {unshare} has no child to join"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        let mut command = Command::new("nsenter");
+        command
+            .args([
+                "-t",
+                &inner.to_string(),
+                "-U",
+                "-p",
+                "-m",
+                "--preserve-credentials",
+                "--",
+            ])
+            .arg(program);
+        command
+    }
+}
+
+/// The first child of `pid`, from `/proc/<pid>/task/*/children`.
+fn first_child_pid(pid: u32) -> Option<u32> {
+    let tasks = fs::read_dir(format!("/proc/{pid}/task")).ok()?;
+    tasks.flatten().find_map(|task| {
+        let children = fs::read_to_string(task.path().join("children")).ok()?;
+        children.split_whitespace().next()?.parse().ok()
+    })
+}
+
 impl Drop for Daemon {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -2060,7 +2103,22 @@ fn e2e_merge_a_relay_and_a_credential_upload_are_one_incident() {
     let dir = temp_dir("merge-one");
     seed_first_seen(&dir);
     let (upload_port, received, listener) = listener();
-    let daemon = Daemon::start_with(&dir, 25_000, secret_home);
+    let daemon = Daemon::start_with_prefix(
+        &[
+            "unshare",
+            "-r",
+            "-p",
+            "-f",
+            "--mount-proc",
+            "setpriv",
+            "--bounding-set",
+            "-net_admin,-sys_admin",
+            "--",
+        ],
+        &dir,
+        25_000,
+        secret_home,
+    );
     let agent = shell(&dir, "claude");
 
     // §6.7's dwell first; then the credential is read and sent, the socket is closed (the net
@@ -2073,7 +2131,8 @@ fn e2e_merge_a_relay_and_a_credential_upload_are_one_incident() {
          > $HOME/.claude/settings.json; sleep 8; true"
     );
     let mut child = spawn_retrying(
-        Command::new(&agent)
+        daemon
+            .command_inside(&agent)
             .args(["-c", &script])
             .env("HOME", &daemon.home)
             .stdout(Stdio::null())
@@ -2794,7 +2853,22 @@ fn e2e_merge_a_d2_joiner_pages_again_with_the_cards_incident_id() {
     let dir = temp_dir("merge-d2-joins");
     seed_first_seen(&dir);
     let (upload_port, _received, listener) = listener();
-    let daemon = Daemon::start_with(&dir, 25_000, secret_home);
+    let daemon = Daemon::start_with_prefix(
+        &[
+            "unshare",
+            "-r",
+            "-p",
+            "-f",
+            "--mount-proc",
+            "setpriv",
+            "--bounding-set",
+            "-net_admin,-sys_admin",
+            "--",
+        ],
+        &dir,
+        25_000,
+        secret_home,
+    );
     let agent = shell(&dir, "claude");
 
     let script = format!(
@@ -2805,7 +2879,8 @@ fn e2e_merge_a_d2_joiner_pages_again_with_the_cards_incident_id() {
          > $HOME/.claude/settings.json; sleep 8; true"
     );
     let mut child = spawn_retrying(
-        Command::new(&agent)
+        daemon
+            .command_inside(&agent)
             .args(["-c", &script])
             .env("HOME", &daemon.home)
             .stdout(Stdio::null())
@@ -2871,7 +2946,22 @@ fn e2e_merge_a_d4_joiner_that_does_not_raise_the_band_is_one_alert() {
     // connection end; the whole-repository volume goes to a listener of its own.
     let (volume_port, _volume_received, volume_listener) = listener();
     let (port, _received, listener) = listener();
-    let daemon = Daemon::start_with(&dir, 45_000, secret_home);
+    let daemon = Daemon::start_with_prefix(
+        &[
+            "unshare",
+            "-r",
+            "-p",
+            "-f",
+            "--mount-proc",
+            "setpriv",
+            "--bounding-set",
+            "-net_admin,-sys_admin",
+            "--",
+        ],
+        &dir,
+        45_000,
+        secret_home,
+    );
     let agent = shell(&dir, "claude");
 
     let script = format!(
@@ -2881,7 +2971,8 @@ fn e2e_merge_a_d4_joiner_that_does_not_raise_the_band_is_one_alert() {
         volume_script(volume_port, 60_000_000)
     );
     let mut child = spawn_retrying(
-        Command::new(&agent)
+        daemon
+            .command_inside(&agent)
             .args(["-c", &script])
             .env("HOME", &daemon.home)
             .stdout(Stdio::null())

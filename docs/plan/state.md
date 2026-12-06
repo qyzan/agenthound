@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.12 — fifth audit redo · **Updated:** 2026-12-06 (T-263 merge partial; fifth audit filed: `audit-2026-12-06-kelima.md`; work restarts from T-243 on `plan/audit5-2026-12-06`; `main` = **T-209** (`e325719`); branches `task/T-244-*`…`task/T-258-*`, `task/T-241-measure-pss` are reference only)
+**Milestone:** M6.12 — fifth audit redo · **Updated:** 2026-12-06 (T-263 merge done; fifth audit filed: `audit-2026-12-06-kelima.md`; work restarts from T-243 on `plan/audit5-2026-12-06`; `main` = **T-209** (`e325719`); branches `task/T-244-*`…`task/T-258-*`, `task/T-241-measure-pss` are reference only)
 
 ## Now
 
@@ -24,7 +24,7 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
-| T-263 | §6 merge: a sessionless finding never merges; a joining D1/D2 or band-raising rule pages once more with the card's `incident_id` (partial: host e2e_merge_ has 3 host-only failures, see log) | 2026-12-06 |
+| T-263 | §6 merge: a sessionless finding never merges; a joining D1/D2 or band-raising rule pages once more with the card's `incident_id` | 2026-12-06 |
 | T-262 | §6 merges within one session; joining D1/D2 or band-raising rules page (spec only, docs) | 2026-12-06 |
 | T-261 | the §6.7 dwell of an agent counts from its `/proc/<pid>/stat` start time (clamped to `now`), not the poll tick that first saw it; `scripts/no-agent.sh` e2e `e2e_exfil_`/`e2e_cred_` pass | 2026-12-06 |
 | T-260 | the daemon's own credential reads (baseline, diff) are marked and dropped by the secret watcher for 250 ms; a stranger's read is still AI-CRED-002 | 2026-12-06 |
