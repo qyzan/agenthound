@@ -104,9 +104,14 @@ export function Doctor({ backend = ipcDoctor, revision = 0 }: DoctorProps) {
                         title={state.title}
                         summary={state.detail}
                     >
-                        <p className="ah-check-text">{state.detail}</p>
-                        <p className="ah-muted">{state.consequence}</p>
-                        {state.fix && <Fix upgrade={state.fix} label={`fix ${state.id}`} />}
+                        <DetailTable
+                            rows={[
+                                [t("doctor.detail_status"), <SeverityTag tone="warn" label="Degraded" />],
+                                [t("doctor.detail_what"), <span className="ah-check-text">{state.detail}</span>],
+                                [t("doctor.detail_consequence"), state.consequence],
+                                state.fix ? [t("doctor.detail_fix"), <Fix upgrade={state.fix} label={`fix ${state.id}`} />] : null,
+                            ]}
+                        />
                     </CheckRow>
                 ))}
                 {matrix.rows.map(row => (
@@ -130,27 +135,40 @@ export function Doctor({ backend = ipcDoctor, revision = 0 }: DoctorProps) {
                         title={row.capability.capability}
                         summary={row.reason ?? row.capability.sees}
                     >
-                        <div className="ah-capability-meta">
-                            {describeRow(row)} · {row.capability.sensor} · {row.capability.mechanism}
-                        </div>
-                        <dl className="ah-capability-sees">
-                            <div>
-                                <dt>{t("doctor.sees")}</dt>
-                                <dd>{row.capability.sees}</dd>
-                            </div>
-                            <div>
-                                <dt>{t("doctor.cannot_see")}</dt>
-                                <dd>{row.capability.misses}</dd>
-                            </div>
-                        </dl>
-                        {row.reason && <div className="ah-muted">{row.reason}</div>}
-                        {row.fidelity !== "full" && row.capability.upgrade && (
-                            <Fix upgrade={row.capability.upgrade} label={`fix ${row.capability.id}`} />
-                        )}
+                        <DetailTable
+                            rows={[
+                                [t("doctor.detail_status"), <span className="ah-capability-meta">{describeRow(row)}</span>],
+                                [t("doctor.detail_source"), `${row.capability.sensor} · ${row.capability.mechanism}`],
+                                [t("doctor.sees"), row.capability.sees],
+                                [t("doctor.cannot_see"), row.capability.misses],
+                                row.reason ? [t("doctor.detail_why"), row.reason] : null,
+                                row.fidelity !== "full" && row.capability.upgrade
+                                    ? [t("doctor.detail_fix"), <Fix upgrade={row.capability.upgrade} label={`fix ${row.capability.id}`} />]
+                                    : null,
+                            ]}
+                        />
                     </CheckRow>
                 ))}
             </ul>
         </div>
+    );
+}
+
+/** A check's detail as a two-column table: what each fact is, then the fact (T-289). */
+function DetailTable({ rows }: { rows: Array<[string, React.ReactNode] | null> }) {
+    return (
+        <table className="ah-detail-table">
+            <tbody>
+                {rows
+                    .filter((row): row is [string, React.ReactNode] => row !== null)
+                    .map(([label, value]) => (
+                        <tr key={label}>
+                            <th scope="row">{label}</th>
+                            <td>{value}</td>
+                        </tr>
+                    ))}
+            </tbody>
+        </table>
     );
 }
 

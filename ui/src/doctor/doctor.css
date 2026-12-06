@@ -163,3 +163,39 @@
     color: var(--ah-critical-text);
     font-size: 0.8rem;
 }
+
+/* T-289: a check's detail is a label/value table. */
+.ah-detail-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.95rem;
+    line-height: 1.5;
+}
+
+.ah-detail-table th,
+.ah-detail-table td {
+    padding: 0.55rem 0.75rem;
+    border-top: 1px solid var(--ah-border);
+    text-align: left;
+    vertical-align: top;
+}
+
+.ah-detail-table tr:first-child th,
+.ah-detail-table tr:first-child td {
+    border-top: 0;
+}
+
+.ah-detail-table th {
+    width: 11rem;
+    color: var(--ah-text-muted);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.ah-detail-table td {
+    color: var(--ah-text);
+}
+
+.ah-detail-table .ah-doctor-fix {
+    margin: 0;
+}
