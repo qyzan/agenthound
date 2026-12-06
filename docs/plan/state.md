@@ -3,24 +3,25 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.11 — fourth audit fixes · **Updated:** 2026-12-06 (fourth audit filed: `audit-2026-12-06-keempat.md`; `main` = **T-209** (`e325719`); T-210–T-241 wait for phases I + J; order = `freebuff-runbook.md`; board 182/212)
+**Milestone:** M6.12 — fifth audit redo · **Updated:** 2026-12-06 (fifth audit filed: `audit-2026-12-06-kelima.md`; work restarts from T-243 on `plan/audit5-2026-12-06`; `main` = **T-209** (`e325719`); branches `task/T-244-*`…`task/T-258-*`, `task/T-241-measure-pss` are reference only)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-244 | AI-REL-002 as §3.2 says: a Codex ChatGPT-login refresh and a Claude OAuth refresh are silent (vendor-shaped includes the family's own login shapes), and a relay token + base URL in `auth.json` is one alert | S | next |
+| T-259 | (redo of T-244) AI-REL-002: family login shapes are vendor-shaped, marks from the rule TOML, in-session rotation silent, one finding per write | S | next |
 
 ## Next
 
-1. `freebuff-runbook.md` phases: I (T-246, T-242, T-243, T-244, T-245) → J (T-247, T-248, T-249, T-255) → K (T-250, T-251, T-252) → L (T-253, T-254) → M (T-256, T-257, T-241, T-258).
-2. The user's decisions are in backlog.md's M6.11 intro (merge pages when D1/D2 or band-raising; WARM back-off; T-220/T-234 spec edits accepted except §6.1's transaction); do not reopen them.
+1. M6.12 order: N (T-259, T-260, T-261) → O (T-262, T-263, T-264, T-265) → P (T-266, T-267, T-268, T-269) → Q (T-270, T-271) → R (T-272, T-273, T-274, T-275). Each card branches from the previous card's branch.
+2. Proof rule (user decision 2026-12-06): the report pastes the Verify `test result` lines verbatim and names the new tests; a code card whose commit touches nothing under `crates/ ui/ rules/ scripts/ tests/ xtask/` is blocked, not done.
+3. M6.11 decisions still hold (backlog M6.11 intro); do not reopen them.
 
 ## Blocked
-- **T-241 (blocked):** the shipped shell has no hidden/tray state; unblocked by T-257. Open window measured 209.2 MB PSS (release bundle, fake home).
-- **NEW-14 (P0, fourth audit):** T-210 diffs `~/.claude/.credentials.json` and `~/.codex/auth.json`, so tokens are stored in `config.change`, shown in Activity and written by `export.bundle` — fixed by T-242/T-243; nothing from T-210 on merges before.
-- **T-204 (partial):** fanotify reader not built (T-258); in a user namespace the probe picks a proc connector that delivers nothing (T-252).
-- **T-173 (partial):** PSS over budget on the spike harness; superseded by T-241's shipped-bundle number.
+- **NEW-15/NEW-16 (P0, still open):** a plain daemon start fires AI-CRED-002 critical; a Codex ChatGPT-login refresh fires AI-REL-002 critical — T-260, T-259.
+- **NEW-29:** under `scripts/no-agent.sh` (procfs poll) the session e2e tests are red since T-246; on this host they pass only because the host's `claude` keeps a session warm — T-261.
+- **T-204 (partial):** fanotify reader not built (T-275).
+- **T-173 (partial):** PSS over budget; superseded by T-274's shipped-bundle number.
 
 ## Done (last 4)
 | ID | Task | Date |
