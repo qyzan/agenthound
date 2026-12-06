@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-06 (T-232 done — a signed bundle is verified with `ring`, refused unless every rule's sha256 and the whole document's signature hold, stored by atomic rename only after it loads, and the last good one stays; the daemon runs the shipped detectors with the bundle's rule data and says which bundle it uses in `status.get` and Doctor, with Settings showing it beside `rules.channel`; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 178/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-06 (T-233 done — ADR-0012 fixes the terminal wrapper's minimum: `agenthound run -- <agent>` needs the daemon, announces the session, marks the child's environment and mirrors its status, `proxied` means launched-by-us rather than masked, the daemon answers `sessions.list`, and install writes one delimited block into the detected shell's config plus a PATH shim that remove deletes byte for byte; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 179/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-233 | **ADR card (docs only).** ADR-0012 terminal wrapper (ARCHITECTURE §11.4 *Protection* v0.3, desktop.md *Install terminal wrapper*): what `agenthound run -- <agent>` does at minimum (records the session and marks it `proxied`; the masking proxy itself stays v0.3), which shell files it edits and how it is undone | S | todo |
+| T-234 | `prevent.wrapper` works as ADR-0012 says: *Install terminal wrapper* adds the shell function + PATH shim to a fake home's shell config, `agenthound run -- claude` starts the session marked `proxied`, *Remove* restores the file byte for byte | M | todo |
 
 ## Next
 
@@ -27,10 +27,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-233 | ADR-0012: `agenthound run -- <agent>` requires the daemon, records and marks the session `proxied` (visibility, not masking), `sessions.list` exposes it, one delimited versioned block in bash/zsh/fish config plus a PATH shim, removal deletes exactly that region and no stored `prevent.wrapper` key | 2026-12-06 |
 | T-232 | bundles verify (`ring` Ed25519 over the exact body bytes), rules carry their own sha256, install refuses a stale version or a rule that does not load and renames atomically so a refusal leaves the old pair intact; the daemon runs the shipped detectors with the bundle's data and reports `rules_bundle` in `status.get`/Doctor, Settings shows it; `fetch_allowed` gates the fetch (pinned/cord/no key) | 2026-12-06 |
 | T-231 | ADR-0011 rule bundles: `{schema, body, signature, key_id}` per GET with the body's exact bytes signed (2 MiB/500-rule limits), stable/beta = one pipeline's publications, `pinned` = no fetch, `rules.agenthound.dev/v1/<channel>/bundle.json`, Ed25519 `ring` with compiled-in key ids and one-release rotation, store-validate-rename with version increase and stored→shipped fallback, 24 h cadence under `alerts.no_egress` | 2026-12-06 |
 | T-237 | `status.get.sensors` built from one aggregate per kind (`SensorStates`/`sensor_names`), so two watched directories are one `sensor-file`; `:stopped` once for a dead kind, absent for one never started; Doctor's degraded rows and the wizard count unchanged | 2026-12-06 |
-| T-236 | one toast per new open critical (`dueNotifications` called from the batch that re-reads the timeline, ids kept in a ref, first read is a baseline), clicking it opens the incident on the Timeline screen, *Dismiss* clears it; high never toasts | 2026-12-06 |
 
 ## Facts a resuming agent needs
 

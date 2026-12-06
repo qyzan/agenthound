@@ -136,7 +136,7 @@ requires scrolling past advanced options.
 | | Log level | `app.log_level` |
 | | Cut the cord (`--no-egress`) | `alerts.no_egress` |
 | Protection (v0.3) | Launch agents through the masking proxy | `prevent.proxy.mode` |
-| | Terminal wrapper (installed / not installed) | `prevent.wrapper` |
+| | Terminal wrapper (installed / not installed) | `prevent.wrapper` — read-only, from `wrapper.status` ([ADR-0012](adr/0012-terminal-wrapper.md) §5): the shell files are the truth, there is no stored key |
 | | Config guard (warn / block / off) | `prevent.guard.mode` |
 
 `detect.preset` is a depth-and-permission profile, not a sensitivity slider
@@ -258,6 +258,9 @@ for the GUI.
 | `allowlist.add` / `allowlist.list` | allow a destination or path with a mandatory reason; list entries with their reason, caller and time |
 | `snooze.add` / `snooze.list` | mute a rule or a project for 1–7 days with a reason; list the mutes still running with the moment they end |
 | `events.subscribe` | push stream; replaces polling entirely |
+| `sessions.list` | the sessions this daemon holds now, each `proxied` (launched by `agenthound run`) or `direct` ([ADR-0012](adr/0012-terminal-wrapper.md) §2) |
+| `session.open` / `session.close` | the terminal wrapper records its launch, with the child's pid and family, and closes it on exit |
+| `wrapper.status` / `wrapper.install` / `wrapper.remove` | the terminal wrapper's shell block and PATH shim: what is installed, install after confirmation, remove byte for byte (ADR-0012 §3–§4) |
 | `hook.event` | the installed Claude/Codex hook hands the daemon its `PreToolUse` payload; answers `stored: false` rather than failing, so a hook never blocks a tool call |
 
 Push, not poll: one subscription per window, server-side coalescing at 250 ms. A hidden
