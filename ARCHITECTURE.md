@@ -394,11 +394,17 @@ whenever an attacker claims the daemon "wasn't running".
 
 | Metric | IDLE | WARM | WARM, agent quiet | COLD / deep scan |
 |---|---|---|---|---|
-| CPU | < 0.1 % | ≤ 3 % | < 0.2 % | ≤ 15 % for ≤ 2 s |
+| CPU | < 0.1 % | ≤ 3 % | < 1 % | ≤ 15 % for ≤ 2 s |
 | RSS | ≤ 60 MB | ≤ 120 MB | ≤ 120 MB | peak 150 MB |
-| Wakeups | ≤ 0.2 /s | ≤ 2 /s | ≤ 1 /s | burst only |
+| Wakeups | ≤ 0.2 /s | ≤ 2 /s | ≤ 2 /s | burst only |
 | Disk writes | < 1 MB/h | < 20 MB/h | < 1 MB/h | < 50 MB per scan |
 | Battery | ≤ 0.5 %/h on a typical laptop | — | — | — |
+
+The *WARM, agent quiet* column is the measured back-off (T-271: 1.58 wakeups/s, 0.63 % CPU with a
+quiet agent, against 5–11 /s before it) plus a margin — user decision 2026-12-06, the same rule
+as the window budget (ADR-0013). Three samplers each waking every 2 s set a floor of 1.5 /s, and
+the network sampler's `sock_diag` dump costs in proportion to every socket on the machine; making
+it cheaper is a later card, not a reason to drop the back-off.
 
 `agenthound stats` reports live usage against these numbers. A governor degrades
 sampling (never correctness) when a budget is exceeded, and the UI says so — silent
