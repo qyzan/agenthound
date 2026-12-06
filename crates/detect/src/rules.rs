@@ -8,6 +8,7 @@
 //! Nothing here reads a YAML rule or a predicate grammar: `detection-spec.md` §3.1–§3.3 describe
 //! the shapes, and ADR-0008 makes the code the authority for the shipping set.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::Deserialize;
@@ -265,9 +266,14 @@ fn last_segment(key: &str) -> &str {
 pub struct CredentialRelay {
     meta: RuleMeta,
     files: Vec<String>,
-    endpoint_keys: Vec<String>,
+    pub(crate) endpoint_keys: Vec<String>,
     vendor_endpoints: Vec<String>,
     credential_keys: Vec<String>,
+    pub(crate) vendor_marks: Vec<String>,
+    /// The last write per file that already produced a finding: one write is at most one
+    /// finding, however many of its leaves are relays (T-259).
+    #[serde(skip)]
+    last_write: BTreeMap<String, u64>,
 }
 
 impl CredentialRelay {
@@ -277,6 +283,11 @@ impl CredentialRelay {
         }
         let file = text(event, "file")?;
         if !self.files.iter().any(|pattern| file_matches(pattern, file)) {
+            return None;
+        }
+        // T-259: a write the owning family's own session made is a rotation, stamped by the
+        // daemon when it drains the row. A rotation is the agent's doing, not a repoint.
+        if event.get("rotation").and_then(Value::as_bool) == Some(true) {
             return None;
         }
         let keys = strings(event, "keys");
@@ -317,6 +328,17 @@ impl Detector for CredentialRelay {
 
     fn feed(&mut self, event: &Value) -> Option<Finding> {
         self.fires(event)?;
+        // T-259: the sensor stores one row per changed leaf, all carrying the write they came
+        // from. The first relay leaf of a write is the finding; its siblings are the same write.
+        if let (Some(file), Some(write)) = (
+            text(event, "file"),
+            event.get("write").and_then(Value::as_u64),
+        ) {
+            if self.last_write.get(file) == Some(&write) {
+                return None;
+            }
+            self.last_write.insert(file.to_string(), write);
+        }
         let evidence = event_id(event).into_iter().collect();
         Some(self.meta.finding(evidence))
     }

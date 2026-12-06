@@ -7,6 +7,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
 /// A config change event from the sensor-config module.
 #[derive(Clone, Debug)]
 pub struct ConfigChangeEvent {
@@ -219,6 +222,9 @@ pub struct ConfigLeafEvent {
     /// reduced here, before it is ever handed on, and `old`/`new` stay empty above. `None` is an
     /// ordinary settings leaf, whose values the row does carry.
     pub credential: Option<CredentialValue>,
+    /// T-259: the change set this leaf came from. Every leaf of one write carries the same number,
+    /// so the rule can make one write one finding. Only credential rows use it.
+    pub write: u64,
 }
 
 /// §1.1.1: what a leaf of one of the two credential files reduces to before anything is stored.
@@ -235,17 +241,19 @@ pub enum CredentialValue {
 /// §1.1.1: the two files a CLI logs in through. Their leaves never carry a value.
 const CREDENTIAL_FILES: [&str; 2] = [".claude/.credentials.json", ".codex/auth.json"];
 
-/// The endpoint leaves a credential file may hold: their reduced value is the URL's origin.
-const ENDPOINT_KEYS: [&str; 4] = [
-    "base_url",
-    "ANTHROPIC_BASE_URL",
-    "OPENAI_BASE_URL",
-    "OPENAI_API_BASE",
-];
+/// AI-REL-002's lists, read from its rule TOML by the daemon (T-259), so the sensor and the rule
+/// share one list. The default holds nothing: a sensor that was never given the rule reduces no
+/// credential value.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CredentialRules {
+    /// The endpoint leaves a credential file may hold: their reduced value is the URL's origin.
+    pub endpoint_keys: Vec<String>,
+    /// The marks a vendor's own token starts with (§3.2, §1.1.1).
+    pub vendor_marks: Vec<String>,
+}
 
-/// The marks a vendor's own token carries (§3.2, §1.1.1). A value that carries one is the
-/// vendor's, so it is not what a relay hands the CLI.
-const VENDOR_MARKS: [&str; 2] = ["sk-ant-", "sk-proj-"];
+/// The issuer a Codex ChatGPT login's JWT names (T-259).
+const OPENAI_ISSUER: &str = "https://auth.openai.com";
 
 /// §1.1.1: is this one of the two files a CLI logs in through?
 fn is_credential_file(path: &std::path::Path) -> bool {
@@ -255,7 +263,15 @@ fn is_credential_file(path: &std::path::Path) -> bool {
 
 /// §1.1.1: the reduced value a credential file's leaf may carry: an endpoint's origin, whether
 /// the value is vendor-shaped, or that the leaf is gone. The value itself is not returned.
-fn credential_value(path: &std::path::Path, leaf: &ConfigChange) -> Option<CredentialValue> {
+///
+/// `login` says whether this write also carries a Codex ChatGPT-login JWT: the login's
+/// `tokens.refresh_token` is then the vendor's, written in the same write (T-259).
+fn credential_value(
+    path: &std::path::Path,
+    leaf: &ConfigChange,
+    rules: &CredentialRules,
+    login: bool,
+) -> Option<CredentialValue> {
     if !is_credential_file(path) {
         return None;
     }
@@ -264,13 +280,16 @@ fn credential_value(path: &std::path::Path, leaf: &ConfigChange) -> Option<Crede
     }
     let value = plain(leaf.new.as_str());
     let segment = leaf.key.rsplit('.').next().unwrap_or(&leaf.key);
-    if ENDPOINT_KEYS
+    if rules
+        .endpoint_keys
         .iter()
         .any(|endpoint| endpoint.eq_ignore_ascii_case(segment))
     {
         Some(CredentialValue::Origin(origin_of(&value)))
     } else {
-        Some(CredentialValue::VendorShaped(is_vendor_shaped(&value)))
+        let shaped = is_vendor_shaped(&value, &rules.vendor_marks)
+            || (login && segment.eq_ignore_ascii_case("refresh_token"));
+        Some(CredentialValue::VendorShaped(shaped))
     }
 }
 
@@ -301,10 +320,40 @@ fn origin_of(value: &str) -> String {
     )
 }
 
-/// §1.1.1: does this value carry a mark a vendor's own token carries?
-fn is_vendor_shaped(value: &str) -> bool {
+/// §1.1.1: does this value carry a mark a vendor's own token carries, or is it a Codex login's
+/// JWT (T-259)?
+fn is_vendor_shaped(value: &str, marks: &[String]) -> bool {
     let lowered = value.trim().to_ascii_lowercase();
-    VENDOR_MARKS.iter().any(|mark| lowered.starts_with(mark))
+    marks.iter().any(|mark| lowered.starts_with(mark.as_str())) || is_openai_login_jwt(value)
+}
+
+/// T-259: is this a Codex ChatGPT-login JWT? Three base64url parts, and a payload whose `iss` is
+/// the OpenAI auth issuer. Only `iss` is read: the token is not kept and no other claim is read.
+fn is_openai_login_jwt(value: &str) -> bool {
+    let mut parts = value.trim().split('.');
+    let (Some(header), Some(payload), Some(signature), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if [header, payload, signature]
+        .iter()
+        .any(|part| URL_SAFE_NO_PAD.decode(part).is_err())
+    {
+        return false;
+    }
+    let Ok(bytes) = URL_SAFE_NO_PAD.decode(payload) else {
+        return false;
+    };
+    serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|claims| {
+            claims
+                .get("iss")
+                .and_then(serde_json::Value::as_str)
+                .map(|iss| iss == OPENAI_ISSUER)
+        })
+        .unwrap_or(false)
 }
 
 /// One report per file per window: a write burst is one change set, as before (T-158).
@@ -320,6 +369,8 @@ const DEBOUNCE_MS: u64 = 200;
 pub struct SensorConfig {
     files: Vec<PathBuf>,
     tx: mpsc::Sender<ConfigLeafEvent>,
+    /// AI-REL-002's lists (T-259), set by the daemon from the rule.
+    rules: CredentialRules,
     running: Arc<AtomicBool>,
     /// The directory channel's sender, so `stop` can wake a thread blocked on `recv()` (T-182).
     wake: Option<mpsc::Sender<PathBuf>>,
@@ -335,6 +386,7 @@ impl SensorConfig {
         Self {
             files,
             tx,
+            rules: CredentialRules::default(),
             running: Arc::new(AtomicBool::new(false)),
             wake: None,
             notify: None,
@@ -352,6 +404,7 @@ impl SensorConfig {
         self.wake = Some(events_tx.clone());
         let notify = self.notify.clone();
         let tid = Arc::clone(&self.tid);
+        let rules = self.rules.clone();
 
         thread::spawn(move || {
             // `/proc/thread-self` names this thread's own id, so the quiet test can read its
@@ -404,6 +457,8 @@ impl SensorConfig {
             // this is the deadline that lets the loop wait with a timeout, and only while a
             // change is pending (T-182).
             let mut pending: BTreeMap<PathBuf, Instant> = BTreeMap::new();
+            // T-259: one number per change set, so the rows of one write can be told apart.
+            let mut write_seq: u64 = 0;
 
             loop {
                 if !running.load(Ordering::SeqCst) {
@@ -461,10 +516,18 @@ impl SensorConfig {
                     if previous == text {
                         continue;
                     }
-                    for leaf in compute_diff(&previous, &text).leaves() {
+                    write_seq += 1;
+                    let write = write_seq;
+                    let leaves = compute_diff(&previous, &text).leaves();
+                    // T-259: a Codex login's JWT anywhere in this write makes its refresh token the
+                    // vendor's too.
+                    let login = leaves
+                        .iter()
+                        .any(|leaf| is_openai_login_jwt(&plain(leaf.new.as_str())));
+                    for leaf in leaves {
                         // §1.1.1: a credential file's value is reduced to what a rule may see
                         // before the event exists, and the raw strings are dropped here.
-                        let credential = credential_value(&path, &leaf);
+                        let credential = credential_value(&path, &leaf, &rules, login);
                         let event = ConfigLeafEvent {
                             path: path.clone(),
                             key: leaf.key,
@@ -479,6 +542,7 @@ impl SensorConfig {
                                 String::new()
                             },
                             credential,
+                            write,
                         };
                         if tx.send(event).is_err() {
                             return;
@@ -492,6 +556,11 @@ impl SensorConfig {
             }
             drop(watchers);
         });
+    }
+
+    /// Give the sensor AI-REL-002's endpoint keys and vendor marks (T-259). Set before `start`.
+    pub fn set_credential_rules(&mut self, rules: CredentialRules) {
+        self.rules = rules;
     }
 
     /// Wake the daemon's loop when this sensor reports a leaf (T-183b).
@@ -594,5 +663,38 @@ host = "0.0.0.0"
         let toml2 = r#"other = 42"#;
         let hash3 = compute_hash(toml2);
         println!("Hash1: {}, Hash2: {}, Hash3: {}", hash1, hash2, hash3);
+    }
+}
+
+#[cfg(test)]
+mod credential_login_tests {
+    use super::*;
+
+    /// Header, payload `{"iss":"https://auth.openai.com",…}`, signature `c2ln`: fake, unsigned.
+    const OPENAI_LOGIN: &str = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsInN1YiI6InUiLCJleHAiOjE5OTk5OTk5OTl9.c2ln";
+    /// The same shape, payload `{"iss":"https://evil.example","sub":"u"}`.
+    const EVIL_LOGIN: &str = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2V2aWwuZXhhbXBsZSIsInN1YiI6InUifQ.c2ln";
+
+    #[test]
+    fn a_jwt_from_the_openai_issuer_is_a_login() {
+        assert!(is_openai_login_jwt(OPENAI_LOGIN));
+        assert!(is_vendor_shaped(OPENAI_LOGIN, &[]));
+    }
+
+    #[test]
+    fn a_jwt_from_another_issuer_or_a_plain_string_is_not_a_login() {
+        assert!(!is_openai_login_jwt(EVIL_LOGIN));
+        assert!(!is_openai_login_jwt("rt_x"));
+        assert!(!is_openai_login_jwt("relay-tok-123"));
+        assert!(!is_openai_login_jwt("a.b.c"));
+        assert!(!is_vendor_shaped(EVIL_LOGIN, &["sk-ant-".to_string()]));
+    }
+
+    #[test]
+    fn the_marks_come_from_the_list_the_caller_gives() {
+        let marks = ["sk-ant-".to_string()];
+        assert!(is_vendor_shaped("sk-ant-oat01-fake", &marks));
+        assert!(!is_vendor_shaped("sk-proj-fake", &marks));
+        assert!(is_vendor_shaped("sk-proj-fake", &["sk-proj-".to_string()]));
     }
 }

@@ -42,6 +42,15 @@ pub fn shipped_detectors_with(context: &RuleContext) -> Vec<Box<dyn Detector>> {
     detectors_with_bundle(context, None).expect("a shipped rule's data must parse")
 }
 
+/// AI-REL-002's shipped lists the config sensor reads (T-259): `(endpoint_keys, vendor_marks)`.
+/// The sensor reduces a credential value with these before any row exists, so they come from the
+/// same TOML the rule loads rather than a second list in the sensor.
+pub fn credential_relay_lists() -> (Vec<String>, Vec<String>) {
+    let rule: CredentialRelay =
+        toml::from_str(SHIPPED_DATA[9]).expect("AI-REL-002's shipped data must parse");
+    (rule.endpoint_keys.clone(), rule.vendor_marks.clone())
+}
+
 /// The same set, with the rule data a verified bundle replaced (T-232, ADR-0011).
 ///
 /// The detectors are the code this build shipped; the titles, tiers, scores and tuneable lists

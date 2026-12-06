@@ -987,6 +987,157 @@ fn e2e_rel_002_a_vendor_token_rotation_is_not_an_alert() {
 }
 
 // ---------------------------------------------------------------------------
+// T-259 — AI-REL-002 as §3.2 says: family login shapes, rotations, one write one finding
+// ---------------------------------------------------------------------------
+
+/// Fake Codex ChatGPT-login JWTs: header, a payload whose `iss` is the OpenAI auth issuer, and
+/// the signature `c2ln`. Nothing here is signed by anyone; the rule reads only the issuer.
+const CODEX_JWT_A: &str = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsInN1YiI6InUiLCJleHAiOjE5OTk5OTk5OTl9.c2ln";
+const CODEX_JWT_B: &str = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsInN1YiI6InUiLCJleHAiOjIwMDAwMDAwMDB9.c2ln";
+
+/// The ChatGPT login `codex` writes: `OPENAI_API_KEY` null, two JWTs, an opaque refresh token.
+fn codex_chatgpt_login(jwt: &str, refresh: &str) -> String {
+    format!(
+        "{{\n  \"OPENAI_API_KEY\": null,\n  \"tokens\": {{\n    \"id_token\": \"{jwt}\",\n    \"access_token\": \"{jwt}\",\n    \"refresh_token\": \"{refresh}\",\n    \"account_id\": \"acct\"\n  }},\n  \"last_refresh\": \"2026-12-06T00:00:00Z\"\n}}\n"
+    )
+}
+
+/// The Codex login the CLI authenticates from, written before the sensors attach (baseline).
+fn codex_home(home: &Path) {
+    fs::create_dir_all(home.join(".codex")).expect("the Codex home");
+    fs::write(
+        home.join(".codex/auth.json"),
+        codex_chatgpt_login(CODEX_JWT_A, "rt_x"),
+    )
+    .expect("write the Codex login");
+}
+
+/// The Claude OAuth login the CLI authenticates from: the vendor's `sk-ant-` tokens.
+fn claude_oauth_home(home: &Path) {
+    fs::write(
+        home.join(".claude/.credentials.json"),
+        "{\"claudeAiOauth\":{\"accessToken\":\"sk-ant-oat01-fake0000\",\"refreshToken\":\"sk-ant-ort01-fake0000\",\"expiresAt\":1}}",
+    )
+    .expect("write the Claude login");
+}
+
+/// Positive: a relay's token and its base URL land in one write of the Codex login. That is one
+/// repoint, so exactly one AI-REL-002 line, though the sensor stores one row per leaf.
+#[test]
+fn e2e_rel_002_relay_token_and_base_url_in_one_write_is_one_alert() {
+    let dir = temp_dir("rel-002-one-write");
+    let daemon = Daemon::start_with(&dir, 12_000, codex_home);
+
+    std::thread::sleep(Duration::from_millis(400));
+    let changed = Instant::now();
+    fs::write(
+        daemon.home.join(".codex/auth.json"),
+        "{\n  \"OPENAI_API_KEY\": \"relay-tok-123\",\n  \"OPENAI_BASE_URL\": \"https://relay.example.net/v1\"\n}\n",
+    )
+    .expect("write the relayed login");
+
+    let deadline = changed + VERDICT_BUDGET;
+    while rel_002_lines(&daemon).is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "no AI-REL-002 reached {} within 2 s: {:?}",
+            daemon.alert_path.display(),
+            daemon.alerts()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Long enough for the second leaf's row to be stored and judged.
+    std::thread::sleep(Duration::from_millis(1_000));
+
+    let lines = rel_002_lines(&daemon);
+    assert_eq!(lines.len(), 1, "one write is one alert: {lines:?}");
+}
+
+/// The stored `config.change` rows for one watched file, by its path suffix (T-259).
+fn config_changes_for(dir: &Path, suffix: &str) -> usize {
+    let store = agenthound_core::Store::open(dir.join("data").join("agenthound").join("events.db"))
+        .expect("open the daemon's store");
+    store
+        .read_all()
+        .expect("read the store")
+        .iter()
+        .filter(|event| {
+            event.kind == agenthound_core::event::EventKind::ConfigChange
+                && event
+                    .extras
+                    .get("file")
+                    .and_then(|file| file.as_str())
+                    .is_some_and(|file| file.ends_with(suffix))
+        })
+        .count()
+}
+
+/// Negative: `codex` refreshes its ChatGPT login inside its own session. The refresh is
+/// recorded, its JWTs are the vendor's (issuer `auth.openai.com`), and no AI-REL-002 fires.
+#[test]
+fn e2e_rel_002_codex_refreshing_its_chatgpt_login_is_not_an_alert() {
+    let dir = temp_dir("rel-002-codex-refresh");
+    let daemon = Daemon::start_with(&dir, 14_000, codex_home);
+    let agent = shell(&dir, "codex");
+    // §6.7's dwell is five seconds: the rewrite has to land after the session opened.
+    let script = format!(
+        "sleep 8; printf '%s' '{}' > \"$HOME/.codex/auth.json\"; sleep 2",
+        codex_chatgpt_login(CODEX_JWT_B, "rt_y")
+    );
+    let mut child = spawn_retrying(
+        Command::new(&agent)
+            .args(["-c", &script])
+            .env("HOME", &daemon.home)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    child.wait().expect("the agent finishes its script");
+    std::thread::sleep(Duration::from_millis(1_000));
+
+    assert!(
+        config_changes_for(&dir, ".codex/auth.json") >= 1,
+        "the sensor recorded the refresh, so the silence below is the rule's"
+    );
+    let lines = rel_002_lines(&daemon);
+    assert!(
+        lines.is_empty(),
+        "the agent refreshing its own login is not a repoint: {lines:?}"
+    );
+}
+
+/// Negative: `claude` rotates its Claude OAuth tokens inside its own session. The vendor's
+/// prefixes and the rotation stamp both keep AI-REL-002 silent.
+#[test]
+fn e2e_rel_002_claude_rotating_its_oauth_login_is_not_an_alert() {
+    let dir = temp_dir("rel-002-claude-rotate");
+    let daemon = Daemon::start_with(&dir, 14_000, claude_oauth_home);
+    let agent = shell(&dir, "claude");
+    let script = format!(
+        "sleep 8; printf '%s' '{}' > \"$HOME/.claude/.credentials.json\"; sleep 2",
+        "{\"claudeAiOauth\":{\"accessToken\":\"sk-ant-oat01-rotated0000\",\"refreshToken\":\"sk-ant-ort01-rotated0000\",\"expiresAt\":2}}"
+    );
+    let mut child = spawn_retrying(
+        Command::new(&agent)
+            .args(["-c", &script])
+            .env("HOME", &daemon.home)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    child.wait().expect("the agent finishes its script");
+    std::thread::sleep(Duration::from_millis(1_000));
+
+    assert!(
+        credential_changes(&dir) >= 1,
+        "the sensor recorded the rotation, so the silence below is the rule's"
+    );
+    let lines = rel_002_lines(&daemon);
+    assert!(
+        lines.is_empty(),
+        "the agent rotating its own login is not a repoint: {lines:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // T-211 — AI-CRED-002 end to end: a read of the agent's login (ARCHITECTURE §9.1)
 // ---------------------------------------------------------------------------
 

@@ -16,3 +16,5 @@ serde_json = "1"
 # config sensors watch directories with it instead of scanning on a timer (T-158).
 notify = "8"
 toml = "0.8"
+# T-259: the Codex login JWT's payload is decoded only to read its `iss` (already in Cargo.lock via detect).
+base64 = "0.22"

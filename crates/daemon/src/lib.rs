@@ -437,6 +437,12 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     config_paths.sort();
     config_paths.dedup();
     let mut configs = SensorConfig::new(config_paths, config_tx);
+    // T-259: the endpoint keys and vendor marks come from AI-REL-002's rule, not a second list.
+    let (endpoint_keys, vendor_marks) = detect::credential_relay_lists();
+    configs.set_credential_rules(sensors::config_sensor::CredentialRules {
+        endpoint_keys,
+        vendor_marks,
+    });
     configs.set_notify(wake_tx.clone());
     configs.start();
     // T-230: §6.4's network sampling is scoped to the pids this run has seen execute; the sensor
@@ -602,7 +608,13 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             &agent_families,
             &mut stored_execs,
         )?;
-        appended += drain_configs(&config_rx, &store, &mut tick_rows, ipc.as_ref())?;
+        appended += drain_configs(
+            &config_rx,
+            &store,
+            &mut tick_rows,
+            ipc.as_ref(),
+            &mut session,
+        )?;
         appended += drain_secret_reads(
             &secret_rx,
             &store,
@@ -2465,16 +2477,45 @@ fn drain_configs(
     store: &Store,
     observed: &mut Vec<Value>,
     ipc: Option<&IpcServer>,
+    session: &mut Session,
 ) -> Result<usize, RuntimeError> {
     let mut appended = 0;
     while let Ok(leaf) = rx.try_recv() {
+        let mut event = config_event(&leaf);
+        // T-259: the agent refreshing its own login is a rotation, not a repoint (AI-REL-002).
+        // Only a value the family writes itself is silenced: an endpoint change, or a token no
+        // family's shape matches, stays a finding even inside the family's session (§3.2).
+        let family_shaped = matches!(leaf.credential, Some(CredentialValue::VendorShaped(true)));
+        if family_shaped && is_rotation(&leaf.path, session, Instant::now()) {
+            event
+                .set_extra("rotation", serde_json::json!(true))
+                .expect("rotation is not an envelope key");
+        }
         let id = store
-            .append(&config_event(&leaf))
+            .append(&event)
             .map_err(|error| RuntimeError::Append { error })?;
         record_stored(store, ipc, &id, observed)?;
         appended += 1;
     }
     Ok(appended)
+}
+
+/// T-259: a credential file's write is a rotation when a warm session holds an agent of the
+/// file's owning family, because that agent is the one that wrote its own login.
+fn is_rotation(path: &Path, session: &mut Session, now: Instant) -> bool {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let owner = if text.ends_with(".claude/.credentials.json") {
+        "claude-code"
+    } else if text.ends_with(".codex/auth.json") {
+        "codex"
+    } else {
+        return false;
+    };
+    session.is_warm(now)
+        && session
+            .live_agents()
+            .iter()
+            .any(|(_, family, _)| family.as_str() == owner)
 }
 
 /// One `file.read` row per secret a session touches, and none outside a session (T-203).
@@ -2782,6 +2823,10 @@ fn config_event(leaf: &ConfigLeafEvent) -> Event {
         event
             .set_extra("changed", serde_json::json!(true))
             .expect("changed is not an envelope key");
+        // T-259: the write this leaf came from, so the rule can make one write one finding.
+        event
+            .set_extra("write", serde_json::json!(leaf.write))
+            .expect("write is not an envelope key");
         match credential {
             CredentialValue::Origin(origin) => {
                 event

@@ -9,7 +9,7 @@
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-259 | (redo of T-244) AI-REL-002: family login shapes are vendor-shaped, marks from the rule TOML, in-session rotation silent, one finding per write | S | next |
+| T-260 | (redo of T-245) the daemon's own credential reads are not reads | M | next |
 
 ## Next
 
@@ -26,6 +26,7 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-259 | AI-REL-002 as §3.2 says: family login shapes (Claude `sk-ant-oat/ort`, Codex ChatGPT JWT by `iss` + its refresh token) are vendor-shaped; the marks come from the rule TOML; a family-shaped rotation in a warm session is silent; one write is one finding | 2026-12-06 |
 | T-243 | the config sensor reduces a credential file's leaf to `origin`/`vendor_shaped` before any row exists, so `events.db`, `timeline.query`, `incident.get` and `export.bundle` carry the key + *changed* only; rows T-210–T-241 wrote are scrubbed once at start and replay as a trim (`scrub_events`) | 2026-12-06 |
 | T-242 | detection-spec §1.1.1 gives the two credential files a value-free `config.change` (`keys`, `changed`, `delta[].origin`/`vendor_shaped`, never `old`/`new`/`new_value`); §3.2 defines vendor-shaped and says a family's own in-session rotation is silent and one write is one finding; alerting §6 says no credential value reaches store/timeline/`incident.get`/export and the old rows are scrubbed once as a trim | 2026-12-06 |
 | T-246 | `scripts/no-agent.sh` runs a command in a fresh user + PID namespace with `net_admin`/`sys_admin` dropped, exits 2 with the reason instead of falling back; `xtask check` runs `runtime_wake_` and `idle_budget --release` through it, closing T-185/T-188 (idle 0.149 wakeups/s, 0.000 % CPU, 9.6 MB, 0 MB/h; wake 3/3) | 2026-12-06 |

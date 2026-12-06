@@ -14,6 +14,10 @@ vendor_endpoints = ["https://api.anthropic.com", "https://api.openai.com"]
 # not; a rotation that keeps the prefix is the vendor's own doing. Which values are vendor-shaped
 # is decided where the value still exists — the config sensor, before anything is stored
 # (detection-spec §1.1.1) — so the row carries `vendor_shaped` and this rule never sees a token.
+# The marks a vendor's own token starts with. The config sensor reads them from here, so the
+# sensor and the rule share one list (detection-spec §1.1.1). Codex's ChatGPT login is shaped by
+# its JWT issuer instead, which the sensor checks itself.
+vendor_marks = ["sk-ant-", "sk-proj-"]
 credential_keys = [
     "token", "accessToken", "refreshToken", "apiKey",
     "access_token", "refresh_token", "api_key",
