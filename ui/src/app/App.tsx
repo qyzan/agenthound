@@ -33,6 +33,16 @@ import { Button, Pill } from "../components/primitives";
 import { ipcSettings, type SettingsBackend } from "../settings/backend";
 import type { ThemeName } from "../theme/tokens";
 import "./shell.css";
+import { ResizeEdges, WindowControls } from "./WindowControls";
+
+/** Simple line icons for the sidebar (one 24x24 path each). */
+const NAV_ICONS: Record<string, string> = {
+    overview: "M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10",
+    timeline: "M3 12h4l3-8 4 16 3-8h4",
+    agents: "M4 6h16v10H4zM8 20h8M12 16v4",
+    doctor: "M12 21s-8-5-8-11a4.5 4.5 0 0 1 8-2.5A4.5 4.5 0 0 1 20 10c0 6-8 11-8 11z",
+    settings: "M4 7h10M18 7h2M4 17h2M10 17h10M16 4v6M8 14v6",
+};
 import { Overview } from "../overview/Overview";
 import { NAV, targetForLink, type Screen } from "./screens";
 import {
@@ -439,37 +449,51 @@ export function App({
           : t("app.watching");
 
     return (
-        <div className="ah-window" data-locale={activeLocale}>
-            <header className="ah-header">
-                <div className="ah-header-row">
-                    <div className="ah-brand">
-                        <svg
-                            width="24"
-                            height="24"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            aria-hidden="true"
+        <div className="ah-window ah-window-shell" data-locale={activeLocale}>
+            <ResizeEdges />
+            <aside className="ah-sidebar">
+                <div className="ah-brand" data-tauri-drag-region>
+                    <svg
+                        width="24"
+                        height="24"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                    >
+                        <path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z" />
+                    </svg>
+                    <span className="ah-brand-name">{t("app.agenthound")}</span>
+                </div>
+                <nav aria-label={t("app.screens")} className="ah-side-nav">
+                    {NAV.map(item => (
+                        <button
+                            key={item.screen}
+                            type="button"
+                            className="ah-side-item"
+                            data-pinned={item.screen === "settings" ? "true" : undefined}
+                            onClick={() => goTo(item.screen)}
+                            aria-current={screen === item.screen ? "page" : undefined}
+                            title={item.label}
                         >
-                            <path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z" />
-                        </svg>
-                        {t("app.agenthound")}</div>
-                    <nav aria-label={t("app.screens")} className="ah-tabs">
-                        {NAV.map(item => (
-                            <Button
-                                key={item.screen}
-                                variant="tab"
-                                onClick={() => goTo(item.screen)}
-                                aria-current={screen === item.screen ? "page" : undefined}
-                            >
-                                {item.label}
-                            </Button>
-                        ))}
-                    </nav>
-                    <div className="ah-status" aria-label={t("app.tray")}>
+                            <svg viewBox="0 0 24 24" aria-hidden="true" className="ah-side-icon">
+                                <path d={NAV_ICONS[item.screen] ?? NAV_ICONS.overview} />
+                            </svg>
+                            {item.label}
+                        </button>
+                    ))}
+                </nav>
+            </aside>
+            <div className="ah-right">
+            <header className="ah-header" data-tauri-drag-region>
+                <div className="ah-header-row" data-tauri-drag-region>
+                    <h1 className="ah-header-title" data-tauri-drag-region>
+                        {NAV.find(item => item.screen === screen)?.label ?? ""}
+                    </h1>
+                    <div className="ah-status" aria-label={t("app.tray")} data-tauri-drag-region>
                         <span role="img" aria-label={t("app.tray_tone", { tone })} data-tone={tone}>
                             ●
                         </span>
@@ -487,6 +511,7 @@ export function App({
                             {themeChoice === "light" ? "☀" : "☾"}
                         </Button>
                     </div>
+                    <WindowControls />
                 </div>
             </header>
             {toast && (
@@ -512,6 +537,7 @@ export function App({
                         {t("app.dismiss")}</Button>
                 </div>
             )}
+            <div className="ah-scroll" data-testid="scroll-area">
             <main className="ah-main">
                 {stale && (
                     <p role="alert" aria-label={t("app.daemon_stale")} className="ah-banner">
@@ -564,6 +590,8 @@ export function App({
                     {screen === "setup" && <Wizard onComplete={() => goTo("overview")} />}
                 </div>
             </main>
+            </div>
+            </div>
         </div>
     );
 }

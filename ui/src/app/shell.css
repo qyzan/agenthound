@@ -14,36 +14,145 @@
     font-size: 0.95rem;
 }
 
+/* T-285: a left sidebar (brand + screens, Settings pinned last) and, beside it, a slim strip that
+   is the window's title bar (no native one) over the one scrolling content area. */
+.ah-window-shell {
+    height: 100vh;
+    min-height: 0;
+    overflow: hidden;
+    flex-direction: row;
+}
+
+.ah-sidebar {
+    flex: none;
+    width: 13.5rem;
+    display: flex;
+    flex-direction: column;
+    background: var(--ah-surface);
+    border-right: 1px solid var(--ah-border);
+    user-select: none;
+}
+
+.ah-right {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.ah-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+}
+
 .ah-header {
+    flex: none;
     background: var(--ah-surface);
     border-bottom: 1px solid var(--ah-border);
+    user-select: none;
 }
 
 .ah-header-row {
-    max-width: 120rem;
-    margin: 0 auto;
-    padding: 0 var(--ah-gutter);
+    padding: 0 0.5rem 0 var(--ah-gutter);
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 1.5rem;
-    min-height: 4rem;
+    gap: 1rem;
+    min-height: 2.5rem;
+}
+
+.ah-header-title {
+    margin: 0;
+    flex: 1 1 auto;
+    font-family: var(--ah-font-heading);
+    font-size: 0.95rem;
+    font-weight: 600;
 }
 
 .ah-brand {
     display: flex;
     align-items: center;
     gap: 0.55rem;
+    padding: 0.6rem 1rem;
+    min-height: 2.5rem;
     font-family: var(--ah-font-heading);
     font-weight: 800;
     font-size: 1.05rem;
 }
 
-.ah-tabs {
-    display: flex;
-    gap: 0.25rem;
-    flex-wrap: wrap;
+.ah-side-nav {
     flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    padding: 0.5rem 0.6rem 0.75rem;
+}
+
+.ah-side-item {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    min-height: 2.5rem;
+    padding: 0 0.75rem;
+    border: 0;
+    border-radius: var(--ah-radius-md);
+    background: none;
+    color: var(--ah-text-secondary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.ah-side-item[data-pinned="true"] {
+    margin-top: auto;
+}
+
+.ah-side-item:hover {
+    background: var(--ah-raised);
+    color: var(--ah-text);
+}
+
+.ah-side-item[aria-current="page"] {
+    background: var(--ah-raised);
+    color: var(--ah-text);
+    font-weight: 600;
+}
+
+.ah-side-item:focus-visible {
+    outline: 2px solid var(--ah-text);
+    outline-offset: -2px;
+}
+
+.ah-side-icon {
+    flex: none;
+    width: 1.25rem;
+    height: 1.25rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+/* Narrow windows: the sidebar keeps the icons only (the label stays the accessible name). */
+@media (max-width: 56rem) {
+    .ah-sidebar {
+        width: 3.5rem;
+    }
+    .ah-brand-name {
+        display: none;
+    }
+    .ah-side-item {
+        font-size: 0;
+        justify-content: center;
+        padding: 0;
+    }
+    .ah-brand {
+        justify-content: center;
+        padding: 0.6rem 0;
+    }
 }
 
 .ah-status {
@@ -52,8 +161,67 @@
     gap: 0.4rem;
 }
 
+.ah-winctl {
+    display: flex;
+    gap: 0.25rem;
+    margin-left: 0.25rem;
+}
+
+.ah-winbtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.75rem;
+    height: 1.75rem;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--ah-text);
+    cursor: pointer;
+}
+
+.ah-winbtn svg {
+    width: 0.65rem;
+    height: 0.65rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.2;
+}
+
+.ah-winbtn:hover {
+    background: var(--ah-border);
+}
+
+.ah-winbtn:focus-visible {
+    outline: 2px solid var(--ah-text);
+    outline-offset: 1px;
+}
+
+.ah-winbtn-close:hover {
+    background: var(--ah-critical-bg);
+    color: var(--ah-critical-text);
+}
+
+/* Invisible resize hit areas (Wayland has no frame to grab without decorations). */
+.ah-edge {
+    position: fixed;
+    z-index: 100;
+}
+.ah-edge-north, .ah-edge-south { left: 0.5rem; right: 0.5rem; height: 0.3rem; cursor: ns-resize; }
+.ah-edge-north { top: 0; }
+.ah-edge-south { bottom: 0; }
+.ah-edge-east, .ah-edge-west { top: 0.5rem; bottom: 0.5rem; width: 0.3rem; cursor: ew-resize; }
+.ah-edge-east { right: 0; }
+.ah-edge-west { left: 0; }
+.ah-edge-northeast, .ah-edge-northwest, .ah-edge-southeast, .ah-edge-southwest { width: 0.5rem; height: 0.5rem; }
+.ah-edge-northeast { top: 0; right: 0; cursor: nesw-resize; }
+.ah-edge-southwest { bottom: 0; left: 0; cursor: nesw-resize; }
+.ah-edge-northwest { top: 0; left: 0; cursor: nwse-resize; }
+.ah-edge-southeast { bottom: 0; right: 0; cursor: nwse-resize; }
+
 .ah-main {
-    flex: 1 1 auto;
+    flex: 1 0 auto;
     min-width: 0;
     max-width: 120rem;
     width: 100%;
