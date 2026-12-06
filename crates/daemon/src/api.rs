@@ -177,6 +177,9 @@ pub struct ApiState {
     /// The rule bundle this run loaded (T-232): its source and date, or the refusal that made it
     /// keep the last good one. Set once at start and read by `status.get` and `doctor.report`.
     rules_bundle: Mutex<String>,
+    /// T-268: the capabilities this run proved at start. `doctor.report` reads them, so it never
+    /// probes again (a probe runs a `/bin/true` self-test).
+    capabilities: Mutex<sensors::Capabilities>,
     /// ADR-0012 §2: the sessions this daemon holds now — the wrapper's claims and the pids a
     /// sensor opened. Runtime state on purpose: a pid must not outlive its process in the store.
     sessions: Mutex<Sessions>,
@@ -214,6 +217,21 @@ impl ApiState {
             .rules_bundle
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = words.into();
+    }
+
+    /// T-268: set once by the run loop, from the probe it ran at start.
+    pub fn set_capabilities(&self, capabilities: sensors::Capabilities) {
+        *self
+            .capabilities
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = capabilities;
+    }
+
+    pub fn capabilities(&self) -> sensors::Capabilities {
+        *self
+            .capabilities
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     pub fn rules_bundle(&self) -> String {
@@ -1885,7 +1903,7 @@ impl Api<'_> {
             ),
             // T-204: which source each sensor is using, from the capabilities this process
             // holds — a run never claims a privilege it does not have.
-            source_report(sensors::Capabilities::probe()),
+            source_report(self.state.capabilities()),
             // T-229: §3's scope — what is watched, and which named path is not there. A missing
             // root is reported here, never fatal: the roots that do exist are still watched.
             scope_report(&self.settings.scope),
@@ -1914,6 +1932,15 @@ impl Api<'_> {
         ];
 
         let mut degraded = Vec::new();
+        // T-268: the process events come from the poll, and the proof says why.
+        if let Some(reason) = self.state.capabilities().fallback_reason {
+            degraded.push(json!({
+                "id": "process.connector_fallback",
+                "title": "process events come from a poll, not the proc connector",
+                "detail": reason,
+                "consequence": "process events arrive by a 1–5 s poll; a very short-lived process can be missed",
+            }));
+        }
         for sensor in &self.status.sensors {
             if let Some(name) = sensor.strip_suffix(":stopped") {
                 degraded.push(json!({
@@ -1930,11 +1957,23 @@ impl Api<'_> {
             }
         }
         for gap in &self.status.gaps {
+            // T-268: a warm session the process sensor did not report on is its own gap.
+            let (detail, consequence) = if gap == "process.silent" {
+                (
+                    "the process sensor delivered no events during a warm session of 10 s",
+                    "exec events in this window may be missing",
+                )
+            } else {
+                (
+                    "a sampling window overran its tick",
+                    "coverage is incomplete for that window",
+                )
+            };
             degraded.push(json!({
                 "id": gap,
                 "title": gap,
-                "detail": "a sampling window overran its tick",
-                "consequence": "coverage is incomplete for that window",
+                "detail": detail,
+                "consequence": consequence,
             }));
         }
         Ok(json!({ "capabilities": capabilities, "degraded": degraded }))
@@ -2078,6 +2117,7 @@ mod tests {
         let privileged = source_report(sensors::Capabilities {
             net_admin: true,
             sys_admin: true,
+            fallback_reason: None,
         });
         let reason = privileged["reason"].as_str().expect("reason");
         assert_eq!(privileged["fidelity"].as_str(), Some("full"));
@@ -2100,6 +2140,58 @@ mod tests {
         assert!(
             reason.contains("no CAP_SYS_ADMIN"),
             "and the reader says why it cannot name the process: {reason}"
+        );
+    }
+
+    /// T-268: a fallback the probe proved is named in `doctor.report`; a run without one is not.
+    #[test]
+    fn doctor_names_the_fallback_when_the_probe_fell_back() {
+        let dir = std::env::temp_dir().join(format!("ah-doctor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(dir.join("events.db")).unwrap();
+        let reason =
+            "the proc connector bound but delivered no exec within 500 ms (user namespace?)";
+        let fallen = ApiState::default();
+        fallen.set_capabilities(sensors::Capabilities {
+            net_admin: true,
+            sys_admin: false,
+            fallback_reason: Some(reason),
+        });
+        let api = Api::load(
+            &store,
+            Status::default(),
+            Some(dir.join("home")),
+            dir.clone(),
+            &fallen,
+        );
+        let report = api
+            .call("doctor.report", &json!({}))
+            .expect("doctor.report");
+        let entries = report["degraded"].as_array().expect("degraded list");
+        let named = entries
+            .iter()
+            .find(|entry| entry["id"] == "process.connector_fallback")
+            .expect("the fallback is named");
+        assert_eq!(named["detail"].as_str(), Some(reason));
+
+        let proven = ApiState::default();
+        let api = Api::load(
+            &store,
+            Status::default(),
+            Some(dir.join("home")),
+            dir.clone(),
+            &proven,
+        );
+        let report = api
+            .call("doctor.report", &json!({}))
+            .expect("doctor.report");
+        let entries = report["degraded"].as_array().expect("degraded list");
+        assert!(
+            entries
+                .iter()
+                .all(|entry| entry["id"] != "process.connector_fallback"),
+            "no reason, no fallback entry: {entries:?}"
         );
     }
 

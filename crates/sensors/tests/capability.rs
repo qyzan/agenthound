@@ -54,5 +54,14 @@ fn capability_the_probe_matches_this_process_effective_mask() {
         .find_map(|line| line.strip_prefix("CapEff:"))
         .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
         .expect("CapEff is a hex mask");
-    assert_eq!(Capabilities::probe(), Capabilities::from_mask(mask));
+    // T-268: the probe may add a fallback reason, but it never reports a bit the mask lacks.
+    let raw = Capabilities::from_mask(mask);
+    let probed = Capabilities::probe();
+    assert_eq!(
+        (probed.net_admin, probed.sys_admin),
+        (raw.net_admin, raw.sys_admin)
+    );
+    if !raw.net_admin {
+        assert!(probed.fallback_reason.is_some());
+    }
 }

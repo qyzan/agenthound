@@ -140,6 +140,10 @@ const WARM_DWELL: Duration = Duration::from_secs(5);
 
 /// §6.4: a session closes on process exit plus 90 s of silence.
 const SESSION_SILENCE: Duration = Duration::from_secs(90);
+/// T-268: a warm session this long with no process event from the sensor is `process.silent`.
+const PROCESS_SILENT_AFTER: Duration = Duration::from_secs(10);
+/// The gap name `status.get` and `doctor.report` carry for that state.
+const PROCESS_SILENT_GAP: &str = "process.silent";
 
 /// How many pids the net sampler walks: a session's set, never the whole process table (§6.4).
 const NET_SESSION_MAX: usize = 64;
@@ -425,6 +429,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     // T-204: probe once at start, so the run uses — and `doctor.report` says — the sources it
     // actually holds. With `CAP_NET_ADMIN` the proc connector replaces the procfs walk.
     let capabilities = sensors::Capabilities::probe();
+    api_state.set_capabilities(capabilities);
     let mut process = SensorProcess::new(process_tx);
     process
         .set_connector_source(capabilities.sources().process == sensors::ProcessSource::Connector);
@@ -512,6 +517,9 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     note_baseline_agents(&mut session, &agent_binaries, &agent_families);
     // An overrunning sample is a coverage gap, not a quiet success (ARCHITECTURE §6.4).
     let mut gaps: Vec<String> = Vec::new();
+    // T-268: process.silent — how long the run has been warm, and how many process events the
+    // sensor has delivered since start.
+    let mut warm_since: Option<Instant> = None;
 
     let posture = posture_for(config);
     // §5's remaining methods read the same store the loop appends to, the settings document and
@@ -645,6 +653,9 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         }
         // §6.4: the sampler walks a session's pids, and nothing while the session is closed.
         let warm = session.is_warm(Instant::now());
+        let now = Instant::now();
+        warm_since = if warm { warm_since.or(Some(now)) } else { None };
+        update_process_silent(&mut gaps, warm_since, session.process_events, now);
         // ADR-0012 §2: one list for the Agents screen — the wrapper's claims plus the sessions a
         // sensor opened. Published every tick so a closed session leaves the list with the loop,
         // and never stored: a pid is not a fact that outlives its process.
@@ -1019,6 +1030,8 @@ const LINEAGE_HOPS: usize = 8;
 
 #[derive(Default)]
 struct Session {
+    /// T-268: process events the sensor has delivered since start, for `process.silent`.
+    process_events: usize,
     /// Agent pids this run has seen, with when it first saw them (the dwell's clock).
     agents: BTreeMap<u32, Instant>,
     /// While set and in the future, a session that has closed is still warm for §6.4's 90 s.
@@ -2205,6 +2218,8 @@ fn drain_processes(
     let mut queued: Vec<QueuedRow> = Vec::new();
     let mut packages: Vec<PackageRow> = Vec::new();
     while let Ok(event) = rx.try_recv() {
+        // T-268: every event the sensor delivered, stored or not, since start.
+        session.process_events += 1;
         let now = Instant::now();
         let exit = matches!(
             event.event_type,
@@ -2460,6 +2475,25 @@ fn is_exec(event_type: &ProcessEventType) -> bool {
         event_type,
         ProcessEventType::Created | ProcessEventType::Exec | ProcessEventType::Loaded
     )
+}
+
+/// T-268: a warm session that has lasted [`PROCESS_SILENT_AFTER`] with no process event since
+/// start is a gap, `process.silent`. It clears on the first event or when the session cools.
+fn update_process_silent(
+    gaps: &mut Vec<String>,
+    warm_since: Option<Instant>,
+    delivered: usize,
+    now: Instant,
+) {
+    let silent = delivered == 0
+        && warm_since.is_some_and(|since| now.duration_since(since) >= PROCESS_SILENT_AFTER);
+    if silent {
+        if !gaps.iter().any(|gap| gap == PROCESS_SILENT_GAP) {
+            gaps.push(PROCESS_SILENT_GAP.to_string());
+        }
+    } else {
+        gaps.retain(|gap| gap != PROCESS_SILENT_GAP);
+    }
 }
 
 /// Collect the sampler's events: `net.sample_gap` when a tick overran its window (the sampler
@@ -6257,5 +6291,29 @@ mod package_tests {
             "a window that is not a number of days is ignored"
         );
         assert_eq!(windows.len(), 3, "a key with no class behind it is ignored");
+    }
+}
+
+#[cfg(test)]
+mod process_silent_tests {
+    use super::*;
+
+    /// T-268: `process.silent` is named only for a warm session of 10 s with no process event,
+    /// and it clears on the first event or when the session cools.
+    #[test]
+    fn process_silent_gap_follows_a_warm_silent_session() {
+        let base = Instant::now();
+        let mut gaps = Vec::new();
+        update_process_silent(&mut gaps, Some(base), 0, base + Duration::from_secs(9));
+        assert!(gaps.is_empty(), "not yet 10 s: {gaps:?}");
+        update_process_silent(&mut gaps, Some(base), 0, base + PROCESS_SILENT_AFTER);
+        assert_eq!(gaps, vec![PROCESS_SILENT_GAP.to_string()]);
+        update_process_silent(&mut gaps, Some(base), 0, base + Duration::from_secs(12));
+        assert_eq!(gaps.len(), 1, "named once, not per tick");
+        update_process_silent(&mut gaps, Some(base), 3, base + Duration::from_secs(12));
+        assert!(gaps.is_empty(), "an event clears it: {gaps:?}");
+        update_process_silent(&mut gaps, Some(base), 0, base + Duration::from_secs(12));
+        update_process_silent(&mut gaps, None, 0, base + Duration::from_secs(12));
+        assert!(gaps.is_empty(), "a cold session clears it: {gaps:?}");
     }
 }
