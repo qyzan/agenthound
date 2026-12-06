@@ -1,6 +1,8 @@
 // The tray as a model: what its icon and badge say, what its menu offers, and what a pause means
 // (`docs/desktop.md` §4). Kept free of Tauri so the window and the tests see the same rules.
 
+import { t } from "../i18n/en";
+
 export type TrayTone = "calm" | "amber" | "red";
 
 export type PauseMinutes = 15 | 60 | 240;
@@ -72,7 +74,7 @@ export const TRAY_MENU: { id: TrayMenuItem; label: string }[] = [
 
 /** Quit stops the app, never the daemon: the confirmation says so (§4). */
 export function quitConfirmation(): string {
-    return "Quit stops the app only. The daemon keeps running and keeps watching this machine.";
+    return t("tray.quit_stops_the_app_only_the_daemon_keeps_running_and_keeps_watching_th");
 }
 
 /* ------------------------------------------------------------------ menu dispatch */

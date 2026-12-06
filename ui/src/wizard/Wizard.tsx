@@ -5,6 +5,7 @@ import "../components/screen.css";
 import { ipcBackend, type ScanProgress, type ScanSummary, type WizardBackend } from "./backend";
 import type { ChannelType } from "./backend";
 import "./wizard.css";
+import { t } from "../i18n/en";
 
 export type WizardStep = 1 | 2 | 3 | 4;
 
@@ -86,9 +87,9 @@ export function Wizard({ onComplete, backend = ipcBackend }: WizardProps) {
 
     return (
         <div className="ah-screen ah-wizard">
-            <h1 className="ah-screen-title">First-run wizard</h1>
+            <h1 className="ah-screen-title">{t("wizard.first_run_wizard")}</h1>
 
-            <nav aria-label="Wizard progress" className="ah-wizard-progress">
+            <nav aria-label={t("wizard.wizard_progress")} className="ah-wizard-progress">
                 {([1, 2, 3, 4] as WizardStep[]).map(s => (
                     <span
                         key={s}
@@ -109,16 +110,14 @@ export function Wizard({ onComplete, backend = ipcBackend }: WizardProps) {
 
             <div className="ah-wizard-actions">
                 <Button variant="secondary" onClick={prev} disabled={state.step === 1}>
-                    Back
-                </Button>
+                    {t("wizard.back")}</Button>
                 <div className="ah-wizard-forward">
                     {state.step === 3 && (
                         <Button variant="quiet" onClick={next}>
-                            Skip
-                        </Button>
+                            {t("wizard.skip")}</Button>
                     )}
                     <Button variant="primary" onClick={next} disabled={!canProceed()}>
-                        {state.step === 4 ? "Start monitoring" : "Next"}
+                        {state.step === 4 ? t("daemonnotice.start_monitoring") : t("wizard.next")}
                     </Button>
                 </div>
             </div>
@@ -130,23 +129,20 @@ export function Wizard({ onComplete, backend = ipcBackend }: WizardProps) {
 function Step1Consent({ state, update }: { state: WizardState; update: (p: Partial<WizardState>) => void }) {
     return (
         <div className="ah-wizard-step">
-            <h2 className="ah-section-title">What Agenthound watches</h2>
+            <h2 className="ah-section-title">{t("wizard.what_agenthound_watches")}</h2>
             <p>
-                Agenthound monitors AI coding agents (Claude Code, Codex, Cursor, etc.) for
-                suspicious behavior: credential access, egress to unknown endpoints,
-                configuration changes, and unusual process spawning.
-            </p>
-            <h3 className="ah-wizard-subtitle">What it never stores</h3>
+                {t("wizard.agenthound_monitors_ai_coding_agents_claude_code_codex_cursor_etc_for_su")}</p>
+            <h3 className="ah-wizard-subtitle">{t("wizard.what_it_never_stores")}</h3>
             <ul>
-                <li>Secret values (API keys, passwords, tokens) — redacted before storage</li>
-                <li>File contents — only metadata and hashes</li>
-                <li>Network payloads — only destination and size</li>
+                <li>{t("wizard.secret_values_api_keys_passwords_tokens_redacted_before_storage")}</li>
+                <li>{t("wizard.file_contents_only_metadata_and_hashes")}</li>
+                <li>{t("wizard.network_payloads_only_destination_and_size")}</li>
             </ul>
-            <h3 className="ah-wizard-subtitle">What it never sends</h3>
+            <h3 className="ah-wizard-subtitle">{t("wizard.what_it_never_sends")}</h3>
             <ul>
-                <li>No telemetry, no analytics, no phone-home</li>
-                <li>No account creation, no email required</li>
-                <li>Alerts go only to sinks you configure</li>
+                <li>{t("wizard.no_telemetry_no_analytics_no_phone_home")}</li>
+                <li>{t("wizard.no_account_creation_no_email_required")}</li>
+                <li>{t("wizard.alerts_go_only_to_sinks_you_configure")}</li>
             </ul>
             <label className="ah-wizard-consent">
                 <input
@@ -154,8 +150,7 @@ function Step1Consent({ state, update }: { state: WizardState; update: (p: Parti
                     checked={state.consentGiven}
                     onChange={e => update({ consentGiven: e.target.checked })}
                 />
-                I understand and consent to Agenthound monitoring on this machine
-            </label>
+                {t("wizard.i_understand_and_consent_to_agenthound_monitoring_on_this_machine")}</label>
         </div>
     );
 }
@@ -207,15 +202,13 @@ function Step2Scan({
 
     return (
         <div className="ah-wizard-step">
-            <h2 className="ah-section-title">Initial scan</h2>
+            <h2 className="ah-section-title">{t("wizard.initial_scan")}</h2>
             <p>
-                Agenthound will scan your machine for installed AI agents, sensors, and
-                configuration. This takes a few seconds.
-            </p>
+                {t("wizard.agenthound_will_scan_your_machine_for_installed_ai_agents_sensors_and_co")}</p>
 
             {!state.scanComplete && !busy && (
                 <Button variant="primary" onClick={startScan}>
-                    {state.scanCancelled ? "Re-run scan" : "Start scan"}
+                    {state.scanCancelled ? t("wizard.re_run_scan") : t("wizard.start_scan")}
                 </Button>
             )}
 
@@ -229,32 +222,36 @@ function Step2Scan({
                             }}
                         />
                     </div>
-                    <span>{progress ? `${progress.scanned} of ${progress.total} scanned` : "Scanning…"}</span>
+                    <span>
+                        {progress
+                            ? t("wizard.done_of_total_scanned", {
+                                  done: progress.scanned,
+                                  total: progress.total,
+                              })
+                            : t("wizard.scanning")}
+                    </span>
                     <Button variant="quiet" className="ah-wizard-cancel" onClick={cancelScan}>
-                        Cancel
-                    </Button>
+                        {t("wizard.cancel")}</Button>
                 </div>
             )}
 
             {state.scanError && (
                 <p role="alert" className="ah-banner">
-                    The scan did not run: {state.scanError}
+                    {t("wizard.the_scan_did_not_run")}{state.scanError}
                 </p>
             )}
 
             {state.scanComplete && (
                 <div className="ah-wizard-box">
-                    <p><strong>Agents found:</strong> {state.scanCounts.agents}</p>
-                    <p><strong>Sensors active:</strong> {state.scanCounts.sensors}</p>
-                    <p><strong>Gaps detected:</strong> {state.scanCounts.gaps}</p>
+                    <p><strong>{t("wizard.agents_found")}</strong> {state.scanCounts.agents}</p>
+                    <p><strong>{t("wizard.sensors_active")}</strong> {state.scanCounts.sensors}</p>
+                    <p><strong>{t("wizard.gaps_detected")}</strong> {state.scanCounts.gaps}</p>
                 </div>
             )}
 
             {state.scanCancelled && !busy && (
                 <p className="ah-wizard-warn">
-                    Scan cancelled. Coverage stays incomplete until a scan finishes; you can re-run
-                    it now or with --full later.
-                </p>
+                    {t("wizard.scan_cancelled_coverage_stays_incomplete_until_a_scan_finishes_you_can_r")}</p>
             )}
         </div>
     );
@@ -289,7 +286,7 @@ function Step3Channel({
         if (state.channelType === null) return;
         if (state.channelType === "telegram" && state.channelChatId.trim() === "") {
             update({
-                channelError: "Telegram needs a chat id as well as the bot token",
+                channelError: t("wizard.telegram_needs_a_chat_id_as_well_as_the_bot_token"),
                 channelTested: false,
             });
             return;
@@ -309,26 +306,24 @@ function Step3Channel({
 
     const valueLabel =
         state.channelType === "file"
-            ? "Alert log path"
+            ? t("wizard.alert_log_path")
             : state.channelType === "telegram"
-              ? "Bot token"
-              : "Webhook URL";
+              ? t("wizard.bot_token")
+              : t("wizard.webhook_url");
 
     const channels: { type: ChannelType | null; label: string }[] = [
-        { type: null, label: "Skip (no alerts)" },
-        { type: "file", label: "File sink (local JSONL)" },
-        { type: "slack", label: "Slack webhook" },
-        { type: "telegram", label: "Telegram bot" },
-        { type: "webhook", label: "Generic webhook" },
+        { type: null, label: t("wizard.skip_no_alerts") },
+        { type: "file", label: t("wizard.file_sink_local_jsonl") },
+        { type: "slack", label: t("wizard.slack_webhook") },
+        { type: "telegram", label: t("wizard.telegram_bot") },
+        { type: "webhook", label: t("wizard.generic_webhook") },
     ];
 
     return (
         <div className="ah-wizard-step">
-            <h2 className="ah-section-title">Alert channel (optional)</h2>
+            <h2 className="ah-section-title">{t("wizard.alert_channel_optional")}</h2>
             <p>
-                Choose one alert sink. You can add more later in Settings.
-                This step is skippable.
-            </p>
+                {t("wizard.choose_one_alert_sink_you_can_add_more_later_in_settings_this_step_is_sk")}</p>
 
             <div className="ah-wizard-channels">
                 {channels.map(ch => (
@@ -357,8 +352,7 @@ function Step3Channel({
                     </label>
                     {state.channelType === "telegram" && (
                         <label className="ah-wizard-field">
-                            Chat id
-                            <input
+                            {t("wizard.chat_id")}<input
                                 type="text"
                                 value={state.channelChatId}
                                 onChange={event => update({ channelChatId: event.target.value })}
@@ -367,9 +361,9 @@ function Step3Channel({
                         </label>
                     )}
                     <Button variant="primary" onClick={sendTest} disabled={testing}>
-                        {testing ? "Sending..." : "Send test alert"}
+                        {testing ? t("wizard.sending") : t("wizard.send_test_alert")}
                     </Button>
-                    {state.channelTested && <span className="ah-wizard-ok">✓ Test sent</span>}
+                    {state.channelTested && <span className="ah-wizard-ok">{t("wizard.test_sent")}</span>}
                 </div>
             )}
 
@@ -386,28 +380,26 @@ function Step3Channel({
 function Step4Summary({ state }: { state: WizardState }) {
     return (
         <div className="ah-wizard-step">
-            <h2 className="ah-section-title">Summary</h2>
+            <h2 className="ah-section-title">{t("wizard.summary")}</h2>
             <div className="ah-wizard-box">
-                <p><strong>Agents found:</strong> {state.scanComplete ? state.scanCounts.agents : "unknown (scan cancelled)"}</p>
-                <p><strong>Sensors active:</strong> {state.scanComplete ? state.scanCounts.sensors : "unknown (scan cancelled)"}</p>
-                <p><strong>Gaps detected:</strong> {state.scanComplete ? state.scanCounts.gaps : "unknown (scan cancelled)"}</p>
-                <p><strong>Alert channel:</strong> {state.channelType || "None (skipped)"}</p>
-                <p><strong>Channel tested:</strong> {state.channelTested ? "Yes" : "No"}</p>
+                <p><strong>{t("wizard.agents_found")}</strong> {state.scanComplete ? state.scanCounts.agents : t("wizard.unknown_scan_cancelled")}</p>
+                <p><strong>{t("wizard.sensors_active")}</strong> {state.scanComplete ? state.scanCounts.sensors : t("wizard.unknown_scan_cancelled")}</p>
+                <p><strong>{t("wizard.gaps_detected")}</strong> {state.scanComplete ? state.scanCounts.gaps : t("wizard.unknown_scan_cancelled")}</p>
+                <p><strong>{t("wizard.alert_channel")}</strong> {state.channelType || t("wizard.none_skipped")}</p>
+                <p><strong>{t("wizard.channel_tested")}</strong> {state.channelTested ? t("wizard.yes") : t("wizard.no")}</p>
             </div>
-            <h3 className="ah-wizard-subtitle">Coverage limits</h3>
+            <h3 className="ah-wizard-subtitle">{t("wizard.coverage_limits")}</h3>
             <ul>
-                <li>Only agents started through Agenthound proxy are monitored</li>
-                <li>Sensors require appropriate permissions (some may be degraded)</li>
-                <li>Canary tokens detect exfiltration but not prevent it</li>
+                <li>{t("wizard.only_agents_started_through_agenthound_proxy_are_monitored")}</li>
+                <li>{t("wizard.sensors_require_appropriate_permissions_some_may_be_degraded")}</li>
+                <li>{t("wizard.canary_tokens_detect_exfiltration_but_not_prevent_it")}</li>
             </ul>
             {state.scanComplete ? (
                 <p className="ah-wizard-ok">
-                    ✓ Monitoring now active
-                </p>
+                    {t("wizard.monitoring_now_active")}</p>
             ) : (
                 <p className="ah-wizard-warn">
-                    Not monitoring yet — the scan did not finish, so coverage is incomplete.
-                </p>
+                    {t("wizard.not_monitoring_yet_the_scan_did_not_finish_so_coverage_is_incomplete")}</p>
             )}
         </div>
     );

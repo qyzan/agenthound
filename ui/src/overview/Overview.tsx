@@ -12,6 +12,7 @@ import { ipcDoctor, type DoctorBackend } from "../doctor/backend";
 import { ipcIncident, type IncidentBackend } from "../incident/backend";
 import type { Status } from "../types.generated";
 import "./overview.css";
+import { t } from "../i18n/en";
 
 export interface OverviewProps {
     /** Bumped by every event batch: the screen re-reads in place (T-176). */
@@ -80,7 +81,7 @@ export function Overview({
                         entry.episode.open === true,
                 );
                 if (!newest || newest.kind !== "episode" || !newest.episode.incident_id) {
-                    if (!cancelled) setHero({ problem: "No open incident was reported." });
+                    if (!cancelled) setHero({ problem: t("overview.no_open_incident_was_reported") });
                     return;
                 }
                 const id = newest.episode.incident_id;
@@ -93,12 +94,12 @@ export function Overview({
                 } catch {
                     // The id travelled but the record did not: name that, never a sentence of our own.
                     if (!cancelled) {
-                        setHero({ id, severity, sentence: "What happened was not reported." });
+                        setHero({ id, severity, sentence: t("overview.what_happened_was_not_reported") });
                     }
                 }
             })
             .catch(() => {
-                if (!cancelled) setHero({ problem: "The timeline did not answer." });
+                if (!cancelled) setHero({ problem: t("overview.the_timeline_did_not_answer") });
             });
         return () => {
             cancelled = true;
@@ -139,7 +140,7 @@ export function Overview({
                 if (!cancelled) setRows(list);
             })
             .catch(() => {
-                if (!cancelled) setAgentProblem("The agent list did not answer.");
+                if (!cancelled) setAgentProblem(t("overview.the_agent_list_did_not_answer"));
             });
         return () => {
             cancelled = true;
@@ -151,7 +152,7 @@ export function Overview({
     const incident = hero && "sentence" in hero ? hero : null;
     // Only before the first answer: a re-read keeps the last sentence on screen (T-176).
     const heroText =
-        hero === null ? "Asking the daemon…" : "sentence" in hero ? hero.sentence : hero.problem;
+        hero === null ? t("overview.asking_the_daemon") : "sentence" in hero ? hero.sentence : hero.problem;
     const tone: Tone = incident
         ? (SEVERITY_TONE[incident.severity ?? ""] ?? "warn")
         : status.gaps.length > 0
@@ -161,7 +162,7 @@ export function Overview({
     return (
         <div className="ah-overview">
             <section
-                aria-label="Verdict"
+                aria-label={t("overview.verdict")}
                 className={`ah-hero ah-hero-${tone}`}
                 data-verdict
             >
@@ -175,7 +176,11 @@ export function Overview({
                     <SeverityTag
                         tone={tone}
                         label={
-                            tone === "ok" ? "Watching" : tone === "critical" ? "Critical" : "Needs attention"
+                            tone === "ok"
+                                ? t("overview.watching")
+                                : tone === "critical"
+                                  ? t("app.critical")
+                                  : t("overview.needs_attention")
                         }
                     />
                     <h1 className="ah-hero-verdict">{status.verdict}</h1>
@@ -187,21 +192,23 @@ export function Overview({
                         disabled={!incident}
                         onClick={() => incident && onOpenIncident?.(incident.id)}
                     >
-                        See what happened
-                    </Button>
+                        {t("overview.see_what_happened")}</Button>
                     {incident && (
-                        <span className="ah-hero-count">Incident {incident.id}</span>
+                        <span className="ah-hero-count">{t("overview.incident")}{incident.id}</span>
                     )}
                 </div>
             </section>
 
             <div className="ah-overview-grid">
-                <Card title="Setup score">
+                <Card title={t("overview.setup_score")}>
                     <div className="ah-posture">
                         {posture ? (
                             <svg
                                 role="img"
-                                aria-label={`Setup score ${posture.score} of 100, ${posture.band}`}
+                                aria-label={t("overview.setup_score_score_of_100_band", {
+                                    score: posture.score,
+                                    band: posture.band,
+                                })}
                                 width="96"
                                 height="96"
                                 viewBox="0 0 36 36"
@@ -237,24 +244,24 @@ export function Overview({
                                 </text>
                             </svg>
                         ) : (
-                            <p className="ah-muted">Not reported</p>
+                            <p className="ah-muted">{t("overview.not_reported")}</p>
                         )}
                         <div>
                             <h3 className="ah-posture-band">
-                                {posture ? `Score: ${posture.band}` : "No score was reported"}
+                                {posture
+                                    ? t("overview.score_band", { band: posture.band })
+                                    : t("overview.no_score_was_reported")}
                             </h3>
                             <p className="ah-muted">
-                                How exposed your agents are by how they are configured, before anything
-                                happens.
-                            </p>
-                            <p className="ah-muted">Daemon posture: {status.posture}</p>
+                                {t("overview.how_exposed_your_agents_are_by_how_they_are_configured_before_anything_h")}</p>
+                            <p className="ah-muted">{t("overview.daemon_posture")}{status.posture}</p>
                         </div>
                     </div>
-                    <h4 className="ah-subheading">Quick fixes</h4>
+                    <h4 className="ah-subheading">{t("overview.quick_fixes")}</h4>
                     {fixes === null ? (
-                        <p className="ah-muted">Asking the daemon…</p>
+                        <p className="ah-muted">{t("overview.asking_the_daemon")}</p>
                     ) : fixes.length === 0 ? (
-                        <p className="ah-muted">No fix was reported.</p>
+                        <p className="ah-muted">{t("overview.no_fix_was_reported")}</p>
                     ) : (
                         <ul className="ah-fix-list" data-fixes>
                             {fixes.map(fix => (
@@ -271,28 +278,27 @@ export function Overview({
                         </ul>
                     )}
                     <Button variant="secondary" onClick={() => onNavigate("doctor")}>
-                        Open Doctor
-                    </Button>
+                        {t("overview.open_doctor")}</Button>
                 </Card>
 
-                <Card title="Your agents">
+                <Card title={t("overview.your_agents")}>
                     {agentProblem ? (
                         <p className="ah-muted">{agentProblem}</p>
                     ) : rows === null ? (
-                        <p className="ah-muted">Asking the daemon…</p>
+                        <p className="ah-muted">{t("overview.asking_the_daemon")}</p>
                     ) : rows.length === 0 ? (
-                        <p className="ah-muted">No agent was reported on this machine.</p>
+                        <p className="ah-muted">{t("overview.no_agent_was_reported_on_this_machine")}</p>
                     ) : (
                         <ul className="ah-agent-list" data-agents>
                             {rows.map(row => (
                                 <li key={`${row.family}:${row.path}`} className="ah-agent">
                                     <span className="ah-agent-name">{row.family}</span>
                                     <span className="ah-muted">
-                                        {row.version ?? "Version not reported"}
-                                        {row.channel ? ` · ${row.channel}` : ""}
+                                        {row.version ?? t("overview.version_not_reported")}
+                                        {row.channel ? t("overview.channel", { channel: row.channel }) : ""}
                                     </span>
-                                    {row.shadow && <SeverityTag tone="warn" label="Not on your allowlist" />}
-                                    <span className="ah-muted">Running state not reported</span>
+                                    {row.shadow && <SeverityTag tone="warn" label={t("agents.not_on_your_allowlist")} />}
+                                    <span className="ah-muted">{t("overview.running_state_not_reported")}</span>
                                 </li>
                             ))}
                         </ul>
@@ -302,29 +308,30 @@ export function Overview({
 
             <Card className="ah-coverage">
                 <p className="ah-coverage-line">
-                    <strong>Coverage:</strong>{" "}
+                    <strong>{t("overview.coverage")}</strong>{" "}
                     {status.gaps.length === 0
-                        ? "No gap reported."
-                        : `${status.gaps.length} gap(s) — ${status.gaps.join(", ")}`}
+                        ? t("overview.no_gap_reported")
+                        : t("overview.count_gap_s_gaps", {
+                              count: status.gaps.length,
+                              gaps: status.gaps.join(", "),
+                          })}
                     {status.sensors.length === 0
-                        ? " No sensor reported itself running."
-                        : ` Sensors reporting: ${status.sensors.join(", ")}.`}
+                        ? t("overview.no_sensor_reported_itself_running")
+                        : t("overview.sensors_reporting_sensors", {
+                              sensors: status.sensors.join(", "),
+                          })}
                 </p>
-                {status.gaps.length > 0 && <Pill tone="warn">Coverage incomplete</Pill>}
+                {status.gaps.length > 0 && <Pill tone="warn">{t("overview.coverage_incomplete")}</Pill>}
                 <Button variant="quiet" onClick={() => onNavigate("timeline")}>
-                    Open Activity
-                </Button>
+                    {t("overview.open_activity")}</Button>
             </Card>
 
             {neverScanned && (
-                <Card title="This machine has never been scanned" className="ah-first-run">
+                <Card title={t("overview.this_machine_has_never_been_scanned")} className="ah-first-run">
                     <p className="ah-muted">
-                        Coverage is unknown, not clean. The first-run setup runs the initial scan and
-                        picks an alert channel; until it finishes, the verdict stays incomplete.
-                    </p>
+                        {t("overview.coverage_is_unknown_not_clean_the_first_run_setup_runs_the_initial_scan")}</p>
                     <Button variant="primary" onClick={() => onNavigate("setup")}>
-                        Run first-run setup
-                    </Button>
+                        {t("overview.run_first_run_setup")}</Button>
                 </Card>
             )}
         </div>

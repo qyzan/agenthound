@@ -12,6 +12,7 @@ import {
     type Upgrade,
 } from "./capabilities";
 import "./doctor.css";
+import { t } from "../i18n/en";
 
 // The Doctor (`docs/desktop.md` §2.5, §8): the capability matrix for this machine — what each
 // sensor sees, what it cannot, why — with one copy-paste fix per gap, and the degraded states in
@@ -37,11 +38,11 @@ export function Doctor({ backend = ipcDoctor, revision = 0 }: DoctorProps) {
     if (error) {
         return (
             <div className="ah-screen ah-doctor">
-                <h1 className="ah-screen-title">Doctor</h1>
+                <h1 className="ah-screen-title">{t("doctor.doctor")}</h1>
                 <p role="alert" className="ah-banner">
-                    Doctor unavailable: {error}
+                    {t("doctor.doctor_unavailable")}{error}
                 </p>
-                <p className="ah-muted">Coverage is unknown right now. Nothing is shown as healthy on a guess.</p>
+                <p className="ah-muted">{t("doctor.coverage_is_unknown_right_now_nothing_is_shown_as_healthy_on_a_guess")}</p>
             </div>
         );
     }
@@ -49,8 +50,8 @@ export function Doctor({ backend = ipcDoctor, revision = 0 }: DoctorProps) {
     if (!report) {
         return (
             <div className="ah-screen ah-doctor">
-                <h1 className="ah-screen-title">Doctor</h1>
-                <p className="ah-muted">Reading this machine's capabilities…</p>
+                <h1 className="ah-screen-title">{t("doctor.doctor")}</h1>
+                <p className="ah-muted">{t("doctor.reading_this_machines_capabilities")}</p>
             </div>
         );
     }
@@ -61,11 +62,10 @@ export function Doctor({ backend = ipcDoctor, revision = 0 }: DoctorProps) {
 
     return (
         <div className="ah-screen ah-doctor">
-            <h1 className="ah-screen-title">Doctor</h1>
-            <p className="ah-doctor-summary" aria-label="doctor summary">
-                {matrix.rows.filter(row => FIDELITY_EXIT[row.fidelity] === 0).length} of{" "}
-                {matrix.rows.length} capabilities at full fidelity · {degradedCount} degraded state(s) ·
-                doctor exit {worstExit}
+            <h1 className="ah-screen-title">{t("doctor.doctor")}</h1>
+            <p className="ah-doctor-summary" aria-label={t("doctor.doctor_summary")}>
+                {matrix.rows.filter(row => FIDELITY_EXIT[row.fidelity] === 0).length} {t("doctor.of")}{" "}
+                {matrix.rows.length} {t("doctor.capabilities_at_full_fidelity")}{degradedCount} {t("doctor.degraded_state_s_doctor_exit")}{worstExit}
             </p>
 
             <ul className="ah-capabilities">
@@ -80,15 +80,15 @@ export function Doctor({ backend = ipcDoctor, revision = 0 }: DoctorProps) {
                             <Pill tone={row.fidelity === "full" ? "ok" : row.fidelity === "none" ? "critical" : "warn"}>
                                 <span data-state={row.fidelity}>{describeRow(row)}</span>
                             </Pill>
-                            <span className="ah-capability-exit">doctor exit {FIDELITY_EXIT[row.fidelity]}</span>
+                            <span className="ah-capability-exit">{t("doctor.doctor_exit")}{FIDELITY_EXIT[row.fidelity]}</span>
                         </div>
                         <div className="ah-capability-meta">
                             {row.capability.sensor} · {row.capability.mechanism}
                         </div>
                         <dl className="ah-capability-sees">
-                            <dt>Sees</dt>
+                            <dt>{t("doctor.sees")}</dt>
                             <dd>{row.capability.sees}</dd>
-                            <dt>Cannot see</dt>
+                            <dt>{t("doctor.cannot_see")}</dt>
                             <dd>{row.capability.misses}</dd>
                         </dl>
                         {row.reason && <div className="ah-muted">{row.reason}</div>}
@@ -103,15 +103,13 @@ export function Doctor({ backend = ipcDoctor, revision = 0 }: DoctorProps) {
 
             {matrix.unknown.length > 0 && (
                 <p role="note" className="ah-banner">
-                    The daemon reported {matrix.unknown.length} capability that this build does not know (
-                    {matrix.unknown.map(state => state.id).join(", ")}); it is not shown as healthy.
-                </p>
+                    {t("doctor.the_daemon_reported")}{matrix.unknown.length} {t("doctor.capability_that_this_build_does_not_know")}{matrix.unknown.map(state => state.id).join(", ")}{t("doctor.it_is_not_shown_as_healthy")}</p>
             )}
 
-            <section aria-label="Degraded states" className="ah-degraded">
-                <h2 className="ah-section-title">Degraded states</h2>
+            <section aria-label={t("doctor.degraded_states")} className="ah-degraded">
+                <h2 className="ah-section-title">{t("doctor.degraded_states")}</h2>
                 {degradedCount === 0 ? (
-                    <p className="ah-muted">None reported.</p>
+                    <p className="ah-muted">{t("doctor.none_reported")}</p>
                 ) : (
                     <ul className="ah-degraded-list">
                         {report.degraded.map(state => (
@@ -155,19 +153,17 @@ function Fix({ upgrade, label }: { upgrade: Upgrade; label: string }) {
             <div className="ah-fix-command">
                 <code data-fix>{upgrade.value}</code>
                 <Button variant="quiet" aria-label={`copy ${label}`} onClick={copy}>
-                    Copy
-                </Button>
+                    {t("doctor.copy")}</Button>
                 {copied && (
                     <span role="status" className="ah-fix-status">
                         {" "}
-                        copied
-                    </span>
+                        {t("doctor.copied")}</span>
                 )}
-                {failed && <span className="ah-fix-failed"> copy failed</span>}
+                {failed && <span className="ah-fix-failed"> {t("doctor.copy_failed")}</span>}
             </div>
             <div className="ah-muted">
-                {upgrade.kind === "command" ? "command" : "setting"} · {upgrade.why}
-                {upgrade.needs_root && " · needs root, and stays off until you run it"}
+                {upgrade.kind === "command" ? t("doctor.command") : t("doctor.setting")} · {upgrade.why}
+                {upgrade.needs_root && t("doctor.needs_root_and_stays_off_until_you_run_it")}
             </div>
         </div>
     );

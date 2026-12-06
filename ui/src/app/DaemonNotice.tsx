@@ -4,6 +4,7 @@
 import React, { useState } from "react";
 
 import { Button, Card } from "../components/primitives";
+import { t } from "../i18n/en";
 
 export interface DaemonNoticeProps {
     reason: string;
@@ -32,14 +33,12 @@ export function DaemonNotice({ reason, onStart, onRecheck }: DaemonNoticeProps) 
             className="ah-window"
             style={{ padding: "3rem 2rem" }}
             role="alert"
-            aria-label="daemon not running"
+            aria-label={t("daemonnotice.daemon_not_running")}
         >
             <Card className="ah-notice">
-                <h1 style={title}>agenthound is not monitoring yet</h1>
+                <h1 style={title}>{t("daemonnotice.agenthound_is_not_monitoring_yet")}</h1>
                 <p style={lead}>
-                    The daemon that watches this machine is not answering, so there is nothing to
-                    show. Nothing below is a guess: coverage is unknown until it starts.
-                </p>
+                    {t("daemonnotice.the_daemon_that_watches_this_machine_is_not_answering_so_there_is_nothin")}</p>
                 <p style={reasonLine}>
                     <code>{reason}</code>
                 </p>
@@ -49,25 +48,21 @@ export function DaemonNotice({ reason, onStart, onRecheck }: DaemonNoticeProps) 
                         onClick={() => run("start", onStart)}
                         disabled={busy !== null}
                     >
-                        Start monitoring
-                    </Button>
+                        {t("daemonnotice.start_monitoring")}</Button>
                     <Button
                         variant="secondary"
                         onClick={() => run("check", onRecheck)}
                         disabled={busy !== null}
                     >
-                        Check again
-                    </Button>
+                        {t("daemonnotice.check_again")}</Button>
                 </div>
                 {error && (
                     <p role="alert" className="ah-banner">
-                        Could not start the daemon: {error}
+                        {t("daemonnotice.could_not_start_the_daemon")}{error}
                     </p>
                 )}
                 <p style={footnote}>
-                    *Start monitoring* runs <code>agenthoundd</code> next to this app (or on your
-                    <code> PATH</code>) and waits for its socket. Quitting the window never stops it.
-                </p>
+                    {t("daemonnotice.start_monitoring_runs")}<code>{t("daemonnotice.agenthoundd")}</code> {t("daemonnotice.next_to_this_app_or_on_your")}<code> {t("daemonnotice.path")}</code>{t("daemonnotice.and_waits_for_its_socket_quitting_the_window_never_stops_it")}</p>
             </Card>
         </div>
     );

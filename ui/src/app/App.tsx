@@ -48,6 +48,7 @@ import {
     watchSystemTheme,
     type MediaQuery,
 } from "../theme/apply";
+import { t } from "../i18n/en";
 
 export interface AppProps {
     /** Defaults to `status.get` through the shell; tests pass their own. */
@@ -167,7 +168,7 @@ export function App({
                     id: first.id,
                     title:
                         (episode?.kind === "episode" ? episode.episode.title : undefined) ??
-                        "A critical incident is open",
+                        t("app.a_critical_incident_is_open"),
                 });
             })
             // A timeline that cannot answer leaves the badge empty rather than inventing one.
@@ -345,8 +346,7 @@ export function App({
     if (state === null) {
         return (
             <div className="ah-window" style={{ padding: "3rem 2rem" }} role="status">
-                Asking the daemon…
-            </div>
+                {t("app.asking_the_daemon")}</div>
         );
     }
 
@@ -369,10 +369,14 @@ export function App({
     const paused = isPaused(pausedUntil, now);
     const snoozed = isPaused(snoozedUntil, now);
     const statusText = paused
-        ? `Paused — ${Math.round(((pausedUntil ?? 0) - now) / 60_000)} min left`
+        ? t("app.paused_minutes_min_left", {
+              minutes: Math.round(((pausedUntil ?? 0) - now) / 60_000),
+          })
         : snoozed
-          ? `Snoozed — ${Math.round(((snoozedUntil ?? 0) - now) / 60_000)} min left`
-          : "watching";
+          ? t("app.snoozed_minutes_min_left", {
+              minutes: Math.round(((snoozedUntil ?? 0) - now) / 60_000),
+          })
+          : t("app.watching");
 
     return (
         <div className="ah-window">
@@ -392,9 +396,8 @@ export function App({
                         >
                             <path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z" />
                         </svg>
-                        agenthound
-                    </div>
-                    <nav aria-label="Screens" className="ah-tabs">
+                        {t("app.agenthound")}</div>
+                    <nav aria-label={t("app.screens")} className="ah-tabs">
                         {NAV.map(item => (
                             <Button
                                 key={item.screen}
@@ -406,15 +409,14 @@ export function App({
                             </Button>
                         ))}
                     </nav>
-                    <div className="ah-status" aria-label="Tray">
-                        <span role="img" aria-label={`tray: ${tone}`} data-tone={tone}>
+                    <div className="ah-status" aria-label={t("app.tray")}>
+                        <span role="img" aria-label={t("app.tray_tone", { tone })} data-tone={tone}>
                             ●
                         </span>
                         <span>{statusText}</span>
-                        {badge > 0 && <Pill tone="critical">{`${badge} open`}</Pill>}
+                        {badge > 0 && <Pill tone="critical">{t("app.count_open", { count: badge })}</Pill>}
                         <Button variant="quiet" onClick={() => void refresh()}>
-                            Refresh
-                        </Button>
+                            {t("app.refresh")}</Button>
                         <Button
                             variant="secondary"
                             onClick={toggleTheme}
@@ -428,7 +430,7 @@ export function App({
                 </div>
             </header>
             {toast && (
-                <div className="ah-toast" data-testid="toast" role="status" aria-label="toast">
+                <div className="ah-toast" data-testid="toast" role="status" aria-label={t("app.toast")}>
                     <button
                         type="button"
                         className="ah-toast-open"
@@ -440,22 +442,20 @@ export function App({
                             setToast(null);
                         }}
                     >
-                        <strong>Critical</strong> {toast.title}
+                        <strong>{t("app.critical")}</strong> {toast.title}
                     </button>
                     <Button
                         variant="quiet"
-                        aria-label="Dismiss notification"
+                        aria-label={t("app.dismiss_notification")}
                         onClick={() => setToast(null)}
                     >
-                        Dismiss
-                    </Button>
+                        {t("app.dismiss")}</Button>
                 </div>
             )}
             <main className="ah-main">
                 {stale && (
-                    <p role="alert" aria-label="daemon stale" className="ah-banner">
-                        <strong>The daemon stopped answering at {stale.at}.</strong> Showing the last
-                        data from {lastGood ?? "before it went quiet"}, which may be out of date.{" "}
+                    <p role="alert" aria-label={t("app.daemon_stale")} className="ah-banner">
+                        <strong>{t("app.the_daemon_stopped_answering_at")}{stale.at}.</strong> {t("app.showing_the_last_data_from")}{lastGood ?? t("app.before_it_went_quiet")}{t("app.which_may_be_out_of_date")}{" "}
                         <code>{stale.reason}</code>
                     </p>
                 )}

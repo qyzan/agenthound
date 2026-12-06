@@ -6,6 +6,8 @@
 // else, so nothing the scan reads changes. `tests/settings.test.tsx` compares this table with the
 // TOML files, so a new signature cannot silently leave the picker behind.
 
+import { t } from "../i18n/en";
+
 export interface AgentFamily {
     /** Family id, exactly the `[family.<id>]` key and the value written into `inventory.allow`. */
     family: string;
@@ -16,29 +18,29 @@ export interface AgentFamily {
 }
 
 export const AGENT_FAMILIES: AgentFamily[] = [
-    { family: "aider", display: "Aider", paths: ["~/.aider"] },
-    { family: "amp", display: "Amp", paths: ["~/.config/amp"] },
-    { family: "antigravity", display: "Antigravity", paths: ["~/.gemini/antigravity-cli"] },
-    { family: "claude-code", display: "Claude Code", paths: ["~/.claude"] },
-    { family: "cline", display: "Cline", paths: ["~/.cline"] },
-    { family: "codex", display: "Codex CLI", paths: ["~/.codex"] },
-    { family: "copilot-cli", display: "GitHub Copilot CLI", paths: ["~/.copilot"] },
-    { family: "crush", display: "Crush", paths: ["~/.config/crush"] },
+    { family: "aider", display: t("settings.aider"), paths: ["~/.aider"] },
+    { family: "amp", display: t("settings.amp"), paths: ["~/.config/amp"] },
+    { family: "antigravity", display: t("settings.antigravity"), paths: ["~/.gemini/antigravity-cli"] },
+    { family: "claude-code", display: t("settings.claude_code_2"), paths: ["~/.claude"] },
+    { family: "cline", display: t("settings.cline"), paths: ["~/.cline"] },
+    { family: "codex", display: t("settings.codex_cli"), paths: ["~/.codex"] },
+    { family: "copilot-cli", display: t("settings.github_copilot_cli"), paths: ["~/.copilot"] },
+    { family: "crush", display: t("settings.crush"), paths: ["~/.config/crush"] },
     {
         family: "cursor",
-        display: "Cursor",
+        display: t("settings.cursor"),
         paths: ["~/.cursor", "~/.config/cursor", "~/Library/Application Support/Cursor"],
     },
-    { family: "freebuff", display: "Freebuff", paths: ["~/.config/manicode"] },
-    { family: "gemini-cli", display: "Gemini CLI", paths: ["~/.gemini"] },
-    { family: "goose", display: "Goose", paths: ["~/.config/goose"] },
-    { family: "kiro", display: "Kiro CLI", paths: ["~/.kiro"] },
-    { family: "ollama", display: "Ollama", paths: [] },
-    { family: "opencode", display: "OpenCode", paths: ["~/.config/opencode"] },
-    { family: "qwen", display: "Qwen Code", paths: ["~/.qwen"] },
+    { family: "freebuff", display: t("settings.freebuff"), paths: ["~/.config/manicode"] },
+    { family: "gemini-cli", display: t("settings.gemini_cli"), paths: ["~/.gemini"] },
+    { family: "goose", display: t("settings.goose"), paths: ["~/.config/goose"] },
+    { family: "kiro", display: t("settings.kiro_cli"), paths: ["~/.kiro"] },
+    { family: "ollama", display: t("settings.ollama"), paths: [] },
+    { family: "opencode", display: t("settings.opencode"), paths: ["~/.config/opencode"] },
+    { family: "qwen", display: t("settings.qwen_code"), paths: ["~/.qwen"] },
     {
         family: "windsurf",
-        display: "Windsurf",
+        display: t("settings.windsurf"),
         paths: ["~/.codeium/windsurf", "~/Library/Application Support/Windsurf"],
     },
 ];

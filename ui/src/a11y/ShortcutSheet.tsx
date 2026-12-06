@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 
 import { isHelpKey, KEYBOARD_PATH, SHORTCUTS } from "./shortcuts";
+import { t } from "../i18n/en";
 
 // §6: `?` opens a documented sheet, focus stays visible, Escape closes. The sheet is a dialog so a
 // screen reader announces it, and it hands focus back to whatever had it before.
@@ -27,7 +28,7 @@ export function ShortcutSheet({ onClose }: { onClose: () => void }) {
         <div
             role="dialog"
             aria-modal="true"
-            aria-label="Keyboard shortcuts"
+            aria-label={t("shortcutsheet.keyboard_shortcuts")}
             style={{
                 position: "fixed",
                 inset: 0,
@@ -49,19 +50,18 @@ export function ShortcutSheet({ onClose }: { onClose: () => void }) {
                     overflowY: "auto",
                 }}
             >
-                <h2 style={{ fontSize: "1.25rem", marginBottom: "0.75rem" }}>Keyboard</h2>
+                <h2 style={{ fontSize: "1.25rem", marginBottom: "0.75rem" }}>{t("shortcutsheet.keyboard")}</h2>
                 <p style={{ fontSize: "0.9rem", color: "#444" }}>
-                    Everything the app does can be done without a pointer.
-                </p>
+                    {t("shortcutsheet.everything_the_app_does_can_be_done_without_a_pointer")}</p>
 
-                <h3 style={{ fontSize: "1rem", margin: "1rem 0 0.5rem" }}>Triage path</h3>
+                <h3 style={{ fontSize: "1rem", margin: "1rem 0 0.5rem" }}>{t("shortcutsheet.triage_path")}</h3>
                 <ol style={{ paddingLeft: "1.25rem", fontSize: "0.9rem" }}>
                     {KEYBOARD_PATH.map(step => (
                         <li key={step}>{step}</li>
                     ))}
                 </ol>
 
-                <h3 style={{ fontSize: "1rem", margin: "1rem 0 0.5rem" }}>Keys</h3>
+                <h3 style={{ fontSize: "1rem", margin: "1rem 0 0.5rem" }}>{t("shortcutsheet.keys")}</h3>
                 <dl style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "0.35rem 1rem", fontSize: "0.9rem" }}>
                     {SHORTCUTS.map(shortcut => (
                         <React.Fragment key={shortcut.keys}>
@@ -74,8 +74,7 @@ export function ShortcutSheet({ onClose }: { onClose: () => void }) {
                 </dl>
 
                 <button ref={closeRef} onClick={onClose} style={{ marginTop: "1.25rem" }}>
-                    Close
-                </button>
+                    {t("shortcutsheet.close")}</button>
             </div>
         </div>
     );

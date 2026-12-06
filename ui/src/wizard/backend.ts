@@ -5,6 +5,7 @@
 // a socket; nothing here invents data when the call fails.
 
 import { daemonRequest } from "../ipc_client";
+import { t } from "../i18n/en";
 
 export type ChannelType = "file" | "slack" | "telegram" | "webhook";
 
@@ -70,10 +71,10 @@ export const ipcBackend: WizardBackend = {
     async saveChannel(channel, value, chatId = "") {
         const trimmed = value.trim();
         if (trimmed === "") {
-            throw new Error("this channel needs a value before it can be saved");
+            throw new Error(t("wizard.this_channel_needs_a_value_before_it_can_be_saved"));
         }
         if (channel === "telegram" && chatId.trim() === "") {
-            throw new Error("Telegram needs a chat id as well as the bot token");
+            throw new Error(t("wizard.telegram_needs_a_chat_id_as_well_as_the_bot_token"));
         }
         const existing = await sinks();
         await daemonRequest("settings.set", {

@@ -2,6 +2,8 @@
 // action, with `?` for the sheet. Everything here is data so the sheet, the docs and the test that
 // guards the path read the same list.
 
+import { t } from "../i18n/en";
+
 export interface Shortcut {
     /** How it is pressed, as a person would describe it. */
     keys: string;
@@ -9,12 +11,12 @@ export interface Shortcut {
 }
 
 export const SHORTCUTS: Shortcut[] = [
-    { keys: "?", action: "Open this shortcut sheet" },
-    { keys: "Escape", action: "Close the sheet, a dialog, or the current row" },
-    { keys: "Tab / Shift+Tab", action: "Move between controls; focus is always visible" },
-    { keys: "Enter / Space", action: "Activate the focused control" },
-    { keys: "j / k", action: "Next / previous row in the timeline or incident list" },
-    { keys: "Ctrl+Shift+A", action: "Open agenthound from anywhere (tray → Open)" },
+    { keys: "?", action: t("shortcuts.open_this_shortcut_sheet") },
+    { keys: "Escape", action: t("shortcuts.close_the_sheet_a_dialog_or_the_current_row") },
+    { keys: "Tab / Shift+Tab", action: t("shortcuts.move_between_controls_focus_is_always_visible") },
+    { keys: "Enter / Space", action: t("shortcuts.activate_the_focused_control") },
+    { keys: "j / k", action: t("shortcuts.next_previous_row_in_the_timeline_or_incident_list") },
+    { keys: "Ctrl+Shift+A", action: t("shortcuts.open_agenthound_from_anywhere_tray_open") },
 ];
 
 /** The path §6 promises, in order: each step is what the keyboard lands on. */

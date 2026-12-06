@@ -13,6 +13,7 @@ import { Button } from "../components/primitives";
 import { ipcIncident, type IncidentBackend } from "./backend";
 import type { Episode, TimelineEntry } from "./types";
 import "./timeline.css";
+import { t } from "../i18n/en";
 
 export interface TimelineProps {
     backend?: IncidentBackend;
@@ -48,11 +49,11 @@ export function Timeline({
     if (error) {
         return (
             <div className="ah-activity">
-                <h1 className="ah-screen-title">Activity</h1>
+                <h1 className="ah-screen-title">{t("timeline.activity")}</h1>
                 <p role="alert" className="ah-banner">
-                    Activity unavailable: {error}
+                    {t("timeline.activity_unavailable")}{error}
                 </p>
-                <p className="ah-muted">No rows are shown rather than a made-up quiet period.</p>
+                <p className="ah-muted">{t("timeline.no_rows_are_shown_rather_than_a_made_up_quiet_period")}</p>
             </div>
         );
     }
@@ -60,8 +61,8 @@ export function Timeline({
     if (!entries) {
         return (
             <div className="ah-activity">
-                <h1 className="ah-screen-title">Activity</h1>
-                <p className="ah-muted">Loading episodes…</p>
+                <h1 className="ah-screen-title">{t("timeline.activity")}</h1>
+                <p className="ah-muted">{t("timeline.loading_episodes")}</p>
             </div>
         );
     }
@@ -69,27 +70,24 @@ export function Timeline({
     if (entries.length === 0) {
         return (
             <div className="ah-activity">
-                <h1 className="ah-screen-title">Activity</h1>
+                <h1 className="ah-screen-title">{t("timeline.activity")}</h1>
                 <p className="ah-muted">
-                    No episodes yet. Nothing is happening, or nothing is watching.
-                </p>
+                    {t("timeline.no_episodes_yet_nothing_is_happening_or_nothing_is_watching")}</p>
             </div>
         );
     }
 
     return (
         <div className="ah-activity">
-            <h1 className="ah-screen-title">Activity</h1>
+            <h1 className="ah-screen-title">{t("timeline.activity")}</h1>
             <ol className="ah-activity-list">
                 {entries.map((entry, index) =>
                     entry.kind === "gap" ? (
                         <li key={`gap-${index}`} role="note" className="ah-gap">
-                            <span className="ah-gap-tag">Blind period</span>
+                            <span className="ah-gap-tag">{t("timeline.blind_period")}</span>
                             <span>
-                                <strong>gap</strong> at {entry.gap.at} — no events for{" "}
-                                {entry.gap.duration} ({entry.gap.reason}); this window is blind, not
-                                quiet.
-                            </span>
+                                <strong>{t("timeline.gap")}</strong> {t("timeline.at")}{entry.gap.at} {t("timeline.no_events_for")}{" "}
+                                {entry.gap.duration} ({entry.gap.reason}{t("timeline.this_window_is_blind_not_quiet")}</span>
                         </li>
                     ) : (
                         <EpisodeRow
@@ -136,8 +134,24 @@ function EpisodeRow({
                 aria-expanded={expanded}
                 aria-label={
                     pair
-                        ? `${when}, ${entry.agent} read ${entry.read.class} ${entry.read.label}, ${entry.destination.bytes_out} bytes to ${entry.destination.domain}, ${entry.tier} severity, score ${entry.score}`
-                        : `${when}, ${entry.agent} ${what} at ${where}, ${entry.tier} severity, score ${entry.score}`
+                        ? t("timeline.when_agent_read_class_label_bytes_bytes_to_domain_tier_severity_score_sc", {
+                          when,
+                          agent: entry.agent,
+                          class: entry.read.class,
+                          label: entry.read.label,
+                          bytes: entry.destination.bytes_out,
+                          domain: entry.destination.domain,
+                          tier: entry.tier,
+                          score: entry.score,
+                      })
+                        : t("timeline.when_agent_what_at_where_tier_severity_score_score", {
+                          when,
+                          agent: entry.agent,
+                          what,
+                          where,
+                          tier: entry.tier,
+                          score: entry.score,
+                      })
                 }
             >
                 <span className="ah-episode-time">{when}</span>
@@ -149,8 +163,7 @@ function EpisodeRow({
                             <code>{entry.read.digest}</code>
                         </span>
                         <span className="ah-episode-dest">
-                            → {entry.destination.domain} · {entry.destination.bytes_out} B
-                        </span>
+                            → {entry.destination.domain} · {entry.destination.bytes_out} {t("timeline.b")}</span>
                     </>
                 ) : (
                     <>
@@ -170,7 +183,7 @@ function EpisodeRow({
                         // T-189: a config row changed one leaf, so the row shows the key and
                         // old → new. The join it used to print named the incident's ids twice
                         // and said nothing about what changed.
-                        <div aria-label="Configuration change">
+                        <div aria-label={t("timeline.configuration_change")}>
                             <div className="ah-change-key">
                                 <code>{entry.change.key}</code>
                             </div>
@@ -179,7 +192,7 @@ function EpisodeRow({
                                     −
                                 </span>
                                 <span className="ah-change-text">
-                                    {entry.change.old === "" ? "was not set" : entry.change.old}
+                                    {entry.change.old === "" ? t("timeline.was_not_set") : entry.change.old}
                                 </span>
                             </div>
                             <div className="ah-change-line ah-change-new" data-change-new>
@@ -187,29 +200,28 @@ function EpisodeRow({
                                     +
                                 </span>
                                 <span className="ah-change-text">
-                                    {entry.change.new === "" ? "removed" : entry.change.new}
+                                    {entry.change.new === "" ? t("timeline.removed") : entry.change.new}
                                 </span>
                             </div>
                         </div>
                     ) : (
                         <div>
-                            read <code>{entry.join.read}</code> → socket{" "}
-                            <code>{entry.join.socket}</code> → destination{" "}
+                            {t("timeline.read")}<code>{entry.join.read}</code> {t("timeline.socket")}{" "}
+                            <code>{entry.join.socket}</code> {t("timeline.destination")}{" "}
                             <code>{entry.join.destination}</code>
                         </div>
                     )}
                     <div className="ah-muted">
                         {entry.change
-                            ? "The leaf the sensor recorded: no file contents and no command line."
-                            : "Ids only: the join has no file contents and no command line."}
+                            ? t("timeline.the_leaf_the_sensor_recorded_no_file_contents_and_no_command_line")
+                            : t("timeline.ids_only_the_join_has_no_file_contents_and_no_command_line")}
                     </div>
                     {entry.incident_id && onOpenIncident && (
                         <Button
                             variant="quiet"
                             onClick={() => onOpenIncident(entry.incident_id!)}
                         >
-                            Open incident
-                        </Button>
+                            {t("timeline.open_incident")}</Button>
                     )}
                 </div>
             )}

@@ -11,6 +11,7 @@ import { ipcIncident, type IncidentBackend } from "./backend";
 import { localTime } from "./Timeline";
 import type { EvidenceItem, Incident as IncidentRecord, RemediationStep } from "./types";
 import "./incident.css";
+import { t } from "../i18n/en";
 
 export interface IncidentProps {
     id: string;
@@ -93,13 +94,12 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
     if (error) {
         return (
             <div className="ah-incident">
-                <h1 className="ah-incident-title">Incident</h1>
+                <h1 className="ah-incident-title">{t("incident.incident")}</h1>
                 <p role="alert" className="ah-banner">
-                    Incident unavailable: {error}
+                    {t("incident.incident_unavailable")}{error}
                 </p>
                 <p className="ah-muted">
-                    Without the daemon there is no incident to show, and none is invented.
-                </p>
+                    {t("incident.without_the_daemon_there_is_no_incident_to_show_and_none_is_invented")}</p>
             </div>
         );
     }
@@ -107,8 +107,8 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
     if (!incident) {
         return (
             <div className="ah-incident">
-                <h1 className="ah-incident-title">Incident</h1>
-                <p className="ah-muted">Loading incident…</p>
+                <h1 className="ah-incident-title">{t("incident.incident")}</h1>
+                <p className="ah-muted">{t("incident.loading_incident")}</p>
             </div>
         );
     }
@@ -173,23 +173,22 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
         <div className="ah-incident">
             <header className="ah-incident-header">
                 <div className="ah-incident-heading">
-                    <SeverityTag tone={tone} label={SEVERITY_WORD[severity] ?? "Severity not reported"} />
+                    <SeverityTag tone={tone} label={SEVERITY_WORD[severity] ?? t("incident.severity_not_reported")} />
                     <h1 className="ah-incident-title">{incident.five_lines.what_happened}</h1>
                     <p className="ah-muted">
-                        Rule <code>{incident.rule}</code> · incident <code>{incident.id}</code>
+                        {t("incident.rule")}<code>{incident.rule}</code> {t("incident.incident_2")}<code>{incident.id}</code>
                     </p>
                 </div>
                 {onBack && (
                     <Button variant="secondary" onClick={onBack}>
-                        Back to Activity
-                    </Button>
+                        {t("incident.back_to_activity")}</Button>
                 )}
             </header>
 
             <div className="ah-incident-grid">
                 <div className="ah-incident-main">
-                    <Card title="What happened">
-                        <ol className="ah-story" aria-label="What happened, step by step">
+                    <Card title={t("incident.what_happened")}>
+                        <ol className="ah-story" aria-label={t("incident.what_happened_step_by_step")}>
                             {incident.evidence.map(item => (
                                 <li key={item.id} className="ah-story-step">
                                     <span className="ah-story-time">
@@ -202,16 +201,16 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
                         </ol>
 
                         {delta && (
-                            <figure className="ah-diff" aria-label="Configuration change">
+                            <figure className="ah-diff" aria-label={t("incident.configuration_change")}>
                                 <figcaption className="ah-diff-title">
-                                    {delta.path ? <code>{delta.path}</code> : "config change"}{" "}
+                                    {delta.path ? <code>{delta.path}</code> : t("incident.config_change")}{" "}
                                     · <code>{delta.key}</code>
                                 </figcaption>
                                 <div className="ah-diff-line ah-diff-removed" data-diff-removed>
                                     <span aria-hidden="true">−</span>{" "}
                                     <span className="ah-diff-text">
                                         {delta.old === null || delta.old === ""
-                                            ? "(not set before this change)"
+                                            ? t("incident.not_set_before_this_change")
                                             : delta.old}
                                     </span>
                                 </div>
@@ -219,42 +218,41 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
                                     <span aria-hidden="true">+</span>{" "}
                                     <span className="ah-diff-text">
                                         {delta.new === null || delta.new === ""
-                                            ? "(removed)"
+                                            ? t("incident.removed_2")
                                             : delta.new}
                                     </span>
                                 </div>
                             </figure>
                         )}
 
-                        <section aria-label="Summary" className="ah-summary">
+                        <section aria-label={t("incident.summary")} className="ah-summary">
                             <FiveLines incident={incident} />
                             <div className="ah-muted" style={{ marginTop: "0.5rem" }}>
-                                evidence {incident.evidence.length} events
-                            </div>
+                                {t("incident.evidence")}{incident.evidence.length} {t("incident.events")}</div>
                         </section>
                     </Card>
 
                     <Card>
                         <details>
-                            <summary className="ah-technical-summary">Technical details</summary>
-                            <section aria-label="Technical details" className="ah-technical">
+                            <summary className="ah-technical-summary">{t("incident.technical_details")}</summary>
+                            <section aria-label={t("incident.technical_details")} className="ah-technical">
                                 <dl className="ah-dl">
-                                    <dt>rule</dt>
+                                    <dt>{t("incident.rule_2")}</dt>
                                     <dd>
                                         <code>{incident.rule}</code>
                                     </dd>
-                                    <dt>tier</dt>
+                                    <dt>{t("incident.tier")}</dt>
                                     <dd>{incident.tier}</dd>
-                                    <dt>score</dt>
+                                    <dt>{t("incident.score")}</dt>
                                     <dd>
-                                        {incident.score} · threshold {incident.threshold}{" "}
-                                        (contribution{" "}
+                                        {incident.score} {t("incident.threshold")}{incident.threshold}{" "}
+                                        {t("incident.contribution")}{" "}
                                         {Math.max(0, incident.score - incident.threshold)})
                                     </dd>
-                                    <dt>evidence</dt>
+                                    <dt>{t("incident.evidence_2")}</dt>
                                     <dd>
                                         {incident.evidence.map(item => item.id).join(", ") ||
-                                            "none reported"}
+                                            t("incident.none_reported")}
                                     </dd>
                                 </dl>
                                 {/* Ids live here, not on the story: a step is a time and a
@@ -293,27 +291,25 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
                         </details>
                     </Card>
 
-                    <Card title="Export">
+                    <Card title={t("incident.export")}>
                         <label className="ah-export-toggle">
                             <input
                                 type="checkbox"
                                 checked={includePaths}
                                 onChange={event => setIncludePaths(event.target.checked)}
                             />{" "}
-                            include paths and hosts
-                        </label>
+                            {t("incident.include_paths_and_hosts")}</label>
                         <Button variant="secondary" onClick={exportBundle}>
-                            Export a safe report
-                        </Button>
-                        {exported && <span className="ah-muted"> written to {exported}</span>}
+                            {t("incident.export_a_safe_report")}</Button>
+                        {exported && <span className="ah-muted"> {t("incident.written_to")}{exported}</span>}
                     </Card>
                 </div>
 
-                <aside aria-label="Remediation" className="ah-action-panel">
-                    <h2 className="ah-card-title">What to do</h2>
-                    <p className="ah-muted">Did you change this yourself? If not, undo it.</p>
+                <aside aria-label={t("incident.remediation")} className="ah-action-panel">
+                    <h2 className="ah-card-title">{t("incident.what_to_do")}</h2>
+                    <p className="ah-muted">{t("incident.did_you_change_this_yourself_if_not_undo_it")}</p>
                     {incident.remediation.length === 0 ? (
-                        <p className="ah-muted">No remediation step was reported.</p>
+                        <p className="ah-muted">{t("incident.no_remediation_step_was_reported")}</p>
                     ) : (
                         <ol className="ah-remediation">
                             {incident.remediation.map((step, index) => (
@@ -326,7 +322,7 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
                         onClick={ack}
                         disabled={incident.acknowledged}
                     >
-                        {incident.acknowledged ? "Reviewed" : "It was me — mark as reviewed"}
+                        {incident.acknowledged ? t("incident.reviewed") : t("incident.it_was_me_mark_as_reviewed")}
                     </Button>
                     <Button
                         variant="secondary"
@@ -334,17 +330,21 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
                         disabled={snoozed || snoozedUntil !== null}
                     >
                         {snoozedUntil
-                            ? `Reminded until ${snoozedUntil}`
+                            ? t("incident.reminded_until_until", {
+                                  until: snoozedUntil,
+                              })
                             : snoozed
-                              ? "Reminded for 1 h"
-                              : "Remind me in an hour"}
+                              ? t("incident.reminded_for_1_h")
+                              : t("incident.remind_me_in_an_hour")}
                     </Button>
                     {allowValue && (
                         <div className="ah-allow">
                             <label className="ah-muted" htmlFor="ah-allow-reason">
                                 {allowed
-                                    ? `Allowed ${allowed}: D3/D4 findings about it stay evidence.`
-                                    : "This destination yours? A reason is required — D1/D2 still page."}
+                                    ? t("incident.allowed_value_d3_d4_findings_about_it_stay_evidence", {
+                                      value: allowed,
+                                  })
+                                    : t("incident.this_destination_yours_a_reason_is_required_d1_d2_still_page")}
                             </label>
                             {!allowed && (
                                 <>
@@ -352,7 +352,7 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
                                         id="ah-allow-reason"
                                         type="text"
                                         value={allowReason}
-                                        placeholder="why this destination is yours"
+                                        placeholder={t("incident.why_this_destination_is_yours")}
                                         onChange={event => setAllowReason(event.target.value)}
                                     />
                                     <Button
@@ -360,15 +360,13 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
                                         onClick={allow}
                                         disabled={allowReason.trim() === ""}
                                     >
-                                        Allow this destination
-                                    </Button>
+                                        {t("incident.allow_this_destination")}</Button>
                                 </>
                             )}
                         </div>
                     )}
                     <p className="ah-muted">
-                        Every step is reversible and user-run; nothing here blocks or quarantines.
-                    </p>
+                        {t("incident.every_step_is_reversible_and_user_run_nothing_here_blocks_or_quarantines")}</p>
                 </aside>
             </div>
 
@@ -435,13 +433,12 @@ function RemediationRow({ step }: { step: RemediationStep }) {
                     <code data-command>{step.command}</code>{" "}
                     <Button
                         variant="quiet"
-                        aria-label={`copy ${step.action} command`}
+                        aria-label={t("incident.copy_action_command", { action: step.action })}
                         onClick={copy}
                     >
-                        Copy command
-                    </Button>
-                    {copied && <span role="status"> copied</span>}
-                    {failed && <span className="ah-banner"> copy failed</span>}
+                        {t("incident.copy_command")}</Button>
+                    {copied && <span role="status"> {t("incident.copied")}</span>}
+                    {failed && <span className="ah-banner"> {t("incident.copy_failed")}</span>}
                 </div>
             )}
         </li>

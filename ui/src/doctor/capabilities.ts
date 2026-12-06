@@ -5,6 +5,8 @@
 // machine actually reached (`DoctorReport`), and the two are joined here. A row is never upgraded
 // on a guess: a capability the report does not mention stays `unavailable`.
 
+import { t } from "../i18n/en";
+
 export type Fidelity = "full" | "medium" | "none";
 
 export interface Upgrade {
@@ -51,10 +53,10 @@ export const CAPABILITIES: CapabilityRow[] = [
     {
         id: "process-tree",
         sensor: "sensor-process",
-        capability: "Process tree and lineage",
-        mechanism: "procfs + netlink connector",
-        sees: "Every process start, its parent chain and exec events.",
-        misses: "Nothing on this stack; a short-lived process below the 1 s poll can be attributed late.",
+        capability: t("doctor.process_tree_and_lineage"),
+        mechanism: t("doctor.procfs_netlink_connector"),
+        sees: t("doctor.every_process_start_its_parent_chain_and_exec_events"),
+        misses: t("doctor.nothing_on_this_stack_a_short_lived_process_below_the_1_s_poll_can_be_at"),
         upgrade: {
             kind: "setting",
             value: "sensors.high_fidelity = true",
@@ -64,10 +66,10 @@ export const CAPABILITIES: CapabilityRow[] = [
     {
         id: "file-access",
         sensor: "sensor-file",
-        capability: "File reads and writes",
-        mechanism: "inotify (fanotify needs root)",
-        sees: "Config and secret-scope paths to depth 6, with a 200 ms debounce.",
-        misses: "A read that never touches the filesystem metadata, and paths deeper than depth 6.",
+        capability: t("doctor.file_reads_and_writes"),
+        mechanism: t("doctor.inotify_fanotify_needs_root"),
+        sees: t("doctor.config_and_secret_scope_paths_to_depth_6_with_a_200_ms_debounce"),
+        misses: t("doctor.a_read_that_never_touches_the_filesystem_metadata_and_paths_deeper_than"),
         upgrade: {
             kind: "setting",
             value: "scope.extra += <path>",
@@ -77,10 +79,10 @@ export const CAPABILITIES: CapabilityRow[] = [
     {
         id: "per-pid-sockets",
         sensor: "sensor-net",
-        capability: "Per-PID sockets and byte counts",
-        mechanism: "/proc/net/* + socket inodes",
-        sees: "Which PID owns a socket, the destination and bytes out, sampled every 250 ms.",
-        misses: "Per-connection payload and hosts resolved outside the sample; domain is the SNI or DNS answer seen.",
+        capability: t("doctor.per_pid_sockets_and_byte_counts"),
+        mechanism: t("doctor.proc_net_socket_inodes"),
+        sees: t("doctor.which_pid_owns_a_socket_the_destination_and_bytes_out_sampled_every_250"),
+        misses: t("doctor.per_connection_payload_and_hosts_resolved_outside_the_sample_domain_is_t"),
         upgrade: {
             kind: "setting",
             value: "detect.preset = strict",
@@ -90,10 +92,10 @@ export const CAPABILITIES: CapabilityRow[] = [
     {
         id: "passive-sni",
         sensor: "sensor-net",
-        capability: "Passive SNI without a proxy",
-        mechanism: "eBPF (opt-in)",
-        sees: "TLS SNI names for every connection, including ones that never hit DNS in-window.",
-        misses: "Everything, until the eBPF helper is installed — the unprivileged default has no SNI.",
+        capability: t("doctor.passive_sni_without_a_proxy"),
+        mechanism: t("doctor.ebpf_opt_in"),
+        sees: t("doctor.tls_sni_names_for_every_connection_including_ones_that_never_hit_dns_in"),
+        misses: t("doctor.everything_until_the_ebpf_helper_is_installed_the_unprivileged_default_h"),
         upgrade: {
             kind: "command",
             value: "agenthound sensors enable --high-fidelity",
@@ -104,10 +106,10 @@ export const CAPABILITIES: CapabilityRow[] = [
     {
         id: "full-fidelity",
         sensor: "sensor-process / sensor-net",
-        capability: "Full fidelity profile",
-        mechanism: "eBPF/aya",
-        sees: "Exec, connect and write events as they happen, without a polling gap.",
-        misses: "Nothing that happens in user space, but kernel modules or a hostile root stay outside.",
+        capability: t("doctor.full_fidelity_profile"),
+        mechanism: t("doctor.ebpf_aya"),
+        sees: t("doctor.exec_connect_and_write_events_as_they_happen_without_a_polling_gap"),
+        misses: t("doctor.nothing_that_happens_in_user_space_but_kernel_modules_or_a_hostile_root"),
         upgrade: {
             kind: "command",
             value: "agenthound sensors enable --high-fidelity",
@@ -118,10 +120,10 @@ export const CAPABILITIES: CapabilityRow[] = [
     {
         id: "default-mode",
         sensor: "daemon",
-        capability: "Always-on monitoring",
-        mechanism: "polling, unprivileged",
-        sees: "Everything the unprivileged sensors cover, from login to logout.",
-        misses: "Nothing while the daemon runs; if it is stopped, the timeline shows a gap, not silence.",
+        capability: t("doctor.always_on_monitoring"),
+        mechanism: t("doctor.polling_unprivileged"),
+        sees: t("doctor.everything_the_unprivileged_sensors_cover_from_login_to_logout"),
+        misses: t("doctor.nothing_while_the_daemon_runs_if_it_is_stopped_the_timeline_shows_a_gap"),
         upgrade: {
             kind: "command",
             value: "agenthound up",

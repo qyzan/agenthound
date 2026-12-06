@@ -7,6 +7,7 @@ import React, { useEffect, useState } from "react";
 import { Pill, SeverityTag } from "../components/primitives";
 import { ipcAgents, type AgentRow, type AgentsBackend, type SessionRow } from "./backend";
 import "./agents.css";
+import { t } from "../i18n/en";
 
 export interface AgentsProps {
     backend?: AgentsBackend;
@@ -33,13 +34,13 @@ export function Agents({ backend = ipcAgents, revision = 0 }: AgentsProps) {
     }, [backend, revision]);
 
     const sessionList = (
-        <section aria-label="Running sessions" className="ah-agent-family">
-            <h2 className="ah-agent-family-title">Running sessions</h2>
+        <section aria-label={t("agents.running_sessions")} className="ah-agent-family">
+            <h2 className="ah-agent-family-title">{t("agents.running_sessions")}</h2>
             {sessions === null && (
-                <p className="ah-muted">Session state not reported by this daemon.</p>
+                <p className="ah-muted">{t("agents.session_state_not_reported_by_this_daemon")}</p>
             )}
             {sessions !== null && sessions.length === 0 && (
-                <p className="ah-muted">No agent session is running.</p>
+                <p className="ah-muted">{t("agents.no_agent_session_is_running")}</p>
             )}
             {sessions !== null && sessions.length > 0 && (
                 <ul className="ah-agent-cards">
@@ -51,7 +52,7 @@ export function Agents({ backend = ipcAgents, revision = 0 }: AgentsProps) {
                             data-session-pid={session.pid}
                         >
                             <span className="ah-agent-card-name">
-                                {session.family || "agent"}
+                                {session.family || t("agents.agent")}
                             </span>
                             {/* `proxied` means agenthound started it — not that it masks anything
                                 (ADR-0012 §1). */}
@@ -59,7 +60,7 @@ export function Agents({ backend = ipcAgents, revision = 0 }: AgentsProps) {
                                 {session.mode}
                             </Pill>
                             <code className="ah-agent-path">
-                                {session.argv0 ?? `pid ${session.pid}`}
+                                {session.argv0 ?? t("agents.pid_pid", { pid: session.pid })}
                             </code>
                         </li>
                     ))}
@@ -71,11 +72,11 @@ export function Agents({ backend = ipcAgents, revision = 0 }: AgentsProps) {
     if (error) {
         return (
             <div className="ah-agents">
-                <h1 className="ah-screen-title">Agents</h1>
+                <h1 className="ah-screen-title">{t("agents.agents")}</h1>
                 <p role="alert" className="ah-banner">
-                    Agent inventory unavailable: {error}
+                    {t("agents.agent_inventory_unavailable")}{error}
                 </p>
-                <p className="ah-muted">No rows are shown rather than an empty machine.</p>
+                <p className="ah-muted">{t("agents.no_rows_are_shown_rather_than_an_empty_machine")}</p>
             </div>
         );
     }
@@ -83,8 +84,8 @@ export function Agents({ backend = ipcAgents, revision = 0 }: AgentsProps) {
     if (!rows) {
         return (
             <div className="ah-agents">
-                <h1 className="ah-screen-title">Agents</h1>
-                <p className="ah-muted">Reading the inventory…</p>
+                <h1 className="ah-screen-title">{t("agents.agents")}</h1>
+                <p className="ah-muted">{t("agents.reading_the_inventory")}</p>
             </div>
         );
     }
@@ -92,8 +93,8 @@ export function Agents({ backend = ipcAgents, revision = 0 }: AgentsProps) {
     if (rows.length === 0) {
         return (
             <div className="ah-agents">
-                <h1 className="ah-screen-title">Agents</h1>
-                <p className="ah-muted">No agent found on this machine.</p>
+                <h1 className="ah-screen-title">{t("agents.agents")}</h1>
+                <p className="ah-muted">{t("agents.no_agent_found_on_this_machine")}</p>
                 {sessionList}
             </div>
         );
@@ -103,10 +104,9 @@ export function Agents({ backend = ipcAgents, revision = 0 }: AgentsProps) {
 
     return (
         <div className="ah-agents">
-            <h1 className="ah-screen-title">Agents</h1>
+            <h1 className="ah-screen-title">{t("agents.agents")}</h1>
             <p className="ah-muted">
-                {rows.length} install(s) across {families.length} family(ies)
-            </p>
+                {rows.length} {t("agents.install_s_across")}{families.length} {t("agents.family_ies")}</p>
             {sessionList}
             {families.map(family => (
                 <section key={family} aria-label={family} className="ah-agent-family">
@@ -123,17 +123,17 @@ export function Agents({ backend = ipcAgents, revision = 0 }: AgentsProps) {
                                     <span className="ah-agent-card-name">{row.family}</span>
                                     <code className="ah-agent-path">{row.path}</code>
                                     <dl className="ah-agent-facts">
-                                        <dt>Version</dt>
-                                        <dd>{row.version ?? "not reported"}</dd>
-                                        <dt>Channel</dt>
-                                        <dd>{row.channel ?? "not reported"}</dd>
-                                        <dt>Running</dt>
-                                        <dd>not reported</dd>
+                                        <dt>{t("agents.version")}</dt>
+                                        <dd>{row.version ?? t("agents.not_reported")}</dd>
+                                        <dt>{t("agents.channel")}</dt>
+                                        <dd>{row.channel ?? t("agents.not_reported")}</dd>
+                                        <dt>{t("agents.running")}</dt>
+                                        <dd>{t("agents.not_reported")}</dd>
                                     </dl>
                                     {row.shadow && (
-                                        <SeverityTag tone="warn" label="Not on your allowlist" />
+                                        <SeverityTag tone="warn" label={t("agents.not_on_your_allowlist")} />
                                     )}
-                                    {!row.shadow && <Pill tone="neutral">Allowlist status not reported</Pill>}
+                                    {!row.shadow && <Pill tone="neutral">{t("agents.allowlist_status_not_reported")}</Pill>}
                                 </li>
                             ))}
                     </ul>

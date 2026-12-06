@@ -15,6 +15,7 @@ import {
     type Control,
     type Source,
 } from "./schema";
+import { t } from "../i18n/en";
 
 // The forms of `docs/desktop.md` §3.1: the effective value is always visible with its source, one
 // line says what the value does, nothing invalid is written, destructive actions need a typed
@@ -93,13 +94,12 @@ export function Settings({ backend = ipcSettings, revision = 0, rulesBundle }: S
     if (loadError) {
         return (
             <div className="ah-screen ah-settings">
-                <h1 className="ah-screen-title">Settings</h1>
+                <h1 className="ah-screen-title">{t("settings.settings")}</h1>
                 <p role="alert" className="ah-banner">
-                    Settings unavailable: {loadError}
+                    {t("settings.settings_unavailable")}{loadError}
                 </p>
                 <p className="ah-muted">
-                    Nothing is shown rather than defaults this window would be guessing at.
-                </p>
+                    {t("settings.nothing_is_shown_rather_than_defaults_this_window_would_be_guessing_at")}</p>
             </div>
         );
     }
@@ -107,15 +107,15 @@ export function Settings({ backend = ipcSettings, revision = 0, rulesBundle }: S
     if (!snapshot) {
         return (
             <div className="ah-screen ah-settings">
-                <h1 className="ah-screen-title">Settings</h1>
-                <p className="ah-muted">Loading effective settings…</p>
+                <h1 className="ah-screen-title">{t("settings.settings")}</h1>
+                <p className="ah-muted">{t("settings.loading_effective_settings")}</p>
             </div>
         );
     }
 
     return (
         <div className="ah-screen ah-settings">
-            <h1 className="ah-screen-title">Settings</h1>
+            <h1 className="ah-screen-title">{t("settings.settings")}</h1>
             {GROUPS.map(group => (
                 <section key={group.id} className="ah-settings-group" aria-label={group.title}>
                     <h2 className="ah-section-title">{group.title}</h2>
@@ -139,7 +139,7 @@ export function Settings({ backend = ipcSettings, revision = 0, rulesBundle }: S
                         <p className="ah-setting-note" data-testid="rules-bundle">
                             {/* T-232: the bundle the daemon reports, so "stable" is not a promise
                                 without a date beside it (ADR-0011 §5). */}
-                            Rules bundle in use: {rulesBundle}
+                            {t("settings.rules_bundle_in_use")}{rulesBundle}
                         </p>
                     )}
                 </section>
@@ -181,7 +181,7 @@ function ControlRow({
                 {/* §3.1 rule 1: the effective value and its source stay on screen for every key. */}
                 <div className="ah-setting-value">
                     <code>{control.key}</code> = <code>{renderValue(control, value)}</code>{" "}
-                    <span className={pillClass("source")}>source: {source}</span>
+                    <span className={pillClass("source")}>{t("settings.source")}{source}</span>
                     {disabled && <span className={pillClass("unavailable")}>{control.unavailable}</span>}
                 </div>
                 {error && (
@@ -208,16 +208,20 @@ function ControlRow({
 
 function renderValue(control: Control, value: unknown): string {
     if (control.kind === "channels") {
-        return `${Array.isArray(value) ? value.length : 0} channel(s)`;
+        return t("settings.count_channel_s", {
+            count: Array.isArray(value) ? value.length : 0,
+        });
     }
     if (control.kind === "canaries") {
-        return `${Array.isArray(value) ? value.length : 0} token(s)`;
+        return t("settings.count_token_s", {
+            count: Array.isArray(value) ? value.length : 0,
+        });
     }
     if (control.kind === "retention") {
-        return "per class (below)";
+        return t("settings.per_class_below");
     }
     if (value === undefined || value === null) {
-        return "unset";
+        return t("settings.unset");
     }
     if (typeof value === "object") {
         return JSON.stringify(value);
@@ -329,12 +333,12 @@ function Widget({
                             <div key={item.key} style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
                                 <span style={{ flex: 1, fontSize: "0.85rem" }}>{item.label}</span>
                                 <TextField
-                                    label={`${item.label} retention`}
-                                    placeholder={`${item.days}d`}
+                                    label={t("settings.label_retention", { label: item.label })}
+                                    placeholder={t("settings.days_d", { days: item.days })}
                                     value={String(current)}
                                     initial={String(current)}
                                     disabled={disabled}
-                                    validate={text => (DURATION.test(text) ? null : "use a window like 30d")}
+                                    validate={text => (DURATION.test(text) ? null : t("settings.use_a_window_like_30d"))}
                                     onCommit={text => save(key, text)}
                                     onDraft={onDraft}
                                 />
@@ -364,7 +368,7 @@ function Widget({
             return (
                 <div>
                     <code style={{ display: "block", fontSize: "0.8rem", marginBottom: "0.25rem" }}>
-                        {configPath ?? "(default XDG path)"}
+                        {configPath ?? t("settings.default_xdg_path")}
                     </code>
                     <button
                         onClick={() => {
@@ -372,22 +376,23 @@ function Widget({
                         }}
                         disabled={disabled || configPath === null}
                     >
-                        Open in editor
-                    </button>
+                        {t("settings.open_in_editor")}</button>
                 </div>
             );
         }
         case "reset":
             return <DeleteAll backend={backend} />;
         case "status":
-            return <span style={{ fontSize: "0.85rem", color: "#666" }}>not installed</span>;
+            return <span style={{ fontSize: "0.85rem", color: "#666" }}>{t("settings.not_installed")}</span>;
         default:
             return null;
     }
 }
 
 function invalidHint(control: Control): string {
-    return control.kind === "duration" ? "use 30s, 15m, 4h or 30d" : "use HH:MM-HH:MM";
+    return control.kind === "duration"
+        ? t("settings.use_30s_15m_4h_or_30d")
+        : t("settings.use_hh_mm_hh_mm");
 }
 
 function TextField({
@@ -492,7 +497,7 @@ function ListEditor({
                     {/* The seeded families are pickers, not values: only the id is written, so the
                         paths shown here never change what the scan reads (T-140). */}
                     <select
-                        aria-label={`${label} families`}
+                        aria-label={t("settings.label_families", { label })}
                         value={picked}
                         disabled={disabled}
                         onChange={event => setPicked(event.target.value)}
@@ -504,14 +509,13 @@ function ListEditor({
                         ))}
                     </select>
                     <button
-                        aria-label={`add selected ${label} family`}
+                        aria-label={t("settings.add_selected_label_family", { label })}
                         disabled={disabled || chosen === undefined || items.includes(picked)}
                         onClick={() => {
                             if (chosen && !items.includes(chosen.family)) onChange([...items, chosen.family]);
                         }}
                     >
-                        Add family
-                    </button>
+                        {t("settings.add_family")}</button>
                 </div>
             )}
             <input
@@ -546,7 +550,7 @@ interface SinkView {
 
 function maskSecret(sink: SinkView): string {
     const secret = sink.webhook ?? sink.url ?? sink.token ?? sink.path ?? (sink.command ?? []).join(" ");
-    if (!secret) return "(no secret)";
+    if (!secret) return t("settings.no_secret");
     const head = secret.slice(0, 12);
     return `${head}••••`;
 }
@@ -599,8 +603,8 @@ function Channels({
         setResults(prev => ({
             ...prev,
             [index]: result.ok
-                ? "test sent"
-                : `misconfigured${result.status ? ` (HTTP ${result.status})` : ""}${result.error ? `: ${result.error}` : ""}`,
+                ? t("settings.test_sent")
+                : `${t("settings.misconfigured")}${result.status ? t("settings.http_status", { status: result.status }) : ""}${result.error ? `: ${result.error}` : ""}`,
         }));
     };
 
@@ -611,21 +615,19 @@ function Channels({
                     <li key={`${sink.type}-${index}`}>
                         <strong>{sink.type}</strong> <code>{maskSecret(sink)}</code>{" "}
                         <span className={pillClass("privacy")}>
-                            privacy: {sink.privacy ?? privacyLevel}
+                            {t("settings.privacy")}{sink.privacy ?? privacyLevel}
                         </span>
                         <span className="ah-setting-privacy">
-                            {sink.min_severity ?? "high and up"}
+                            {sink.min_severity ?? t("settings.high_and_up")}
                         </span>
-                        <button aria-label={`test channel ${index}`} onClick={() => test(index)} disabled={disabled}>
-                            Send test
-                        </button>
+                        <button aria-label={t("settings.test_channel_index", { index })} onClick={() => test(index)} disabled={disabled}>
+                            {t("settings.send_test")}</button>
                         <button
-                            aria-label={`remove channel ${index}`}
+                            aria-label={t("settings.remove_channel_index", { index })}
                             disabled={disabled}
                             onClick={() => save("alerts.sinks", sinks.filter((_, other) => other !== index))}
                         >
-                            Remove
-                        </button>
+                            {t("settings.remove")}</button>
                         {results[index] && (
                             <span role="status" style={{ marginLeft: "0.5rem", fontSize: "0.8rem" }}>
                                 {results[index]}
@@ -635,7 +637,7 @@ function Channels({
                 ))}
             </ul>
             <div style={{ display: "grid", gap: "0.25rem", fontSize: "0.85rem" }}>
-                <select aria-label="channel platform" value={platform} onChange={e => setPlatform(e.target.value)}>
+                <select aria-label={t("settings.channel_platform")} value={platform} onChange={e => setPlatform(e.target.value)}>
                     {CHANNEL_PLATFORMS.map(option => (
                         <option key={option.value} value={option.value}>
                             {option.label}
@@ -643,28 +645,28 @@ function Channels({
                     ))}
                 </select>
                 <input
-                    aria-label="channel secret"
-                    placeholder="URL, token, or file path (stored 0600 or as keychain:)"
+                    aria-label={t("settings.channel_secret")}
+                    placeholder={t("settings.url_token_or_file_path_stored_0600_or_as_keychain")}
                     value={secret}
                     onChange={e => setSecret(e.target.value)}
                 />
                 {platform === "telegram" && (
                     <input
-                        aria-label="channel chat id"
-                        placeholder="Telegram chat id"
+                        aria-label={t("settings.channel_chat_id")}
+                        placeholder={t("settings.telegram_chat_id")}
                         value={chatId}
                         onChange={e => setChatId(e.target.value)}
                     />
                 )}
-                <select aria-label="channel severity floor" value={severity} onChange={e => setSeverity(e.target.value)}>
+                <select aria-label={t("settings.channel_severity_floor")} value={severity} onChange={e => setSeverity(e.target.value)}>
                     {SEVERITIES.map(option => (
                         <option key={option.value} value={option.value}>
                             {option.label}
                         </option>
                     ))}
                 </select>
-                <select aria-label="channel privacy" value={privacy} onChange={e => setPrivacy(e.target.value)}>
-                    <option value="">platform default</option>
+                <select aria-label={t("settings.channel_privacy")} value={privacy} onChange={e => setPrivacy(e.target.value)}>
+                    <option value="">{t("settings.platform_default")}</option>
                     {PRIVACY_LEVELS.map(option => (
                         <option key={option.value} value={option.value}>
                             {option.label}
@@ -675,8 +677,7 @@ function Channels({
                     onClick={add}
                     disabled={disabled || secret.trim() === "" || (platform === "telegram" && chatId.trim() === "")}
                 >
-                    Add channel
-                </button>
+                    {t("settings.add_channel")}</button>
             </div>
             {error && (
                 <p role="alert" style={{ color: "#dc3545", fontSize: "0.85rem" }}>
@@ -695,21 +696,21 @@ interface CanaryView {
 }
 
 const VISIBILITY: Record<string, string> = {
-    file: "hook URLs, without root",
-    dns: "DNS names, only with capture, proxy, or high-fidelity",
-    sni: "SNI, only with capture, proxy, or high-fidelity",
-    payload: "payload, only with capture or proxy",
+    file: t("settings.hook_urls_without_root"),
+    dns: t("settings.dns_names_only_with_capture_proxy_or_high_fidelity"),
+    sni: t("settings.sni_only_with_capture_proxy_or_high_fidelity"),
+    payload: t("settings.payload_only_with_capture_or_proxy"),
 };
 
 function Canaries({ tokens }: { tokens: CanaryView[] }) {
     if (tokens.length === 0) {
-        return <span style={{ fontSize: "0.85rem", color: "#666" }}>no tokens planted</span>;
+        return <span style={{ fontSize: "0.85rem", color: "#666" }}>{t("settings.no_tokens_planted")}</span>;
     }
     return (
         <ul style={{ margin: 0, paddingLeft: "1rem", fontSize: "0.85rem" }}>
             {tokens.map(token => (
                 <li key={token.id}>
-                    <strong>{token.label}</strong> — visible in {VISIBILITY[token.channel] ?? token.channel}
+                    <strong>{token.label}</strong> {t("settings.visible_in")}{VISIBILITY[token.channel] ?? token.channel}
                 </li>
             ))}
         </ul>
@@ -735,24 +736,23 @@ function Snoozes({ backend, revision }: { backend: SettingsBackend; revision: nu
     }, [backend, revision]);
 
     return (
-        <section className="ah-settings-group" aria-label="Snoozes">
-            <h2 className="ah-section-title">Snoozes</h2>
+        <section className="ah-settings-group" aria-label={t("settings.snoozes")}>
+            <h2 className="ah-section-title">{t("settings.snoozes")}</h2>
             <p className="ah-muted">
-                A muted rule or project is silent until its end time; nothing is muted for good.
-            </p>
+                {t("settings.a_muted_rule_or_project_is_silent_until_its_end_time_nothing_is_muted_fo")}</p>
             {error && (
                 <p role="alert" className="ah-banner">
-                    Snoozes unavailable: {error}
+                    {t("settings.snoozes_unavailable")}{error}
                 </p>
             )}
-            {entries && entries.length === 0 && <p className="ah-muted">Nothing is snoozed.</p>}
+            {entries && entries.length === 0 && <p className="ah-muted">{t("settings.nothing_is_snoozed")}</p>}
             {entries && entries.length > 0 && (
                 <ul className="ah-snoozes">
                     {entries.map(entry => (
                         <li key={entry.id}>
-                            <strong>{entry.value}</strong> ({entry.scope}) — silent until{" "}
+                            <strong>{entry.value}</strong> ({entry.scope}{t("settings.silent_until")}{" "}
                             {snoozeEnd(entry.until)}
-                            {entry.reason ? ` · ${entry.reason}` : ""}
+                            {entry.reason ? t("settings.reason_suffix", { reason: entry.reason }) : ""}
                         </li>
                     ))}
                 </ul>
@@ -775,9 +775,9 @@ function PrivacyPreview({ level }: { level: PrivacyLevel }) {
     return (
         <div style={{ marginTop: "0.5rem" }}>
             <div style={{ fontSize: "0.8rem", color: "#555" }}>
-                Sample incident at <code>{level}</code>:
+                {t("settings.sample_incident_at")}<code>{level}</code>:
             </div>
-            <pre aria-label={`privacy preview ${level}`} className="ah-privacy-preview">
+            <pre aria-label={t("settings.privacy_preview_level", { level })} className="ah-privacy-preview">
                 {JSON.stringify(previewPayload(level), null, 2)}
             </pre>
         </div>
@@ -792,7 +792,7 @@ function DeleteAll({ backend }: { backend: SettingsBackend }) {
     const run = async () => {
         try {
             await backend.reset();
-            setStatus("all stored data deleted");
+            setStatus(t("settings.all_stored_data_deleted"));
             setPhrase("");
         } catch (problem) {
             setError(String(problem));
@@ -802,14 +802,13 @@ function DeleteAll({ backend }: { backend: SettingsBackend }) {
     return (
         <div>
             <input
-                aria-label="confirmation phrase"
-                placeholder={`type "${DELETE_PHRASE}"`}
+                aria-label={t("settings.confirmation_phrase")}
+                placeholder={t("settings.type_phrase", { phrase: DELETE_PHRASE })}
                 value={phrase}
                 onChange={event => setPhrase(event.target.value)}
             />
             <button onClick={run} disabled={phrase !== DELETE_PHRASE}>
-                Delete everything
-            </button>
+                {t("settings.delete_everything")}</button>
             {status && <div role="status">{status}</div>}
             {error && (
                 <div role="alert" style={{ color: "#dc3545" }}>
