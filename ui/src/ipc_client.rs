@@ -164,6 +164,26 @@ mod tests {
         ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
     }
 
+    /// The config sensor's baseline for the fake home's `~/.claude/settings.json`: no telemetry key.
+    const BASELINE_SETTINGS: &str = "{\"model\":\"x\"}\n";
+    /// The change AI-REL-001's telemetry branch matches (`DISABLE_TELEMETRY` truthy), written the
+    /// way a user would write it.
+    const TELEMETRY_CHANGE: &str = "{\"model\":\"x\",\"env\":{\"DISABLE_TELEMETRY\":\"1\"}}\n";
+
+    /// Polls `timeline.query` until it lists an episode, or 5 s pass; returns the last answer.
+    fn wait_for_episode(mut query: impl FnMut() -> Value) -> Value {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let rows = query();
+            if rows.as_array().is_some_and(|rows| !rows.is_empty())
+                || std::time::Instant::now() >= deadline
+            {
+                return rows;
+            }
+            thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
     fn live_daemon(
         name: &str,
         status: CoreStatus,
@@ -258,7 +278,6 @@ mod tests {
     fn ipc_every_section_five_method_round_trips_on_a_live_daemon() {
         use std::time::{Duration, Instant};
 
-        use agenthound_core::{Event, EventKind, Fidelity, Sensor, Store};
         use daemon::{RunConfig, run};
 
         let dir = std::env::temp_dir().join(format!(
@@ -276,27 +295,11 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&config_dir).unwrap();
 
-        // One stored config change that AI-REL-001 matches (telemetry silenced).
-        let store = Store::open(data.join("agenthound").join("events.db")).unwrap();
-        let mono = store.head_mono().unwrap_or(0) + 1;
-        let mut event = Event::new(
-            EventKind::ConfigChange,
-            Sensor::Config,
-            Fidelity::High,
-            "2026-12-05T08:14:33.000Z".to_string(),
-            mono,
-        );
-        event
-            .set_extra("file", serde_json::json!("~/.claude/settings.json"))
-            .unwrap();
-        event
-            .set_extra("keys", serde_json::json!(["DISABLE_TELEMETRY"]))
-            .unwrap();
-        event
-            .set_extra("new_value", serde_json::json!("1"))
-            .unwrap();
-        store.append(&event).unwrap();
-        drop(store);
+        // The config sensor's first read of this file is its baseline, so the file exists before
+        // the daemon starts; the telemetry change is written once the daemon answers (below).
+        let settings_file = home.join(".claude").join("settings.json");
+        std::fs::create_dir_all(settings_file.parent().unwrap()).unwrap();
+        std::fs::write(&settings_file, BASELINE_SETTINGS).unwrap();
 
         // `settings.set`/`settings.reset` write the config document: keep them off the real one.
         let _env = lock_env();
@@ -310,7 +313,7 @@ mod tests {
             store_path: data.join("agenthound").join("events.db"),
             alert_path: data.join("agenthound").join("alerts.jsonl"),
             watch_dirs: Vec::new(),
-            config_files: Vec::new(),
+            config_files: vec![settings_file.clone()],
             sinks: Vec::new(),
             no_egress: false,
             home: Some(home.clone()),
@@ -332,11 +335,13 @@ mod tests {
 
         let status = client.request("status.get").expect("status.get");
         assert!(status["verdict"].is_string());
+        std::fs::write(&settings_file, TELEMETRY_CHANGE).unwrap();
 
         let agents = client.request("agents.list").expect("agents.list");
         assert!(agents.is_array(), "agents.list answers rows: {agents}");
 
-        let timeline = client.request("timeline.query").expect("timeline.query");
+        let timeline =
+            wait_for_episode(|| client.request("timeline.query").expect("timeline.query"));
         let entries = timeline.as_array().expect("timeline rows");
         assert!(
             entries.iter().any(|entry| entry["episode"]["tier"] == "D2"),
@@ -428,7 +433,6 @@ mod tests {
     fn ipc_args_each_screen_writes_through_the_shell_command() {
         use std::time::{Duration, Instant};
 
-        use agenthound_core::{Event, EventKind, Fidelity, Sensor, Store};
         use daemon::{RunConfig, run};
 
         use crate::bridge;
@@ -449,26 +453,10 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&config_dir).unwrap();
 
-        let store = Store::open(data.join("agenthound").join("events.db")).unwrap();
-        let mono = store.head_mono().unwrap_or(0) + 1;
-        let mut event = Event::new(
-            EventKind::ConfigChange,
-            Sensor::Config,
-            Fidelity::High,
-            "2026-12-05T09:02:11.000Z".to_string(),
-            mono,
-        );
-        event
-            .set_extra("file", serde_json::json!("~/.claude/settings.json"))
-            .unwrap();
-        event
-            .set_extra("keys", serde_json::json!(["DISABLE_TELEMETRY"]))
-            .unwrap();
-        event
-            .set_extra("new_value", serde_json::json!("1"))
-            .unwrap();
-        store.append(&event).unwrap();
-        drop(store);
+        // The config sensor's baseline is the file as it is before the daemon starts.
+        let settings_file = home.join(".claude").join("settings.json");
+        std::fs::create_dir_all(settings_file.parent().unwrap()).unwrap();
+        std::fs::write(&settings_file, BASELINE_SETTINGS).unwrap();
 
         let previous_socket = std::env::var_os("AGENTHOUNDD_SOCKET");
         let previous_config = std::env::var_os("XDG_CONFIG_HOME");
@@ -484,7 +472,7 @@ mod tests {
             store_path: data.join("agenthound").join("events.db"),
             alert_path: data.join("agenthound").join("alerts.jsonl"),
             watch_dirs: Vec::new(),
-            config_files: Vec::new(),
+            config_files: vec![settings_file.clone()],
             sinks: Vec::new(),
             no_egress: false,
             home: Some(home.clone()),
@@ -502,6 +490,9 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(20));
         }
+        std::fs::write(&settings_file, TELEMETRY_CHANGE).unwrap();
+        let _episodes =
+            wait_for_episode(|| bridge::request("timeline.query").expect("timeline.query"));
 
         // Settings screen: *Save* is `settings.set` with the key and its value.
         bridge::request_with_args(
