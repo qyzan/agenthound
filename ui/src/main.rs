@@ -11,12 +11,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 
-use tauri::{Emitter, Manager, RunEvent};
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
 use ui::bridge;
 use ui::single_instance::SingleInstance;
 use ui::types::DaemonState;
-use ui::window_close::{ExitAction, on_exit_requested, tray_setting};
+use ui::window_close::{CloseAction, ExitAction, on_close, on_exit_requested, tray_setting};
 
 /// `app.tray` as the daemon last reported it (`docs/desktop.md` §7). Read at start and after each
 /// successful `settings.set`; the window-close and exit handlers only read this flag.
@@ -75,38 +75,14 @@ fn daemon_request(
     Ok(result)
 }
 
-/// The main window, shown and focused if it exists. Closing it destroys it (docs/desktop.md §7,
-/// tray on), so when it is gone it is rebuilt from `app.windows` in `tauri.conf.json`.
-fn show_main_window(app: &tauri::AppHandle) {
+/// Tray *Open*: the window comes forward, un-minimised (§4).
+#[tauri::command]
+fn focus_window(app: tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
-        return;
     }
-    let Some(config) = app
-        .config()
-        .app
-        .windows
-        .iter()
-        .find(|window| window.label == "main")
-    else {
-        eprintln!("agenthound: tauri.conf.json has no main window to rebuild");
-        return;
-    };
-    match tauri::WebviewWindowBuilder::from_config(app, config).and_then(|builder| builder.build())
-    {
-        Ok(window) => {
-            let _ = window.set_focus();
-        }
-        Err(error) => eprintln!("agenthound: could not rebuild the window: {error}"),
-    }
-}
-
-/// Tray *Open*: the window comes forward, un-minimised, or is rebuilt if it was destroyed (§4, §7).
-#[tauri::command]
-fn focus_window(app: tauri::AppHandle) {
-    show_main_window(&app);
 }
 
 /// Tray *Quit*: the app exits and `agenthoundd` keeps running (§4). The confirmation the window
@@ -185,9 +161,21 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            show_main_window(app);
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_focus();
+            }
         }))
         .plugin(tauri_plugin_deep_link::init())
+        .on_window_event(|window, event| {
+            // docs/desktop.md §7: with the tray on, closing the window hides it and the tray's
+            // *Open* brings it back; with the tray off, closing is quitting.
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && on_close(tray_on()) == CloseAction::Hide
+            {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .setup(|app| {
             refresh_tray_setting();
             // §4: the tray forwards the menu ids and the UI decides what they mean
@@ -211,11 +199,6 @@ fn main() {
                 .menu(&menu)
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| {
-                    // The window may be destroyed (tray on, closed): *Open* must rebuild it here,
-                    // because the window's own listener is not there to answer the event.
-                    if event.id.as_ref() == "open" {
-                        show_main_window(app);
-                    }
                     let _ = app.emit("agenthound://tray", event.id.as_ref());
                 })
                 .build(app)?;
@@ -225,7 +208,6 @@ fn main() {
             let handle = app.handle().clone();
             app.deep_link().on_open_url(move |event| {
                 if let Some(url) = event.urls().first() {
-                    show_main_window(&handle);
                     let _ = handle.emit("agenthound://deep-link", url.as_str());
                 }
             });

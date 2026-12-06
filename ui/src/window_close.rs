@@ -4,14 +4,12 @@
 
 use serde_json::Value;
 
-/// What closing the window does. The close is never prevented: the window and its webview are
-/// destroyed, and `on_exit_requested` decides whether the process stays alive.
+/// What a window close request does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseAction {
-    /// Tray on: the window and webview are destroyed and the process stays (the tray's *Open*
-    /// rebuilds the window). The webview's memory is freed (`docs/desktop.md` §7).
-    Destroy,
-    /// Tray off: the window closes and, as the last window, the app exits.
+    /// Prevent the close and hide the window; the tray brings it back.
+    Hide,
+    /// Let the close go through; with no window and no tray the app exits.
     Quit,
 }
 
@@ -24,10 +22,10 @@ pub enum ExitAction {
     Prevent,
 }
 
-/// Tray on: destroy the window and stay resident. Tray off: closing quits.
+/// Tray on: closing hides the window. Tray off: closing quits.
 pub fn on_close(tray: bool) -> CloseAction {
     if tray {
-        CloseAction::Destroy
+        CloseAction::Hide
     } else {
         CloseAction::Quit
     }
@@ -59,10 +57,8 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn hide_on_close_with_tray_on_destroys_and_stays() {
-        assert_eq!(on_close(true), CloseAction::Destroy);
-        // The last window going away with the tray on keeps the process (not prevented as Some).
-        assert_eq!(on_exit_requested(true, None), ExitAction::Prevent);
+    fn hide_on_close_with_tray_on() {
+        assert_eq!(on_close(true), CloseAction::Hide);
     }
 
     #[test]
