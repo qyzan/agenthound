@@ -926,6 +926,45 @@ fn agent_families() -> BTreeMap<String, String> {
     families
 }
 
+/// T-261: the instant an agent really started, from its `/proc/<pid>/stat` start time (clock
+/// ticks since boot). The procfs poll first sees a new pid up to `IDLE_INTERVAL` after it starts,
+/// so §6.7's dwell is counted from here rather than from the tick that saw it.
+fn agent_start(now: Instant, start_ticks: u64) -> Instant {
+    let uptime = std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|text| {
+            text.split_whitespace()
+                .next()
+                .and_then(|field| field.parse::<f64>().ok())
+        });
+    // SAFETY: sysconf is a plain query with no pointers; a failure returns -1 and is handled.
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    let clk_tck = if ticks > 0 { ticks as f64 } else { 100.0 };
+    agent_start_instant(now, start_ticks, uptime, clk_tck)
+}
+
+/// The pure half of [`agent_start`]: an agent that started `age` seconds before `now` gets
+/// `now - age`. A start in the future, a zero start time, or an unreadable uptime give `now`,
+/// so the result is never later than `now`.
+fn agent_start_instant(
+    now: Instant,
+    start_ticks: u64,
+    uptime_secs: Option<f64>,
+    clk_tck: f64,
+) -> Instant {
+    let Some(uptime) = uptime_secs else {
+        return now;
+    };
+    if start_ticks == 0 || clk_tck.is_nan() || clk_tck <= 0.0 {
+        return now;
+    }
+    let age = uptime - start_ticks as f64 / clk_tck;
+    if !age.is_finite() || age <= 0.0 {
+        return now;
+    }
+    now.checked_sub(Duration::from_secs_f64(age)).unwrap_or(now)
+}
+
 /// T-187: an agent already running when the daemon starts has outlived §6.7's dwell — it
 /// started before this run — so the baseline scan opens its session instead of treating it as
 /// "no news". Without this, an agent that was already up never had a session and its children
@@ -1213,6 +1252,33 @@ impl Session {
             self.warm_until = Some(now + SESSION_SILENCE);
         }
         dwelt || self.warm_until.is_some_and(|until| now < until)
+    }
+}
+
+#[cfg(test)]
+mod agent_start_tests {
+    use super::*;
+
+    /// T-261 positive: a start 3 s before the uptime reading is counted 3 s back, not from now.
+    #[test]
+    fn agent_start_counts_the_dwell_from_the_real_start() {
+        let now = Instant::now();
+        // uptime 1000 s, started at tick 997 s * 100 Hz: 3 s old.
+        let got = agent_start_instant(now, 99_700, Some(1000.0), 100.0);
+        let back = now.duration_since(got).as_secs_f64();
+        assert!((back - 3.0).abs() < 0.001, "expected 3 s back, got {back}");
+    }
+
+    /// T-261 negative: a start time in the future, a zero start, or an unreadable uptime all
+    /// give `now`, so the agent is never dated later than the tick that saw it.
+    #[test]
+    fn agent_start_never_later_than_now() {
+        let now = Instant::now();
+        // started 5 s after the uptime reading: in the future.
+        assert_eq!(agent_start_instant(now, 100_500, Some(1000.0), 100.0), now);
+        assert_eq!(agent_start_instant(now, 0, Some(1000.0), 100.0), now);
+        assert_eq!(agent_start_instant(now, 99_700, None, 100.0), now);
+        assert_eq!(agent_start_instant(now, 99_700, Some(1000.0), 0.0), now);
     }
 }
 
@@ -2180,7 +2246,8 @@ fn drain_processes(
         }
         let agent = agent_binaries.contains(&event.comm);
         if agent {
-            session.note_agent(event.pid, now);
+            // T-261: the dwell counts from the agent's real start, not from the poll tick.
+            session.note_agent(event.pid, agent_start(now, event.start_time));
         }
         if !agent && !session.is_warm(now) {
             // T-187: the dwell gates network sampling, not the record. An exec inside a
