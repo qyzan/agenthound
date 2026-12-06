@@ -9,7 +9,7 @@
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-262 | Spec card: §6 merge — same non-null session only; D1/D2 or band-raising joins page with the card's incident_id | S | next |
+| T-263 | (redo of T-248) merge code: no sessionless merge; joining D1/D2 or band-raising rules page with the card's incident_id | M | next |
 
 ## Next
 
@@ -24,10 +24,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-262 | §6 merges within one session; joining D1/D2 or band-raising rules page (spec only, docs) | 2026-12-06 |
 | T-261 | the §6.7 dwell of an agent counts from its `/proc/<pid>/stat` start time (clamped to `now`), not the poll tick that first saw it; `scripts/no-agent.sh` e2e `e2e_exfil_`/`e2e_cred_` pass | 2026-12-06 |
 | T-260 | the daemon's own credential reads (baseline, diff) are marked and dropped by the secret watcher for 250 ms; a stranger's read is still AI-CRED-002 | 2026-12-06 |
 | T-259 | AI-REL-002 as §3.2 says: family login shapes (Claude `sk-ant-oat/ort`, Codex ChatGPT JWT by `iss` + its refresh token) are vendor-shaped; the marks come from the rule TOML; a family-shaped rotation in a warm session is silent; one write is one finding | 2026-12-06 |
-| T-243 | the config sensor reduces a credential file's leaf to `origin`/`vendor_shaped` before any row exists, so `events.db`, `timeline.query`, `incident.get` and `export.bundle` carry the key + *changed* only; rows T-210–T-241 wrote are scrubbed once at start and replay as a trim (`scrub_events`) | 2026-12-06 |
 
 ## Facts a resuming agent needs
 

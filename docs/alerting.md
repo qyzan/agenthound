@@ -134,6 +134,8 @@ Deliberately absent: file contents, secret values, process command lines that ma
 contain values, raw prompt text. Evidence is referenced by id; the record travels,
 the evidence stays.
 
+**`incident_id` may repeat.** A later envelope for the same card carries the card's `incident_id` again (detection-spec §6: a D1/D2 or band-raising rule that joins an open card pages once more); `alert_id` is always new. A sink that threads messages groups them on `incident_id`, so a repeat shows as a follow-up to the first alert, not as a second incident.
+
 ---
 
 ## 5. Rendering

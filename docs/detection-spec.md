@@ -501,10 +501,12 @@ The first 7 days run in `learn` mode:
 | Mechanism | Scope | Rules |
 |---|---|---|
 | dedupe key | `(rule, session, dedupe_fields)` | one finding per key per 10 min |
-| incident merge | overlapping episodes, related rules | one card, multiple evidence ids |
+| incident merge | overlapping episodes of the **same session**, related rules | one card, multiple evidence ids; never across sessions or between two findings with no session |
 | snooze | project or rule, **expires** | max 7 days, shown in UI while active |
 | allowlist | destination or path, explicit (§6.1) | requires a reason string, audited |
 | learn mode | family profile | never applies to D1/D2 |
+
+**Merging and paging.** Two findings merge into one card only when they carry the same non-null session; a finding with no session (a stranger's read, a config write no agent made) is a card of its own and never absorbs or joins another. A rule that joins an open card pages once more, with the card's `incident_id`, when it is D1 or D2 or when it raises the card's severity band; any other joining rule only adds its evidence to the card and sends nothing. "Alerts per real incident" (§9 targets) counts alert envelopes per distinct `incident_id`.
 
 Suppression is always visible: a muted rule appears in `agenthound rules list` with
 its expiry and the reason it was muted.
