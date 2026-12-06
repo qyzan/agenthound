@@ -22,6 +22,7 @@ mod tests {
             posture: String::new(),
             sensors: vec![],
             gaps: vec![],
+            rules_bundle: String::new(),
         };
         let _ = SessionToken(String::new());
         let _ = Request {

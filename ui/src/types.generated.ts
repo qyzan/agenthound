@@ -41,4 +41,9 @@ export type SessionToken = string;
 /**
  * Status from the daemon, matching `crates/core/src/ipc/mod.rs`.
  */
-export type Status = { verdict: string, posture: string, sensors: Array<string>, gaps: Array<string>, };
+export type Status = { verdict: string, posture: string, sensors: Array<string>, gaps: Array<string>, 
+/**
+ * T-232: which rule bundle this run uses (`shipped …`, `stable <version> (<date>)`, or the
+ * refusal that kept the last good one) — Settings shows it next to `rules.channel`.
+ */
+rules_bundle: string, };

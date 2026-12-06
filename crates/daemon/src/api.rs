@@ -174,6 +174,9 @@ pub struct ApiState {
     /// `detect.preset` (T-230): the depth profile in force. The run loop starts with the settings'
     /// value and follows this one when `settings.set` changes it, so the change needs no restart.
     preset: Mutex<Preset>,
+    /// The rule bundle this run loaded (T-232): its source and date, or the refusal that made it
+    /// keep the last good one. Set once at start and read by `status.get` and `doctor.report`.
+    rules_bundle: Mutex<String>,
 }
 
 impl ApiState {
@@ -184,6 +187,21 @@ impl ApiState {
 
     /// Set the cord the sink gate reads. The run loop calls this at start; `settings.set` calls
     /// it again whenever the document changes (T-194).
+    /// T-232: what `status.get` and Doctor say about the rule bundle this run is using.
+    pub fn set_rules_bundle(&self, words: impl Into<String>) {
+        *self
+            .rules_bundle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = words.into();
+    }
+
+    pub fn rules_bundle(&self) -> String {
+        self.rules_bundle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
     pub fn set_no_egress(&self, cut: bool) {
         self.no_egress.store(cut, Ordering::SeqCst);
     }
@@ -1579,6 +1597,17 @@ impl Api<'_> {
             scope_report(&self.settings.scope),
             // T-230: the depth profile this run selected, and the sources it actually holds.
             profile_report(&self.status, self.settings.detect.preset),
+            // T-232: which rule bundle this run is using — the channel's, the one shipped with the
+            // binary, or the refusal that kept the last good one (ADR-0011 §5).
+            {
+                let words = self.state.rules_bundle();
+                let degraded = words.starts_with("last good kept");
+                json!({
+                    "id": "rules-bundle",
+                    "fidelity": if degraded { "medium" } else { "full" },
+                    "reason": words,
+                })
+            },
             capability(
                 "default-mode",
                 if self.status.verdict.is_empty() {

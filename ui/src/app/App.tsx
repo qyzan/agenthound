@@ -494,7 +494,11 @@ export function App({
                             />
                         ))}
                     {screen === "settings" && (
-                        <Settings revision={revision} backend={settings} />
+                        <Settings
+                            revision={revision}
+                            backend={settings}
+                            rulesBundle={liveStatus?.rules_bundle}
+                        />
                     )}
                     {screen === "doctor" && <Doctor revision={revision} />}
                     {screen === "setup" && <Wizard onComplete={() => goTo("overview")} />}

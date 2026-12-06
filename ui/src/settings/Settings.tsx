@@ -24,6 +24,11 @@ export interface SettingsProps {
     backend?: SettingsBackend;
     /** Bumped by every event batch: the screen re-reads in place (T-176). */
     revision?: number;
+    /**
+     * `status.get`'s `rules_bundle` (T-232): the channel's bundle this run is using and its date,
+     * the one shipped with the binary, or the refusal that kept the last good one (ADR-0011 §5).
+     */
+    rulesBundle?: string;
 }
 
 const DURATION = /^\d+(s|m|h|d)$/;
@@ -31,7 +36,7 @@ const WINDOW = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/;
 
 const DELETE_PHRASE = "delete all data";
 
-export function Settings({ backend = ipcSettings, revision = 0 }: SettingsProps) {
+export function Settings({ backend = ipcSettings, revision = 0, rulesBundle }: SettingsProps) {
     const [snapshot, setSnapshot] = useState<SettingsSnapshot | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [errors, setErrors] = useState<Record<string, string>>({});
@@ -130,6 +135,13 @@ export function Settings({ backend = ipcSettings, revision = 0 }: SettingsProps)
                             }
                         />
                     ))}
+                    {group.id === "advanced" && rulesBundle && (
+                        <p className="ah-setting-note" data-testid="rules-bundle">
+                            {/* T-232: the bundle the daemon reports, so "stable" is not a promise
+                                without a date beside it (ADR-0011 §5). */}
+                            Rules bundle in use: {rulesBundle}
+                        </p>
+                    )}
                 </section>
             ))}
             <Snoozes backend={backend} revision={revision} />

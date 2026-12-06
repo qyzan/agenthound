@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-06 (T-231 done — ADR-0011 decides rule bundles: one signed envelope, stable/beta publications, `pinned` = no fetch, keep-last-good with version increase, Ed25519 via `ring` and the sink client's `reqwest`, egress off under the cord; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 177/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-06 (T-232 done — a signed bundle is verified with `ring`, refused unless every rule's sha256 and the whole document's signature hold, stored by atomic rename only after it loads, and the last good one stays; the daemon runs the shipped detectors with the bundle's rule data and says which bundle it uses in `status.get` and Doctor, with Settings showing it beside `rules.channel`; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 178/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-232 | `rules.channel` works as ADR-0011 says: the daemon loads the signed bundle for the channel, refuses a bad signature and keeps the last good one, and Settings shows the bundle date | M | todo |
+| T-233 | **ADR card (docs only).** ADR-0012 terminal wrapper (ARCHITECTURE §11.4 *Protection* v0.3, desktop.md *Install terminal wrapper*): what `agenthound run -- <agent>` does at minimum (records the session and marks it `proxied`; the masking proxy itself stays v0.3), which shell files it edits and how it is undone | S | todo |
 
 ## Next
 
@@ -27,10 +27,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-232 | bundles verify (`ring` Ed25519 over the exact body bytes), rules carry their own sha256, install refuses a stale version or a rule that does not load and renames atomically so a refusal leaves the old pair intact; the daemon runs the shipped detectors with the bundle's data and reports `rules_bundle` in `status.get`/Doctor, Settings shows it; `fetch_allowed` gates the fetch (pinned/cord/no key) | 2026-12-06 |
 | T-231 | ADR-0011 rule bundles: `{schema, body, signature, key_id}` per GET with the body's exact bytes signed (2 MiB/500-rule limits), stable/beta = one pipeline's publications, `pinned` = no fetch, `rules.agenthound.dev/v1/<channel>/bundle.json`, Ed25519 `ring` with compiled-in key ids and one-release rotation, store-validate-rename with version increase and stored→shipped fallback, 24 h cadence under `alerts.no_egress` | 2026-12-06 |
 | T-237 | `status.get.sensors` built from one aggregate per kind (`SensorStates`/`sensor_names`), so two watched directories are one `sensor-file`; `:stopped` once for a dead kind, absent for one never started; Doctor's degraded rows and the wizard count unchanged | 2026-12-06 |
 | T-236 | one toast per new open critical (`dueNotifications` called from the batch that re-reads the timeline, ids kept in a ref, first read is a baseline), clicking it opens the incident on the Timeline screen, *Dismiss* clears it; high never toasts | 2026-12-06 |
-| T-235 | `app.log_level` filters stderr (one atomic rank, `log_to`, every run-path line levelled; `warn` hides the new profile line) and `app.autostart` writes/removes the XDG login entry from the shell, applied after the daemon accepts the key | 2026-12-06 |
 
 ## Facts a resuming agent needs
 

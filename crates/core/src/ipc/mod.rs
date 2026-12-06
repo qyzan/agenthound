@@ -117,6 +117,10 @@ pub struct Status {
     /// holds, never what it asked for. Absent when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
+    /// The rule bundle this run is using (T-232, ADR-0011): `shipped <date>`, `stable <version>
+    /// (<date>)`, or the refusal that kept the last good one. Empty on an older daemon's answer.
+    #[serde(default)]
+    pub rules_bundle: String,
 }
 
 /// One §6 snooze in force (T-222): what is muted, why, and the unix second it lapses.

@@ -100,6 +100,22 @@ describe("settings", () => {
         );
     });
 
+    it("settings_shows_the_rules_bundle_the_daemon_reports", async () => {
+        // T-232: the channel is only a promise until the bundle's date is beside it (ADR-0011 §5).
+        const { container } = render(
+            <Settings
+                backend={fakeBackend()}
+                rulesBundle="stable 20261205 (2026-12-05)"
+            />,
+        );
+        await waitFor(() => expect(container.querySelector('[data-key="app.autostart"]')).not.toBeNull());
+        const line = container.querySelector('[data-testid="rules-bundle"]');
+        expect(line?.textContent).toContain("stable 20261205 (2026-12-05)");
+        // Negative: a daemon that reports nothing shows no bundle line rather than an empty one.
+        const bare = render(<Settings backend={fakeBackend()} />);
+        expect(bare.container.querySelector('[data-testid="rules-bundle"]')).toBeNull();
+    });
+
     it("settings_every_key_keeps_its_effective_value_and_source", async () => {
         const { container } = render(<Settings backend={fakeBackend()} />);
         await waitFor(() => expect(container.querySelector('[data-key="app.autostart"]')).not.toBeNull());

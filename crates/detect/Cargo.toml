@@ -15,3 +15,9 @@ serde_yaml = "0.9"
 # ADR-0008: a rule's numbers live in `rules/detection/*.toml`, parsed with
 # `deny_unknown_fields` so a typo is an error. Was a dev-dependency for the T-095 spike.
 toml = "0.8"
+# ADR-0011: a rule bundle is one Ed25519-signed envelope. `ring` is already compiled in through
+# rustls (the sink client), `sha2` is the digest the store uses, `base64` is the envelope's
+# signature encoding; no new crate enters the tree.
+ring = "0.17"
+sha2 = "0.10"
+base64 = "0.22"

@@ -189,6 +189,7 @@ mod tests {
                 learn: Some("Learning (day 2 of 7)".into()),
                 profile: "balanced".into(),
                 sources: vec!["process: procfs poll".into()],
+                rules_bundle: "shipped with this build (0.1.0)".into(),
                 snoozes: vec![agenthound_core::ipc::Snooze {
                     scope: "rule".into(),
                     value: "AI-REL-001".into(),

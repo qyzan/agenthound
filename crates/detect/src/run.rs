@@ -39,21 +39,93 @@ pub fn shipped_detectors() -> Vec<Box<dyn Detector>> {
 
 /// The same set, with this install's markers and its shadow-agent policy (§5's allowlist).
 pub fn shipped_detectors_with(context: &RuleContext) -> Vec<Box<dyn Detector>> {
+    detectors_with_bundle(context, None).expect("a shipped rule's data must parse")
+}
+
+/// The same set, with the rule data a verified bundle replaced (T-232, ADR-0011).
+///
+/// The detectors are the code this build shipped; the titles, tiers, scores and tuneable lists
+/// inside them are the channel's. A bundle rule that does not parse refuses the whole bundle —
+/// there is no half-applied detection set — and a rule the bundle does not mention keeps the data
+/// it shipped with.
+pub fn detectors_with_bundle(
+    context: &RuleContext,
+    bundle: Option<&crate::bundle::Bundle>,
+) -> Result<Vec<Box<dyn Detector>>, crate::bundle::Refusal> {
     let canaries = context.canaries.clone();
     let policy = || (context.agent_allowlist.clone(), context.flag_shadow_agents);
-    vec![
-        Box::new(parse_data::<CanaryEgress>(SHIPPED_DATA[0]).with_canaries(canaries.clone())),
-        Box::new(parse_data::<CanaryUrl>(SHIPPED_DATA[1]).with_canaries(canaries.clone())),
-        Box::new(parse_data::<CredentialStranger>(SHIPPED_DATA[2])),
-        Box::new(parse_data::<PipeToShell>(SHIPPED_DATA[3])),
-        Box::new(parse_data::<ShadowAgent>(SHIPPED_DATA[4]).with_policy(policy().0, policy().1)),
-        Box::new(parse_data::<SecretThenEgress>(SHIPPED_DATA[5])),
-        Box::new(parse_data::<VolumeUpload>(SHIPPED_DATA[6])),
-        Box::new(parse_data::<AgentEgress>(SHIPPED_DATA[7])),
-        Box::new(parse_data::<ConfigRelay>(SHIPPED_DATA[8])),
-        Box::new(parse_data::<CredentialRelay>(SHIPPED_DATA[9])),
-        Box::new(parse_data::<PostinstallHarvest>(SHIPPED_DATA[10])),
-    ]
+    Ok(vec![
+        Box::new(
+            rule_data::<CanaryEgress>("AI-CAN-001", SHIPPED_DATA[0], bundle)?
+                .with_canaries(canaries.clone()),
+        ),
+        Box::new(
+            rule_data::<CanaryUrl>("AI-CAN-002", SHIPPED_DATA[1], bundle)?
+                .with_canaries(canaries.clone()),
+        ),
+        Box::new(rule_data::<CredentialStranger>(
+            "AI-CRED-002",
+            SHIPPED_DATA[2],
+            bundle,
+        )?),
+        Box::new(rule_data::<PipeToShell>(
+            "AI-INV-001",
+            SHIPPED_DATA[3],
+            bundle,
+        )?),
+        Box::new(
+            rule_data::<ShadowAgent>("AI-INV-003", SHIPPED_DATA[4], bundle)?
+                .with_policy(policy().0, policy().1),
+        ),
+        Box::new(rule_data::<SecretThenEgress>(
+            "AI-EXF-014",
+            SHIPPED_DATA[5],
+            bundle,
+        )?),
+        Box::new(rule_data::<VolumeUpload>(
+            "AI-EXF-020",
+            SHIPPED_DATA[6],
+            bundle,
+        )?),
+        Box::new(rule_data::<AgentEgress>(
+            "AI-MCP-001",
+            SHIPPED_DATA[7],
+            bundle,
+        )?),
+        Box::new(rule_data::<ConfigRelay>(
+            "AI-REL-001",
+            SHIPPED_DATA[8],
+            bundle,
+        )?),
+        Box::new(rule_data::<CredentialRelay>(
+            "AI-REL-002",
+            SHIPPED_DATA[9],
+            bundle,
+        )?),
+        Box::new(rule_data::<PostinstallHarvest>(
+            "AI-SUP-003",
+            SHIPPED_DATA[10],
+            bundle,
+        )?),
+    ])
+}
+
+/// One rule's data: the bundle's text when it carries the rule, the shipped text otherwise.
+fn rule_data<T>(
+    id: &str,
+    shipped: &'static str,
+    bundle: Option<&crate::bundle::Bundle>,
+) -> Result<T, crate::bundle::Refusal>
+where
+    T: for<'de> serde::Deserialize<'de>,
+{
+    let text = bundle
+        .and_then(|bundle| bundle.rule_data(id))
+        .unwrap_or(shipped);
+    toml::from_str(text).map_err(|error| crate::bundle::Refusal::RuleData {
+        id: id.to_string(),
+        why: error.to_string(),
+    })
 }
 
 /// What the install lets a rule see (T-215): the canary registry, the agent allowlist and
@@ -76,13 +148,6 @@ impl Default for RuleContext {
             flag_shadow_agents: true,
         }
     }
-}
-
-fn parse_data<T>(text: &str) -> T
-where
-    T: for<'de> serde::Deserialize<'de>,
-{
-    toml::from_str(text).expect("a shipped rule's data must parse")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,11 +175,30 @@ pub fn run(events: &[Value]) -> Vec<Finding> {
 /// that cannot be certain must not claim certainty, §3.5), and no allowlist means no shadow
 /// classification.
 pub fn run_with(events: &[Value], context: &RuleContext) -> Vec<Finding> {
-    let mut detectors = shipped_detectors_with(context);
+    run_with_bundle(events, context, None)
+}
+
+/// The same run, with the rule data a verified bundle replaced (T-232).
+pub fn run_with_bundle(
+    events: &[Value],
+    context: &RuleContext,
+    bundle: Option<&crate::bundle::Bundle>,
+) -> Vec<Finding> {
+    let mut detectors = match detectors_with_bundle(context, bundle) {
+        Ok(detectors) => detectors,
+        // A bundle that does not load is refused before a run is built; reaching here means the
+        // caller skipped that check, and the shipped data is still a correct rule set.
+        Err(_) => shipped_detectors_with(context),
+    };
+    run_with_detectors(events, &mut detectors)
+}
+
+/// One pass over the events with an already-built detector set, for callers that own the set.
+pub fn run_with_detectors(events: &[Value], detectors: &mut [Box<dyn Detector>]) -> Vec<Finding> {
     let mut findings: Vec<Finding> = Vec::new();
 
     for event in events {
-        for detector in &mut detectors {
+        for detector in detectors.iter_mut() {
             if let Some(finding) = detector.feed(event) {
                 findings.push(finding);
             }

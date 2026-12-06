@@ -533,7 +533,36 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             agenthound_core::settings::ShadowAgents::Flag
         ),
     };
-    let mut detection = Detection::new_with(rule_context);
+    // T-232 / ADR-0011 §5: the bundle this install accepted last, re-verified with this build's
+    // keys. Nothing here fetches — the fetch is the daemon's network side and is off until a key
+    // ships (ADR-0011 §4) — and a refusal keeps whatever was already good: the stored bundle if it
+    // still verifies, otherwise the rules this binary shipped with.
+    let rules_dir = config
+        .store_path
+        .parent()
+        .map(|dir| dir.join("rules"))
+        .unwrap_or_else(|| std::env::temp_dir().join("agenthound-rules"));
+    let bundle_keys = detect::bundle::Keys::shipped();
+    let (rules_bundle, rules_words) = match detect::bundle::load_verified(&rules_dir, &bundle_keys)
+    {
+        Ok(Some(bundle)) => {
+            let words = format!(
+                "{0} {1} ({2})",
+                bundle.channel,
+                bundle.version,
+                bundle.issued_at.get(..10).unwrap_or(&bundle.issued_at)
+            );
+            (Some(bundle), words)
+        }
+        Ok(None) if bundle_keys.is_empty() => (
+            None,
+            format!("shipped with this build ({})", env!("CARGO_PKG_VERSION")),
+        ),
+        Ok(None) => (None, "shipped with this build".to_string()),
+        Err(refusal) => (None, format!("last good kept: {refusal}")),
+    };
+    api_state.set_rules_bundle(rules_words.clone());
+    let mut detection = Detection::new_with_bundle(rule_context, rules_bundle.as_ref());
     let mut alerted: HashSet<String> = HashSet::new();
     let mut dedupe = Dedupe::default();
     // §6: the cards this run has spooled, so a second rule of the same story extends one of them
@@ -645,6 +674,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
                     open_incidents: api_state.open_count(api::unix_now()),
                     preset,
                     capabilities,
+                    rules: &rules_words,
                 },
             );
             // T-194: the cord is a run-loop fact, not a sensor one.
@@ -2752,6 +2782,8 @@ struct StatusFacts<'a> {
     open_incidents: usize,
     preset: Preset,
     capabilities: sensors::Capabilities,
+    /// T-232: which rule bundle this run is using, in the words Doctor and Settings show.
+    rules: &'a str,
 }
 
 /// What `status.get` answers: the sensors this run started, and the gaps it knows about.
@@ -2774,6 +2806,7 @@ fn live_status(
     let mut status = status_from(sensors, degraded, gaps, facts.posture, facts.open_incidents);
     status.profile = profile_name(facts.preset).to_string();
     status.sources = profile_sources(facts.preset, facts.capabilities);
+    status.rules_bundle = facts.rules.to_string();
     status
 }
 
@@ -2929,6 +2962,7 @@ fn status_from(
         // T-230: filled by `live_status`, which is the only caller that knows the profile.
         profile: String::new(),
         sources: Vec::new(),
+        rules_bundle: String::new(),
     }
 }
 
@@ -3068,8 +3102,20 @@ impl Detection {
     /// The same set, with this install's context: no markers means no D1 canary finding (§3.5),
     /// and no allowlist means no shadow-agent classification (§5).
     pub fn new_with(context: detect::RuleContext) -> Self {
+        Self::new_with_bundle(context, None)
+    }
+
+    /// T-232: the same set, with the rule data a verified bundle replaced (ADR-0011). A bundle
+    /// that does not load has already been refused by the caller, so this falls back to the
+    /// shipped data rather than starting a run with a half-applied rule set.
+    pub fn new_with_bundle(
+        context: detect::RuleContext,
+        bundle: Option<&detect::bundle::Bundle>,
+    ) -> Self {
+        let detectors = detect::detectors_with_bundle(&context, bundle)
+            .unwrap_or_else(|_| detect::shipped_detectors_with(&context));
         Self {
-            detectors: detect::shipped_detectors_with(&context),
+            detectors,
             window: Vec::new(),
             last_fed: 0,
         }

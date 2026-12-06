@@ -24,6 +24,9 @@ pub struct Status {
     pub posture: String,
     pub sensors: Vec<String>,
     pub gaps: Vec<String>,
+    /// T-232: which rule bundle this run uses (`shipped …`, `stable <version> (<date>)`, or the
+    /// refusal that kept the last good one) — Settings shows it next to `rules.channel`.
+    pub rules_bundle: String,
 }
 
 impl From<agenthound_core::ipc::Status> for Status {
@@ -33,6 +36,7 @@ impl From<agenthound_core::ipc::Status> for Status {
             posture: status.posture,
             sensors: status.sensors,
             gaps: status.gaps,
+            rules_bundle: status.rules_bundle,
         }
     }
 }
