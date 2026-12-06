@@ -7,13 +7,29 @@
 //! The browser side talks to these two commands only (`src/ipc_client.ts`), and both go through
 //! the daemon's own socket — the app is just another client (`docs/desktop.md` §5).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{Emitter, Manager};
+
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
 use ui::bridge;
 use ui::single_instance::SingleInstance;
 use ui::types::DaemonState;
+use ui::window_close::{CloseAction, ExitAction, on_close, on_exit_requested, tray_setting};
+
+/// `app.tray` as the daemon last reported it (`docs/desktop.md` §7). Read at start and after each
+/// successful `settings.set`; the window-close and exit handlers only read this flag.
+static TRAY_ON: AtomicBool = AtomicBool::new(true);
+
+fn refresh_tray_setting() {
+    let reply = bridge::request("settings.get").ok();
+    TRAY_ON.store(tray_setting(reply.as_ref()), Ordering::Relaxed);
+}
+
+fn tray_on() -> bool {
+    TRAY_ON.load(Ordering::Relaxed)
+}
 
 #[tauri::command]
 fn daemon_status() -> DaemonState {
@@ -48,11 +64,15 @@ fn daemon_request(
     method: String,
     args: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
-    match args {
+    let result = match args {
         Some(args) => bridge::request_with_args(&method, args),
         None => bridge::request(&method),
     }
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+    if method == "settings.set" {
+        refresh_tray_setting();
+    }
+    Ok(result)
 }
 
 /// Tray *Open*: the window comes forward, un-minimised (§4).
@@ -146,7 +166,18 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_deep_link::init())
+        .on_window_event(|window, event| {
+            // docs/desktop.md §7: with the tray on, closing the window hides it and the tray's
+            // *Open* brings it back; with the tray off, closing is quitting.
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && on_close(tray_on()) == CloseAction::Hide
+            {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .setup(|app| {
+            refresh_tray_setting();
             // §4: the tray forwards the menu ids and the UI decides what they mean
             // (`ui/src/tray/model.ts`), so the two cannot drift: Open, Snooze, Pause, Cut, Quit.
             let items: Vec<MenuItem<tauri::Wry>> = [
@@ -192,6 +223,15 @@ fn main() {
             set_tray_state,
             start_monitoring
         ])
-        .run(tauri::generate_context!())
-        .expect("agenthound shell failed to start");
+        .build(tauri::generate_context!())
+        .expect("agenthound shell failed to start")
+        .run(|_app, event| {
+            // The tray's *Quit* is `app.exit(0)` (`Some`), which always proceeds. `None` is the
+            // last window going away: the tray keeps the app resident while it is on.
+            if let RunEvent::ExitRequested { code, api, .. } = event
+                && on_exit_requested(tray_on(), code) == ExitAction::Prevent
+            {
+                api.prevent_exit();
+            }
+        });
 }

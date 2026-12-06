@@ -7,6 +7,7 @@ pub mod bridge;
 pub mod ipc_client;
 pub mod single_instance;
 pub mod types;
+pub mod window_close;
 
 #[cfg(test)]
 mod tests {
