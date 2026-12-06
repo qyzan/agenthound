@@ -24,7 +24,7 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
-| T-273 | window hides on close while app.tray is on; tray Quit always exits (partial: no freeze path yet, see log) | 2026-12-06 |
+| T-273 | window hides on close while app.tray is on; tray Quit always exits; hidden window drops events.subscribe | 2026-12-06 |
 | T-272 | dead code out (NEW-22: canary DNS/SNI/payload, `allowlist_insert`, dedupe hash/eq, `stored_meta`, hooks `record_*`, VPS/IOC constants); `MOD_EGRESS_VOLUME_ANOMALY` at ≥ 3× the family p90 read before the row (`scoring_volume_`) | 2026-12-06 |
 | T-271 | WARM-quiet back-off: 2 s process, net and loop ticks after 30 s with no exec or connect; `idle_budget_warm_quiet_` is red (1.580/s wakeups, 0.632 % CPU) because three 2 s sleepers floor at 1.5/s; unexplained CPU | 2026-12-06 |
 | T-270 | spec only: ARCHITECTURE §6.4 gains the WARM-quiet row (2 s sampling after 30 s with no exec or connect; an alive agent does not count) and §6.9 gains a *WARM, agent quiet* column; `docs/stack.md` untouched | 2026-12-06 |

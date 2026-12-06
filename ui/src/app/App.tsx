@@ -2,7 +2,7 @@
 // the daemon is not there. Every screen below the nav keeps its own honest error state, so a
 // daemon that answers `unknown method` shows as unavailable instead of as empty data.
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useReducer, useRef, useState } from "react";
 
 import { Agents } from "../agents/Agents";
 import { Doctor } from "../doctor/Doctor";
@@ -11,6 +11,14 @@ import { Incident } from "../incident/Incident";
 import { ipcIncident, type IncidentBackend } from "../incident/backend";
 import { Settings } from "../settings/Settings";
 import { parseDeepLink } from "../tray/deepLink";
+import {
+    FREEZE_AFTER_MS,
+    initialLifecycle,
+    reduceLifecycle,
+    subscriptionActive,
+    type Lifecycle,
+    type LifecycleEvent,
+} from "../tray/lifecycle";
 import { Wizard } from "../wizard/Wizard";
 import {
     daemonRequest,
@@ -261,11 +269,39 @@ export function App({
 
     const live = state !== null && state.state === "live";
 
+    // docs/desktop.md §4–5, §7: a hidden window drops its `events.subscribe` (`tray/lifecycle.ts`).
+    // The page's own visibility is the signal. The tray is on here: with it off, closing the
+    // window quits, so no hidden phase is reached (`reduceLifecycle`'s `trayEnabled` argument).
+    const [lifecycle, dispatchLifecycle] = useReducer(
+        (current: Lifecycle, event: LifecycleEvent) => reduceLifecycle(current, event, true),
+        undefined,
+        initialLifecycle,
+    );
+    useEffect(() => {
+        const onVisibility = () => {
+            const now = Date.now();
+            dispatchLifecycle(
+                document.visibilityState === "hidden" ? { type: "hide", now } : { type: "show", now },
+            );
+        };
+        document.addEventListener("visibilitychange", onVisibility);
+        return () => document.removeEventListener("visibilitychange", onVisibility);
+    }, []);
+    useEffect(() => {
+        if (lifecycle.phase !== "hidden") return;
+        const timer = window.setTimeout(
+            () => dispatchLifecycle({ type: "tick", now: Date.now() }),
+            FREEZE_AFTER_MS,
+        );
+        return () => window.clearTimeout(timer);
+    }, [lifecycle.phase]);
+    const subscribing = live && subscriptionActive(lifecycle.phase);
+
     // §5 "push, not poll": one `events.subscribe` in flight while the window is visible, each
     // batch refreshing status and (by revision) the open screen. A hidden window is destroyed, so
     // it has no subscription to keep (§7).
     useEffect(() => {
-        if (!live) return;
+        if (!subscribing) return;
         let stopped = false;
         let timer: number | undefined;
 
@@ -299,7 +335,7 @@ export function App({
             stopped = true;
             if (timer !== undefined) window.clearTimeout(timer);
         };
-    }, [live, stream, loadStatus]);
+    }, [subscribing, stream, loadStatus]);
 
     useEffect(
         () =>

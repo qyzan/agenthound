@@ -301,6 +301,30 @@ describe("app incident screen", () => {
 // T-156: the window holds one `events.subscribe` while visible, and a daemon that stops answering
 // marks the data stale instead of freezing a *Live* verdict.
 describe("app subscription", () => {
+    it("app_hidden_window_stops_events_subscribe_and_visible_resumes_it", async () => {
+        const stream = { subscribe: vi.fn(async () => ({ events: [], dropped: 0 })) };
+        render(<App loadStatus={async () => LIVE} subscribeDeepLink={noDeepLinks} stream={stream} />);
+
+        await waitFor(() => expect(stream.subscribe.mock.calls.length).toBeGreaterThan(0));
+
+        // The window is hidden: the pump drops its subscription, so no more calls are made.
+        Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+        act(() => {
+            document.dispatchEvent(new Event("visibilitychange"));
+        });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        const whileHidden = stream.subscribe.mock.calls.length;
+        await new Promise(resolve => setTimeout(resolve, 700));
+        expect(stream.subscribe.mock.calls.length).toBe(whileHidden);
+
+        // Shown again: the subscription resumes and the screen is re-read.
+        Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+        act(() => {
+            document.dispatchEvent(new Event("visibilitychange"));
+        });
+        await waitFor(() => expect(stream.subscribe.mock.calls.length).toBeGreaterThan(whileHidden));
+    });
+
     it("app_subscription_batch_updates_the_verdict", async () => {
         let calls = 0;
         const loadStatus = async (): Promise<DaemonState> => {
