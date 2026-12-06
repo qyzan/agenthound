@@ -38,6 +38,8 @@ JVM/.NET runtime.
 | config + schema | `serde` + `toml`, `schemars` | one schema generates the JSON Schema used by the app and by `config set`, so GUI and CLI cannot drift |
 | IPC types | `serde` + `ts-rs` | TS types generated from Rust; a renamed field fails the build instead of the UI |
 | rules | `serde` + `serde_yaml_ng` | maintained YAML fork; if it stalls, `saphyr` is the fallback and stays behind the same loader |
+| rules bundle fetch | `reqwest` (blocking, `rustls`) — the sink client | one HTTP client and one TLS stack for every egress, the bundle included ([ADR-0011](adr/0011-rule-bundles.md)) |
+| rules bundle signature | `ring` Ed25519 — already in the tree through `rustls` | verifies a signed bundle with the crypto the binary already carries; no second signature crate (ADR-0011) |
 | digests | `hmac` + `sha2` (RustCrypto), `zeroize` | small, audited; `zeroize` scrubs canary and secret buffers after use |
 | time | `time` (no tz database needed) | timestamps are UTC + monotonic; no `chrono` pull-in |
 | logging | `tracing` + JSON layer | structured fields, level-filtered; the writer never sees a raw value |
@@ -48,7 +50,8 @@ JVM/.NET runtime.
 
 Not chosen, on purpose: `sqlx` (async pool for one writer), `serde_yaml` (unmaintained),
 `anyhow` at library boundaries (typed errors where callers must branch), `reqwest`'s
-default TLS stack in the daemon (alerts use `rustls`, one implementation everywhere).
+default TLS stack in the daemon (alerts use `rustls`, one implementation everywhere),
+`ed25519-dalek`/`minisign` for bundle signatures (`ring` is already there, ADR-0011).
 
 ## Tooling
 

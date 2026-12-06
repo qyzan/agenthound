@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-06 (T-237 done — `status.get.sensors` carries one name per sensor kind (`sensor-file` once however many directories), a `:stopped` marker once for a kind that died and nothing for one that never started; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 176/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-06 (T-231 done — ADR-0011 decides rule bundles: one signed envelope, stable/beta publications, `pinned` = no fetch, keep-last-good with version increase, Ed25519 via `ring` and the sink client's `reqwest`, egress off under the cord; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 177/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-231 | **ADR card (docs only).** ADR-0011 rule bundles: what `rules.channel` stable/beta/pinned means, where bundles come from, the signature (offline key, §8 step 5), keep-last-good on a bad signature, and that the bundle fetch is the app's only network call | S | todo |
+| T-232 | `rules.channel` works as ADR-0011 says: the daemon loads the signed bundle for the channel, refuses a bad signature and keeps the last good one, and Settings shows the bundle date | M | todo |
 
 ## Next
 
@@ -27,10 +27,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-231 | ADR-0011 rule bundles: `{schema, body, signature, key_id}` per GET with the body's exact bytes signed (2 MiB/500-rule limits), stable/beta = one pipeline's publications, `pinned` = no fetch, `rules.agenthound.dev/v1/<channel>/bundle.json`, Ed25519 `ring` with compiled-in key ids and one-release rotation, store-validate-rename with version increase and stored→shipped fallback, 24 h cadence under `alerts.no_egress` | 2026-12-06 |
 | T-237 | `status.get.sensors` built from one aggregate per kind (`SensorStates`/`sensor_names`), so two watched directories are one `sensor-file`; `:stopped` once for a dead kind, absent for one never started; Doctor's degraded rows and the wizard count unchanged | 2026-12-06 |
 | T-236 | one toast per new open critical (`dueNotifications` called from the batch that re-reads the timeline, ids kept in a ref, first read is a baseline), clicking it opens the incident on the Timeline screen, *Dismiss* clears it; high never toasts | 2026-12-06 |
 | T-235 | `app.log_level` filters stderr (one atomic rank, `log_to`, every run-path line levelled; `warn` hides the new profile line) and `app.autostart` writes/removes the XDG login entry from the shell, applied after the daemon accepts the key | 2026-12-06 |
-| T-230 | depth profiles: `detect.preset` read at start into `ApiState`, Quiet = no net thread + no secret watcher, `apply_preset` follows a change in place, `Status::profile`/`sources` and a Doctor `profile` row name what the process holds; idle 4.5 wakeups/s for both Quiet and Balanced | 2026-12-05 |
 
 ## Facts a resuming agent needs
 
