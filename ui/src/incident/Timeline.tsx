@@ -187,22 +187,32 @@ function EpisodeRow({
                             <div className="ah-change-key">
                                 <code>{entry.change.key}</code>
                             </div>
-                            <div className="ah-change-line ah-change-old" data-change-old>
-                                <span className="ah-change-mark" aria-hidden="true">
-                                    −
-                                </span>
-                                <span className="ah-change-text">
-                                    {entry.change.old === "" ? t("timeline.was_not_set") : entry.change.old}
-                                </span>
-                            </div>
-                            <div className="ah-change-line ah-change-new" data-change-new>
-                                <span className="ah-change-mark" aria-hidden="true">
-                                    +
-                                </span>
-                                <span className="ah-change-text">
-                                    {entry.change.new === "" ? t("timeline.removed") : entry.change.new}
-                                </span>
-                            </div>
+                            {entry.change.changed ? (
+                                // A credential file's change carries no values (T-243): the row
+                                // says the key and that it changed, never −/+ tokens.
+                                <div className="ah-change-line" data-change-changed>
+                                    <span className="ah-change-text">{t("timeline.changed")}</span>
+                                </div>
+                            ) : (
+                                <>
+                                    <div className="ah-change-line ah-change-old" data-change-old>
+                                        <span className="ah-change-mark" aria-hidden="true">
+                                            −
+                                        </span>
+                                        <span className="ah-change-text">
+                                            {entry.change.old === "" ? t("timeline.was_not_set") : entry.change.old}
+                                        </span>
+                                    </div>
+                                    <div className="ah-change-line ah-change-new" data-change-new>
+                                        <span className="ah-change-mark" aria-hidden="true">
+                                            +
+                                        </span>
+                                        <span className="ah-change-text">
+                                            {entry.change.new === "" ? t("timeline.removed") : entry.change.new}
+                                        </span>
+                                    </div>
+                                </>
+                            )}
                         </div>
                     ) : (
                         <div>

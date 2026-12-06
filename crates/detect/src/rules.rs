@@ -268,9 +268,6 @@ pub struct CredentialRelay {
     endpoint_keys: Vec<String>,
     vendor_endpoints: Vec<String>,
     credential_keys: Vec<String>,
-    /// Substrings a vendor-issued token starts with (`sk-ant-`); a token without one is the
-    /// relay's.
-    vendor_marks: Vec<String>,
 }
 
 impl CredentialRelay {
@@ -283,26 +280,31 @@ impl CredentialRelay {
             return None;
         }
         let keys = strings(event, "keys");
-        // A removed leaf arrives with an empty `new_value`: taking the relay out is remediation.
-        let new_value = scalar_text(field(event, "new_value")?)?;
-        if new_value.is_empty() {
-            return None;
-        }
-
-        let endpoint = keys.iter().any(|key| {
-            self.endpoint_keys
-                .iter()
-                .any(|rule| rule == last_segment(key))
-        }) && !self
-            .vendor_endpoints
-            .iter()
-            .any(|vendor| vendor == &new_value);
-        let lowered = new_value.to_ascii_lowercase();
-        let credential = keys.iter().any(|key| {
-            self.credential_keys
-                .iter()
-                .any(|rule| rule.eq_ignore_ascii_case(last_segment(key)))
-        }) && !self.vendor_marks.iter().any(|mark| lowered.contains(mark));
+        // §1.1.1: the row carries the sensor's reduction, never the value. A removed leaf has
+        // neither field, and taking the relay out is remediation rather than a finding.
+        let endpoint = match text(event, "origin") {
+            Some(origin) => {
+                !origin.is_empty()
+                    && keys.iter().any(|key| {
+                        self.endpoint_keys
+                            .iter()
+                            .any(|rule| rule.eq_ignore_ascii_case(last_segment(key)))
+                    })
+                    && !self
+                        .vendor_endpoints
+                        .iter()
+                        .any(|vendor| vendor.eq_ignore_ascii_case(origin))
+            }
+            None => false,
+        };
+        // The sensor already decided the shape question, with the marks (§1.1.1); a row without
+        // the answer is a removal or a leaf the sensor could not read, and neither is a relay.
+        let credential = event.get("vendor_shaped").and_then(Value::as_bool) == Some(false)
+            && keys.iter().any(|key| {
+                self.credential_keys
+                    .iter()
+                    .any(|rule| rule.eq_ignore_ascii_case(last_segment(key)))
+            });
 
         (endpoint || credential).then_some(())
     }

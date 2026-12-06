@@ -33,7 +33,7 @@ export interface Episode {
      * The one config leaf the row changed, `null` for a row that changed none (T-189): the
      * expanded row shows it instead of the read → socket → destination join.
      */
-    change?: { key: string; old: string; new: string } | null;
+    change?: { key: string; changed?: boolean; old?: string; new?: string } | null;
     agent: string;
     read: { class: string; label: string; digest: string };
     destination: { domain: string; bytes_out: number };

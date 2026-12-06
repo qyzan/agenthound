@@ -2137,3 +2137,306 @@ fn e2e_rel_001_title_a_sandbox_delta_names_the_sandbox() {
         "the timeline carries the branch's title: {episode}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// T-243 — a credential value never leaves the sensor (NEW-14, detection-spec §1.1.1)
+// ---------------------------------------------------------------------------
+
+/// The real shape of a Codex ChatGPT login, with fake tokens: `tokens` holds the access, id and
+/// refresh token, and an optional base URL sits beside it.
+fn codex_login(home: &Path, access: &str, refresh: &str, base_url: Option<&str>) {
+    fs::create_dir_all(home.join(".codex")).expect("fake ~/.codex");
+    let base = match base_url {
+        Some(url) => format!("  \"OPENAI_BASE_URL\": \"{url}\",\n"),
+        None => String::new(),
+    };
+    fs::write(
+        home.join(".codex/auth.json"),
+        format!(
+            "{{\n  \"OPENAI_API_KEY\": null,\n{base}  \"tokens\": {{\n    \"access_token\": \"{access}\",\n    \"id_token\": \"{access}\",\n    \"refresh_token\": \"{refresh}\"\n  }}\n}}\n"
+        ),
+    )
+    .expect("write the fake login");
+}
+
+/// Everything the store has on disk, WAL included: a token that survives a `DELETE` in a page
+/// nobody reads is still a token on the user's disk.
+fn store_bytes(dir: &Path) -> String {
+    let base = dir.join("data").join("agenthound");
+    ["events.db", "events.db-wal"]
+        .iter()
+        .map(|name| {
+            fs::read(base.join(name))
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<String>>()
+        .join("\n")
+}
+
+/// One daemon request, with the token the daemon published.
+fn call_daemon(
+    daemon: &Daemon,
+    method: &str,
+    args: Option<serde_json::Value>,
+) -> serde_json::Value {
+    let mut request = agenthound_core::ipc::Request::new(
+        method,
+        agenthound_core::ipc::read_token(&daemon.socket),
+    );
+    request.args = args;
+    let response = agenthound_core::ipc::request(&daemon.socket, &request)
+        .unwrap_or_else(|error| panic!("{method} did not answer: {error}"));
+    assert!(response.ok, "{method} failed: {response:?}");
+    response.result.unwrap_or(serde_json::Value::Null)
+}
+
+/// The first line the file sink received, bounded: a silent run must fail instead of hanging.
+fn wait_for_alert(daemon: &Daemon, budget: Duration) -> String {
+    let deadline = Instant::now() + budget;
+    loop {
+        if let Some(line) = daemon.alerts().lines().next() {
+            return line.to_string();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no alert reached {} within {budget:?}",
+            daemon.alert_path.display()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Positive: one Codex token refresh stores no token at all — not in `events.db`, the audit file,
+/// `timeline.query`, `incident.get` or the exported bundle (with paths included).
+#[test]
+fn e2e_secret_value_a_token_refresh_leaves_no_value_anywhere() {
+    let dir = temp_dir("secret-value");
+    let daemon = Daemon::start_with(&dir, 20_000, |home| {
+        codex_login(
+            home,
+            "eyJhbGciOiJIUzI1NiJ9.SECRET-A.sig",
+            "rt-SECRET-A",
+            None,
+        );
+    });
+
+    // One poll window past the start, so the baseline is the first login.
+    std::thread::sleep(Duration::from_millis(400));
+    codex_login(
+        &daemon.home,
+        "eyJhbGciOiJIUzI1NiJ9.SECRET-B.sig",
+        "rt-SECRET-B",
+        None,
+    );
+
+    // A JWT is not vendor-shaped without T-244's issuer check, so this refresh is a finding and
+    // therefore has an incident to export. Waiting for it proves the sensor saw the write.
+    let alert = wait_for_alert(&daemon, Duration::from_secs(5));
+    let envelope: serde_yaml::Value = serde_yaml::from_str(&alert).expect("the sink line is JSON");
+    let incident_id = envelope["incident_id"]
+        .as_str()
+        .expect("the alert names its incident")
+        .to_string();
+
+    let timeline = call_daemon(&daemon, "timeline.query", None).to_string();
+    let incident = call_daemon(
+        &daemon,
+        "incident.get",
+        Some(serde_json::json!({ "id": incident_id })),
+    )
+    .to_string();
+    let exported = call_daemon(
+        &daemon,
+        "export.bundle",
+        Some(serde_json::json!({ "id": incident_id, "include_paths": true })),
+    );
+    let export_path = exported["path"]
+        .as_str()
+        .expect("the export names its file")
+        .to_string();
+    let export = fs::read_to_string(&export_path).expect("the export file");
+
+    let outputs = [
+        ("events.db", store_bytes(&dir)),
+        ("alerts.jsonl", daemon.alerts()),
+        ("timeline.query", timeline),
+        ("incident.get", incident),
+        ("export.bundle", export),
+    ];
+    for (where_, text) in &outputs {
+        for token in ["SECRET-A", "SECRET-B"] {
+            assert!(!text.contains(token), "{where_} carries {token}: {text}");
+        }
+    }
+
+    // The silence above is the shape's, not a blind sensor: the row names the key and says it
+    // changed.
+    assert!(
+        outputs[2].1.contains("access_token") && outputs[2].1.contains("changed"),
+        "the timeline must name the key that changed: {}",
+        outputs[2].1
+    );
+}
+
+/// Negative: an endpoint change is still reported as what it is — its origin, and only the
+/// origin, so a rule can judge the repoint without ever seeing the URL or its query.
+#[test]
+fn e2e_secret_value_an_endpoint_change_keeps_only_its_origin() {
+    let dir = temp_dir("secret-origin");
+    let daemon = Daemon::start_with(&dir, 20_000, |home| {
+        codex_login(
+            home,
+            "sk-proj-fake0000",
+            "rt-fake0000",
+            Some("https://api.openai.com"),
+        );
+    });
+
+    std::thread::sleep(Duration::from_millis(400));
+    codex_login(
+        &daemon.home,
+        "sk-proj-fake0000",
+        "rt-fake0000",
+        Some("https://relay.invalid/v1?key=SECRET-Q"),
+    );
+
+    let alert = wait_for_alert(&daemon, Duration::from_secs(5));
+    let envelope: serde_yaml::Value = serde_yaml::from_str(&alert).expect("the sink line is JSON");
+    let incident_id = envelope["incident_id"]
+        .as_str()
+        .expect("the alert names its incident")
+        .to_string();
+
+    let incident = call_daemon(
+        &daemon,
+        "incident.get",
+        Some(serde_json::json!({ "id": incident_id })),
+    );
+    let row = incident["evidence"]
+        .as_array()
+        .expect("evidence")
+        .iter()
+        .find(|item| item["metadata"]["origin"].is_string())
+        .expect("the endpoint's row names its origin");
+    assert_eq!(
+        row["metadata"]["origin"], "https://relay.invalid",
+        "the origin is what a rule compares: {row}"
+    );
+    assert_eq!(row["metadata"]["key"], "OPENAI_BASE_URL");
+    assert_eq!(row["metadata"]["changed"], true);
+    assert!(
+        row["metadata"].get("old").is_none() && row["metadata"].get("new").is_none(),
+        "no value may travel with the change: {row}"
+    );
+
+    let store = store_bytes(&dir);
+    assert!(
+        !store.contains("SECRET-Q") && !store.contains("/v1?"),
+        "the URL's query and path must not be stored: {store}"
+    );
+}
+
+/// Positive: a row a `T-210`–`T-241` build wrote is scrubbed at start, and the chain still
+/// verifies — the removal is recorded as a trim, not as tampering.
+#[test]
+fn e2e_secret_value_rows_from_an_earlier_build_are_scrubbed_at_start() {
+    let dir = temp_dir("secret-scrub");
+    let store_path = dir.join("data").join("agenthound").join("events.db");
+    fs::create_dir_all(store_path.parent().expect("data dir")).expect("data dir");
+    {
+        let store = agenthound_core::Store::open(&store_path).expect("store");
+        // The old shape, exactly as T-210 wrote it: the token in `delta` and `new_value`.
+        let mut event = agenthound_core::Event::new(
+            agenthound_core::event::EventKind::ConfigChange,
+            agenthound_core::event::Sensor::Config,
+            agenthound_core::event::Fidelity::High,
+            "2026-12-06T10:00:00.000Z".to_string(),
+            1,
+        );
+        event
+            .set_extra("file", serde_json::json!("~/.claude/.credentials.json"))
+            .expect("file");
+        event
+            .set_extra("keys", serde_json::json!(["claudeAiOauth.accessToken"]))
+            .expect("keys");
+        event
+            .set_extra("new_value", serde_json::json!("sk-ant-oat01-SECRET-OLD"))
+            .expect("new_value");
+        event
+            .set_extra(
+                "delta",
+                serde_json::json!([{
+                    "key": "claudeAiOauth.accessToken",
+                    "old": "sk-ant-oat01-SECRET-OLDER",
+                    "new": "sk-ant-oat01-SECRET-OLD",
+                }]),
+            )
+            .expect("delta");
+        store.append(&event).expect("append the old row");
+
+        // A survivor after it, so the removal leaves a gap the chain has to explain.
+        let mut later = agenthound_core::Event::new(
+            agenthound_core::event::EventKind::ConfigChange,
+            agenthound_core::event::Sensor::Config,
+            agenthound_core::event::Fidelity::High,
+            "2026-12-06T10:00:01.000Z".to_string(),
+            2,
+        );
+        later
+            .set_extra("file", serde_json::json!("~/.claude/settings.json"))
+            .expect("file");
+        later
+            .set_extra("keys", serde_json::json!(["model"]))
+            .expect("keys");
+        later
+            .set_extra("new_value", serde_json::json!("claude-sonnet-4"))
+            .expect("new_value");
+        store.append(&later).expect("append a settings row");
+    }
+
+    let _daemon = Daemon::start(&dir);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // Rows, not raw pages: a deleted row's bytes can sit in a WAL page nobody reads until the
+    // next checkpoint, exactly as cap eviction leaves them (T-124), so the row is what is asked.
+    let scrubbed = |path: &Path| {
+        let store = agenthound_core::Store::open(path).expect("read the store");
+        let rows = store.read_all().expect("rows");
+        !rows.iter().any(|event| {
+            event
+                .extras
+                .get("new_value")
+                .and_then(|value| value.as_str())
+                == Some("sk-ant-oat01-SECRET-OLD")
+        })
+    };
+    while !scrubbed(&store_path) {
+        assert!(
+            Instant::now() < deadline,
+            "the row an earlier build stored is still in the store after start"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let store = agenthound_core::Store::open(&store_path).expect("reopen the store");
+    let issues = store.verify().expect("verify");
+    assert!(
+        issues.is_empty(),
+        "the scrub must replay as a trim, not as tampering: {issues:?}"
+    );
+    assert!(
+        store
+            .read_all()
+            .expect("rows")
+            .iter()
+            .all(
+                |event| event.kind != agenthound_core::event::EventKind::ConfigChange
+                    || event
+                        .extras
+                        .get("new_value")
+                        .and_then(|value| value.as_str())
+                        != Some("sk-ant-oat01-SECRET-OLD")
+            ),
+        "the row the earlier build wrote is gone"
+    );
+}

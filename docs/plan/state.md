@@ -9,7 +9,7 @@
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-243 | Credential values never leave the sensor: the config sensor writes §1.1.1's reduced row, Activity/Incident show the key + *changed*, `export.bundle` carries none, and the one-time scrub runs at start | M | next |
+| T-244 | AI-REL-002 as §3.2 says: a Codex ChatGPT-login refresh and a Claude OAuth refresh are silent (vendor-shaped includes the family's own login shapes), and a relay token + base URL in `auth.json` is one alert | S | next |
 
 ## Next
 
@@ -25,9 +25,9 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-243 | the config sensor reduces a credential file's leaf to `origin`/`vendor_shaped` before any row exists, so `events.db`, `timeline.query`, `incident.get` and `export.bundle` carry the key + *changed* only; rows T-210–T-241 wrote are scrubbed once at start and replay as a trim (`scrub_events`) | 2026-12-06 |
 | T-242 | detection-spec §1.1.1 gives the two credential files a value-free `config.change` (`keys`, `changed`, `delta[].origin`/`vendor_shaped`, never `old`/`new`/`new_value`); §3.2 defines vendor-shaped and says a family's own in-session rotation is silent and one write is one finding; alerting §6 says no credential value reaches store/timeline/`incident.get`/export and the old rows are scrubbed once as a trim | 2026-12-06 |
 | T-246 | `scripts/no-agent.sh` runs a command in a fresh user + PID namespace with `net_admin`/`sys_admin` dropped, exits 2 with the reason instead of falling back; `xtask check` runs `runtime_wake_` and `idle_budget --release` through it, closing T-185/T-188 (idle 0.149 wakeups/s, 0.000 % CPU, 9.6 MB, 0 MB/h; wake 3/3) | 2026-12-06 |
-| T-239 | every visible string of the window is `ui/src/i18n/en.ts` (458 keys) read through one `t(key)`; all 119 existing tests pass unedited, the new negative walks every `.tsx` | 2026-12-06 |
 
 ## Facts a resuming agent needs
 
@@ -64,7 +64,7 @@
 - Posture (T-142): `posture::collect` reads Claude's `settings.json` (`defaultMode`, `.env` deny) + `~/.claude.json`
   `mcpServers`, Codex `approval_policy`/`sandbox_mode`/`default_permissions`/`sandbox_workspace_write.network_access`,
   plus credential mode and shared-key digests; unread stays 0; a resume rebuilds from the full install list.
-- ADR-0009 landed (T-134): `Event.extras` (`#[serde(flatten)]`) goes through `set_extra`, which refuses the 13 envelope names; chain and redaction covered it. `sensor-config` (T-135) watches the settings directory (T-158); first read = baseline, one `config.change` row per changed leaf, `file` folded to `~/…`.
+- ADR-0009 landed (T-134): `Event.extras` (`#[serde(flatten)]`) goes through `set_extra`, which refuses the 13 envelope names; chain and redaction covered it. `sensor-config` (T-135) watches the settings directory (T-158); first read = baseline, one `config.change` row per changed leaf, `file` folded to `~/…`; the two credential files reduce to §1.1.1's `keys`/`changed`/`origin`/`vendor_shaped` row and never carry a value (T-243).
 - Hooks (T-091): both deliver `PreToolUse.tool_input` (`url`/`command`; Codex patch text, `model`+`turn_id`, no `prompt_id`), 6.2–9.5 ms, fail open on exit 1 or a missing hook.
 - Rule shape (T-095): rules fit as Rust + TOML; 13 of §3.1's constructs used, 9 unused. ADR-0008 accepted; T-133 does the swap.
 - Detonation (T-062): the fixture corpus replays through the four detectors (`--test detonation`); §9's upload/model switch have no scenario yet.

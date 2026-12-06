@@ -859,6 +859,28 @@ impl Store {
         let evicted = self.evicted_ids()?;
         Ok(replay_with_evicted(refs, &evicted)?)
     }
+    /// T-243: delete rows a later build must not keep, recording each id exactly as a retention
+    /// eviction records one (T-190), so a survivor whose `prev` names the row replays as a trim
+    /// and `verify()` still sees an intact chain. Returns the number of rows removed.
+    pub fn scrub_events(&self, ids: &[String]) -> Result<usize, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let mut removed = 0;
+        for id in ids {
+            removed += conn.execute("DELETE FROM events WHERE id = ?1", params![id])?;
+            conn.execute(
+                "INSERT OR IGNORE INTO evicted_events (id) VALUES (?1)",
+                params![id],
+            )?;
+        }
+        // As cap eviction does: keep only the ids a surviving row still names.
+        conn.execute(
+            "DELETE FROM evicted_events \
+             WHERE id NOT IN (SELECT prev FROM events WHERE prev IS NOT NULL)",
+            [],
+        )?;
+        Ok(removed)
+    }
+
     pub fn verify(&self) -> Result<Vec<ChainIssue>, StoreError> {
         Ok(self.replay()?.issues)
     }

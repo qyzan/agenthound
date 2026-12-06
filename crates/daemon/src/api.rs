@@ -1383,8 +1383,12 @@ fn subject_of(event: Option<&Event>) -> Value {
 /// §2.4's diff block reads — or `null` for a row that changed no leaf (an exfil row draws its join
 /// instead). A delta the sensor could not name is `null` too: nothing is invented.
 fn change_of(event: Option<&Event>) -> Value {
+    let Some(event) = event else {
+        return Value::Null;
+    };
     let leaf = event
-        .and_then(|event| event.extras.get("delta"))
+        .extras
+        .get("delta")
         .and_then(Value::as_array)
         .and_then(|delta| delta.first());
     let Some(leaf) = leaf else {
@@ -1394,6 +1398,11 @@ fn change_of(event: Option<&Event>) -> Value {
     let Some(key) = field("key") else {
         return Value::Null;
     };
+    // §1.1.1: a credential file's row has no values to diff, so the expanded row names the key
+    // and says it changed instead of drawing a −/+ it does not have (T-243).
+    if event.extras.get("changed").and_then(Value::as_bool) == Some(true) {
+        return json!({ "key": key, "changed": true });
+    }
     json!({
         "key": key,
         "old": field("old").unwrap_or_default(),
@@ -1461,6 +1470,15 @@ fn metadata(event: &Event, home: Option<&Path>) -> Value {
             if let Some(value) = first.get(field).and_then(Value::as_str) {
                 map.insert(field.to_string(), json!(value));
             }
+        }
+        // T-243: a credential file's change carries no values (§1.1.1), so the diff block says
+        // the key and that it changed. An endpoint keeps its origin — the host a rule compares
+        // — and never the URL's path or query.
+        if event.extras.get("changed").and_then(Value::as_bool) == Some(true) {
+            map.insert("changed".to_string(), json!(true));
+        }
+        if let Some(origin) = first.get("origin").and_then(Value::as_str) {
+            map.insert("origin".to_string(), json!(origin));
         }
     }
     Value::Object(map)

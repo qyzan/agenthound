@@ -275,8 +275,17 @@ fn credential_change(
     key: &str,
     new_value: &str,
 ) -> serde_yaml::Value {
+    // detection-spec §1.1.1: the row carries the sensor's reduction, never the value, so a URL
+    // becomes its origin and any other value becomes the shape question's answer.
+    let shape = if new_value.starts_with("https://") {
+        format!("origin: \"{new_value}\"")
+    } else if new_value.starts_with("sk-ant-") || new_value.starts_with("sk-proj-") {
+        "vendor_shaped: true".to_string()
+    } else {
+        "vendor_shaped: false".to_string()
+    };
     serde_yaml::from_str(&format!(
-        "kind: config.change\nid: {id}\nmono: {mono}\nfile: \"{file}\"\nkeys: [{key}]\nold_value: \"sk-ant-oat01-original\"\nnew_value: \"{new_value}\"\n"
+        "kind: config.change\nid: {id}\nmono: {mono}\nfile: \"{file}\"\nkeys: [{key}]\nchanged: true\n{shape}\n"
     ))
     .expect("a config.change event")
 }

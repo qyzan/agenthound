@@ -209,10 +209,102 @@ pub struct ConfigLeafEvent {
     pub path: PathBuf,
     /// Dotted leaf path, e.g. `server.host`.
     pub key: String,
-    /// Value before the change, rendered as TOML (empty for an added leaf).
+    /// Value before the change, rendered as TOML (empty for an added leaf, and always empty for
+    /// the two credential files).
     pub old: String,
-    /// Value after the change, rendered as TOML (empty for a removed leaf).
+    /// Value after the change, rendered as TOML (empty for a removed leaf, and always empty for
+    /// the two credential files).
     pub new: String,
+    /// §1.1.1: for `~/.claude/.credentials.json` and `~/.codex/auth.json` the leaf's value is
+    /// reduced here, before it is ever handed on, and `old`/`new` stay empty above. `None` is an
+    /// ordinary settings leaf, whose values the row does carry.
+    pub credential: Option<CredentialValue>,
+}
+
+/// §1.1.1: what a leaf of one of the two credential files reduces to before anything is stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CredentialValue {
+    /// An endpoint leaf: the new value's origin, never the URL.
+    Origin(String),
+    /// Any other leaf: whether the new value carries the mark a vendor's own token carries.
+    VendorShaped(bool),
+    /// The leaf was removed. Taking a relay's token out is remediation, not a finding.
+    Removed,
+}
+
+/// §1.1.1: the two files a CLI logs in through. Their leaves never carry a value.
+const CREDENTIAL_FILES: [&str; 2] = [".claude/.credentials.json", ".codex/auth.json"];
+
+/// The endpoint leaves a credential file may hold: their reduced value is the URL's origin.
+const ENDPOINT_KEYS: [&str; 4] = [
+    "base_url",
+    "ANTHROPIC_BASE_URL",
+    "OPENAI_BASE_URL",
+    "OPENAI_API_BASE",
+];
+
+/// The marks a vendor's own token carries (§3.2, §1.1.1). A value that carries one is the
+/// vendor's, so it is not what a relay hands the CLI.
+const VENDOR_MARKS: [&str; 2] = ["sk-ant-", "sk-proj-"];
+
+/// §1.1.1: is this one of the two files a CLI logs in through?
+fn is_credential_file(path: &std::path::Path) -> bool {
+    let text = path.to_string_lossy().replace('\\', "/");
+    CREDENTIAL_FILES.iter().any(|tail| text.ends_with(tail))
+}
+
+/// §1.1.1: the reduced value a credential file's leaf may carry: an endpoint's origin, whether
+/// the value is vendor-shaped, or that the leaf is gone. The value itself is not returned.
+fn credential_value(path: &std::path::Path, leaf: &ConfigChange) -> Option<CredentialValue> {
+    if !is_credential_file(path) {
+        return None;
+    }
+    if leaf.new.is_empty() {
+        return Some(CredentialValue::Removed);
+    }
+    let value = plain(leaf.new.as_str());
+    let segment = leaf.key.rsplit('.').next().unwrap_or(&leaf.key);
+    if ENDPOINT_KEYS
+        .iter()
+        .any(|endpoint| endpoint.eq_ignore_ascii_case(segment))
+    {
+        Some(CredentialValue::Origin(origin_of(&value)))
+    } else {
+        Some(CredentialValue::VendorShaped(is_vendor_shaped(&value)))
+    }
+}
+
+/// A rendered leaf value as plain text: `"https://…"` loses its quotes; a number, a table or an
+/// unparsable rendering is empty, so no origin or shape is invented for it.
+fn plain(rendered: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(rendered)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// `scheme://host[:port]`, case-folded, with no path and no query — the comparison §3.2 already
+/// uses for a vendor endpoint, so `https://api.anthropic.com/v1` reduces to the vendor's origin.
+fn origin_of(value: &str) -> String {
+    let text = value.trim();
+    let Some((scheme, rest)) = text.split_once("://") else {
+        return String::new();
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if scheme.is_empty() || authority.is_empty() {
+        return String::new();
+    }
+    format!(
+        "{}://{}",
+        scheme.to_ascii_lowercase(),
+        authority.to_ascii_lowercase()
+    )
+}
+
+/// §1.1.1: does this value carry a mark a vendor's own token carries?
+fn is_vendor_shaped(value: &str) -> bool {
+    let lowered = value.trim().to_ascii_lowercase();
+    VENDOR_MARKS.iter().any(|mark| lowered.starts_with(mark))
 }
 
 /// One report per file per window: a write burst is one change set, as before (T-158).
@@ -370,11 +462,23 @@ impl SensorConfig {
                         continue;
                     }
                     for leaf in compute_diff(&previous, &text).leaves() {
+                        // §1.1.1: a credential file's value is reduced to what a rule may see
+                        // before the event exists, and the raw strings are dropped here.
+                        let credential = credential_value(&path, &leaf);
                         let event = ConfigLeafEvent {
                             path: path.clone(),
                             key: leaf.key,
-                            old: leaf.old,
-                            new: leaf.new,
+                            old: if credential.is_none() {
+                                leaf.old
+                            } else {
+                                String::new()
+                            },
+                            new: if credential.is_none() {
+                                leaf.new
+                            } else {
+                                String::new()
+                            },
+                            credential,
                         };
                         if tx.send(event).is_err() {
                             return;

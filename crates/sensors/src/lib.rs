@@ -19,8 +19,8 @@ pub mod sock_diag;
 pub use canary_sensor::{CanaryChannel, CanarySensor, CanaryTouchEvent, CanaryWhere};
 pub use capability::{Capabilities, ProcessSource, Sources};
 pub use config_sensor::{
-    ConfigChange, ConfigChangeEvent, ConfigDiff, ConfigLeafEvent, SensorConfig, compute_diff,
-    compute_hash,
+    ConfigChange, ConfigChangeEvent, ConfigDiff, ConfigLeafEvent, CredentialValue, SensorConfig,
+    compute_diff, compute_hash,
 };
 pub use hooks_sensor::{HookDebounce, HookEvent, HookEventType, HookHealth, SensorHooks};
 pub use net_sensor::NetEvent;

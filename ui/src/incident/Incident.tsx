@@ -39,6 +39,8 @@ const SEVERITY_WORD: Record<string, string> = {
 /** The one config change a diff can be drawn from: the sensor's key, old value and new one. */
 interface Delta {
     key: string;
+    /** A credential file's change has no values to diff (T-243), only the key and this flag. */
+    changed: boolean;
     old: string | null;
     new: string | null;
     path: string | null;
@@ -50,6 +52,7 @@ function deltaOf(evidence: EvidenceItem[]): Delta | null {
         if (!key) continue;
         return {
             key,
+            changed: Boolean(item.metadata.changed),
             old: item.metadata.old ?? null,
             new: item.metadata.new ?? null,
             path: item.metadata.path ?? item.metadata.file ?? null,
@@ -206,22 +209,32 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
                                     {delta.path ? <code>{delta.path}</code> : t("incident.config_change")}{" "}
                                     · <code>{delta.key}</code>
                                 </figcaption>
-                                <div className="ah-diff-line ah-diff-removed" data-diff-removed>
-                                    <span aria-hidden="true">−</span>{" "}
-                                    <span className="ah-diff-text">
-                                        {delta.old === null || delta.old === ""
-                                            ? t("incident.not_set_before_this_change")
-                                            : delta.old}
-                                    </span>
-                                </div>
-                                <div className="ah-diff-line ah-diff-added" data-diff-added>
-                                    <span aria-hidden="true">+</span>{" "}
-                                    <span className="ah-diff-text">
-                                        {delta.new === null || delta.new === ""
-                                            ? t("incident.removed_2")
-                                            : delta.new}
-                                    </span>
-                                </div>
+                                {delta.changed ? (
+                                    // T-243: a credential file's change carries no values, so the
+                                    // diff says what changed and never prints a token.
+                                    <div className="ah-diff-line" data-diff-changed>
+                                        <span className="ah-diff-text">{t("incident.changed")}</span>
+                                    </div>
+                                ) : (
+                                    <>
+                                        <div className="ah-diff-line ah-diff-removed" data-diff-removed>
+                                            <span aria-hidden="true">−</span>{" "}
+                                            <span className="ah-diff-text">
+                                                {delta.old === null || delta.old === ""
+                                                    ? t("incident.not_set_before_this_change")
+                                                    : delta.old}
+                                            </span>
+                                        </div>
+                                        <div className="ah-diff-line ah-diff-added" data-diff-added>
+                                            <span aria-hidden="true">+</span>{" "}
+                                            <span className="ah-diff-text">
+                                                {delta.new === null || delta.new === ""
+                                                    ? t("incident.removed_2")
+                                                    : delta.new}
+                                            </span>
+                                        </div>
+                                    </>
+                                )}
                             </figure>
                         )}
 

@@ -40,9 +40,9 @@ use detect::scoring::{self, DedupeKey, Modifier, Presentation};
 use detect::verdict::{EPISODE_IDLE_THRESHOLD, Verdict};
 use inventory::posture;
 use sensors::{
-    ConfigLeafEvent, FileEvent, NetEvent, NetEventType, ProcessEvent, ProcessEventType,
-    SecretClass, SecretReadEvent, SensorConfig, SensorFile, SensorNet, SensorProcess,
-    SensorSecrets,
+    ConfigLeafEvent, CredentialValue, FileEvent, NetEvent, NetEventType, ProcessEvent,
+    ProcessEventType, SecretClass, SecretReadEvent, SensorConfig, SensorFile, SensorNet,
+    SensorProcess, SensorSecrets,
 };
 use serde_yaml::Value;
 use time::OffsetDateTime;
@@ -338,6 +338,8 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     // and again when the earliest surviving row or incident falls due.
     let retention = retention_windows(&settings.storage.retention);
     let mut next_prune = prune_retention(&store, &retention);
+    // T-243: the one-time scrub of rows a `T-210`–`T-241` build wrote with a token in them.
+    scrub_credential_rows(&store);
     // T-194: one cord, shared by the sink gate, `status.get` and the API that flips it. It starts
     // cut when the flag or `alerts.no_egress` says so.
     let api_state = ApiState::default();
@@ -2743,6 +2745,11 @@ fn secret_read_event(read: &SecretReadEvent, home: &Path) -> Event {
 }
 
 /// One leaf as a `config.change` event.
+///
+/// A settings leaf carries §1.1's `delta[{key, old, new}]` and the flat `new_value` the shipped
+/// rules resolve. A leaf of the two credential files carries §1.1.1's reduced shape instead: the
+/// key, `changed: true`, and an endpoint's `origin` or a credential's `vendor_shaped` — never the
+/// value, which the sensor dropped before this row existed (T-243).
 fn config_event(leaf: &ConfigLeafEvent) -> Event {
     let mut event = Event::new(
         EventKind::ConfigChange,
@@ -2755,6 +2762,41 @@ fn config_event(leaf: &ConfigLeafEvent) -> Event {
     event
         .set_extra("file", serde_json::json!(display_path(&leaf.path)))
         .expect("file is not an envelope key");
+    if let Some(credential) = &leaf.credential {
+        // §1.1.1: no `old`, no `new`, no `new_value` — only what a rule may compare.
+        let entry = match credential {
+            CredentialValue::Origin(origin) => {
+                serde_json::json!({ "key": leaf.key, "origin": origin })
+            }
+            CredentialValue::VendorShaped(shaped) => {
+                serde_json::json!({ "key": leaf.key, "vendor_shaped": shaped })
+            }
+            CredentialValue::Removed => serde_json::json!({ "key": leaf.key }),
+        };
+        event
+            .set_extra("delta", serde_json::json!([entry]))
+            .expect("delta is not an envelope key");
+        event
+            .set_extra("keys", serde_json::json!([leaf.key]))
+            .expect("keys is not an envelope key");
+        event
+            .set_extra("changed", serde_json::json!(true))
+            .expect("changed is not an envelope key");
+        match credential {
+            CredentialValue::Origin(origin) => {
+                event
+                    .set_extra("origin", serde_json::json!(origin))
+                    .expect("origin is not an envelope key");
+            }
+            CredentialValue::VendorShaped(shaped) => {
+                event
+                    .set_extra("vendor_shaped", serde_json::json!(shaped))
+                    .expect("vendor_shaped is not an envelope key");
+            }
+            CredentialValue::Removed => {}
+        }
+        return event;
+    }
     event
         .set_extra(
             "delta",
@@ -2772,6 +2814,61 @@ fn config_event(leaf: &ConfigLeafEvent) -> Event {
         .set_extra("new_value", leaf_value(&leaf.new))
         .expect("new_value is not an envelope key");
     event
+}
+
+/// T-243: a token a `T-210`–`T-241` build stored in `config.change` leaves the store once.
+///
+/// Those builds diffed the two credential files like any settings file, so their rows carry
+/// `old`/`new`/`new_value` with the token in them. The rows are deleted (a rewrite would break
+/// the chain) and each id is recorded the way a retention eviction is, so `verify()` reads a trim
+/// and not tampering. Returns how many rows went.
+fn scrub_credential_rows(store: &Store) -> usize {
+    let Ok(rows) = store.read_all() else {
+        return 0;
+    };
+    let ids: Vec<String> = rows
+        .iter()
+        .filter(|event| event.kind == EventKind::ConfigChange && carried_a_credential_value(event))
+        .filter_map(|event| event.id.as_ref().map(|id| id.as_str().to_string()))
+        .collect();
+    if ids.is_empty() {
+        return 0;
+    }
+    match store.scrub_events(&ids) {
+        Ok(removed) => {
+            log_info!("scrubbed {removed} credential rows an earlier build stored");
+            removed
+        }
+        Err(error) => {
+            log_warn!("the credential scrub did not run: {error}");
+            0
+        }
+    }
+}
+
+/// Whether a `config.change` row still holds a value from one of the two credential files.
+fn carried_a_credential_value(event: &Event) -> bool {
+    let Some(file) = event.extras.get("file").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    if ![".claude/.credentials.json", ".codex/auth.json"]
+        .iter()
+        .any(|tail| file.ends_with(tail))
+    {
+        return false;
+    }
+    if event.extras.contains_key("new_value") {
+        return true;
+    }
+    event
+        .extras
+        .get("delta")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|delta| {
+            delta
+                .iter()
+                .any(|leaf| leaf.get("old").is_some() || leaf.get("new").is_some())
+        })
 }
 
 /// A rendered leaf value as the JSON value a rule compares: `"host"` loses its quotes, `8080`
