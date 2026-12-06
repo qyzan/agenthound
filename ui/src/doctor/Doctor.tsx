@@ -118,14 +118,20 @@ export function Doctor({ backend = ipcDoctor, revision = 0 }: DoctorProps) {
                         onToggle={toggle}
                         lead={
                             <Pill tone={row.fidelity === "full" ? "ok" : row.fidelity === "none" ? "critical" : "warn"}>
-                                <span data-state={row.fidelity}>{describeRow(row)}</span>
+                                <span data-state={row.fidelity} title={describeRow(row)}>
+                                    {row.fidelity === "full"
+                                        ? t("doctor.status_full")
+                                        : row.fidelity === "none"
+                                          ? t("doctor.status_unavailable")
+                                          : t("doctor.status_limited")}
+                                </span>
                             </Pill>
                         }
                         title={row.capability.capability}
                         summary={row.reason ?? row.capability.sees}
                     >
                         <div className="ah-capability-meta">
-                            {row.capability.sensor} · {row.capability.mechanism}
+                            {describeRow(row)} · {row.capability.sensor} · {row.capability.mechanism}
                         </div>
                         <dl className="ah-capability-sees">
                             <div>
@@ -184,11 +190,11 @@ function CheckRow({ rowId, attr, open, warn, lead, title, summary, children, onT
                 aria-controls={`check-${rowId}`}
                 onClick={() => onToggle(rowId, !open)}
             >
-                <span className="ah-check-lead">{lead}</span>
                 <span className="ah-check-main">
                     <strong className="ah-check-title">{title}</strong>
                     <span className="ah-check-summary">{summary}</span>
                 </span>
+                <span className="ah-check-lead">{lead}</span>
                 <span className="ah-check-chevron" aria-hidden="true" data-open={open}>
                     ›
                 </span>

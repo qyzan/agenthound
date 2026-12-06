@@ -26,7 +26,8 @@
 }
 
 .ah-check-row {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 8.5rem 1rem;
     align-items: center;
     gap: 0.9rem;
     width: 100%;
@@ -50,8 +51,8 @@
 }
 
 .ah-check-lead {
-    flex: none;
-    min-width: 12rem;
+    display: flex;
+    justify-content: flex-end;
 }
 
 .ah-check-main {
