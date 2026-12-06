@@ -3,7 +3,7 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.11 — fourth audit fixes · **Updated:** 2026-12-06 (fourth audit filed: `audit-2026-12-06-keempat.md`; `main` = **T-209** (`e325719`); T-210–T-241 wait for phases I + J; order = `freebuff-runbook-2.md`; board 182/212)
+**Milestone:** M6.11 — fourth audit fixes · **Updated:** 2026-12-06 (fourth audit filed: `audit-2026-12-06-keempat.md`; `main` = **T-209** (`e325719`); T-210–T-241 wait for phases I + J; order = `freebuff-runbook.md`; board 182/212)
 
 ## Now
 
@@ -13,7 +13,7 @@
 
 ## Next
 
-1. `freebuff-runbook-2.md` phases: I (T-246, T-242, T-243, T-244, T-245) → J (T-247, T-248, T-249, T-255) → K (T-250, T-251, T-252) → L (T-253, T-254) → M (T-256, T-257, T-241, T-258).
+1. `freebuff-runbook.md` phases: I (T-246, T-242, T-243, T-244, T-245) → J (T-247, T-248, T-249, T-255) → K (T-250, T-251, T-252) → L (T-253, T-254) → M (T-256, T-257, T-241, T-258).
 2. The user's decisions are in backlog.md's M6.11 intro (merge pages when D1/D2 or band-raising; WARM back-off; T-220/T-234 spec edits accepted except §6.1's transaction); do not reopen them.
 
 ## Blocked

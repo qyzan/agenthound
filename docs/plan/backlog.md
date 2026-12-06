@@ -398,7 +398,7 @@ severity band, and only findings of the same session merge; while an agent is op
 daemon backs off (250 ms only with an exec/connect in the last 30 s, else 2 s; WARM-quiet budget
 ≤ 1 wakeup/s and < 0.2 % CPU); T-220's `who = uid:<n>` and T-234's wrapper-minted session id are
 accepted, but §6.1's "row and audit event in one transaction" comes back (T-255). T-241 now waits on
-T-257. **Order is `freebuff-runbook-2.md`'s phases, not ID order.** "No agent on the host" means the
+T-257. **Order is `freebuff-runbook.md`'s phases, not ID order.** "No agent on the host" means the
 command runs under `scripts/no-agent.sh` (T-246).
 
 | ID | S | Dep | Deliverable | Read | Verify |
