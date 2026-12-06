@@ -114,7 +114,7 @@ a false-positive estimate — see [`docs/detection-spec.md`](docs/detection-spec
 - Optional: `tauri-cli` (`cargo install tauri-cli --version '^2' --locked`) for the installers
 
 ```bash
-git clone https://github.com/agenthound/agenthound.git
+git clone https://github.com/qyzan/agenthound.git
 cd agenthound
 ```
 

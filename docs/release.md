@@ -27,7 +27,7 @@ pkg), so the system packages come from the Tauri bundler, which also owns the Ap
 
 - **Everything**: `cosign sign-blob --bundle <file>.sigstore.json <file>`, keyless — the runner's
   OIDC identity is the signer, there is no private key in the repository. Verify with
-  `cosign verify-blob --bundle <file>.sigstore.json --certificate-identity-regexp '^https://github.com/agenthound/agenthound/' --certificate-oidc-issuer https://token.actions.githubusercontent.com <file>`.
+  `cosign verify-blob --bundle <file>.sigstore.json --certificate-identity-regexp '^https://github.com/qyzan/agenthound/' --certificate-oidc-issuer https://token.actions.githubusercontent.com <file>`.
 - **macOS**: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`,
   `APPLE_PASSWORD` (app-specific), `APPLE_TEAM_ID` — codesign plus `notarytool` on the `.dmg`.
 - **Windows**: install the certificate on the runner and set `bundle.windows.certificateThumbprint`
