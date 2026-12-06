@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-06 (T-240 done — `ui/src/i18n/id.ts` translates all 464 keys and `app.locale` switches the window live, English as fallback, a test counting what id lacks; Next = T-241; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 183/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-06 (T-241 **blocked** — the shipped shell has no hidden/tray state to measure, so the §7 budget stays unwritten; the release bundle's open window is 209.2 MB PSS, recorded for the follow-up; Next = ship the hide path; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 182/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-241 | The §7 window budget is the shipped bundle's real number: measure the built window with `scripts/measure-pss.sh` (not the spike harness), write ADR-0013 with the measured open/tray/closed PSS + 10 %, keep "closed = 0 MB" and the hidden-window freeze | S | todo |
+| T-241 | The §7 window budget is the shipped bundle's real number: measure the built window with `scripts/measure-pss.sh` (not the spike harness), write ADR-0013 with the measured open/tray/closed PSS + 10 %, keep "closed = 0 MB" and the hidden-window freeze | S | blocked |
 
 ## Next
 
@@ -17,6 +17,7 @@
 2. The user's decisions are in backlog.md's M6.10 intro (`main` = T-182, IDLE gating kept with T-186/T-187, unprivileged-first reads, preset = depth/permission profile); do not reopen them.
 
 ## Blocked
+- **T-241 (blocked, 2026-12-06):** §7 needs three measured window states and the shipped shell has two: `ui/src/main.rs` has no `CloseRequested`/`ExitRequested` handler and nothing hides the window, so closing it quits (Tauri's default), while `docs/desktop.md` §7 and ARCHITECTURE §11.7 promise *hidden window, tray alive ≤ 90 MB*. Measured instead: release bundle, fake home, no daemon → open **209.2 MB PSS** (209.0/209.2/209.2, 6 processes), closed = no process. Unblock: ship the hide path (`prevent_close` + `hide` + `prevent_exit`, quit on close when `app.tray = false`), then T-241 measures three states and ADR-0013 sets open ≈ 230 MB.
 - **T-188's idle assertion** needs a host with no agent running: a `claude` is up here, §6.4 keeps its session open (T-187), and the loop ticks at 250 ms — 21 wakes in the 5 s window against a budget of 1. The two other `runtime_wake_` tests pass; the number is not relaxed.
 
 - **T-159 (partial):** the idle budget is red — CPU 1.348 %, 20.1 wakeups/s, ~470 MB/h against §6.9's 0.1 % / 0.2 /s / 1 MB/h. Cause: the process sensor walks `/proc` every 1 s and stores a `proc.exec` per new pid (271 of 293 rows in 31 s), plus 250 ms net sampling and the 250 ms loop. Needs a card for §6.4's IDLE gating (no session → no process/network sampling). Thresholds were not relaxed. T-091's auth prerequisite and T-091b's Codex install both cleared.
@@ -29,8 +30,6 @@
 |---|---|---|
 | T-240 | `ui/src/i18n/id.ts` (464 keys) behind one `t`; `app.locale` switches the window live with English fallback, and a test counts any key id lacks | 2026-12-06 |
 | T-239 | every visible string of the window is `ui/src/i18n/en.ts` (458 keys) read through one `t(key)`; all 119 existing tests pass unedited, the new negative walks every `.tsx` | 2026-12-06 |
-| T-238 | 18 of the audit's 20 dead names deleted after a fresh grep each (`print_report`, `scan_cold`/`scan_refresh`/`scan_resume`, `take_refresh`, `prune_old_checkpoints`, `resolve_installs`, `scan_all`, `load_signature`, `from_families`, `mark_misconfigured`, `clear_delivery_incomplete`, `discover`, `validate_fixture`, `FixtureHarness`, `contains_mono`, `is_learn_mode`, `evidenceCount`); `load_report` and `lineage_len` kept, live code uses them | 2026-12-06 |
-| T-234 | `agenthound run -- <agent>` needs the daemon, records a `proxied` session, mirrors the exit status; `wrapper install` (after `--yes`) writes one delimited bash/zsh/fish block plus a PATH shim, `remove` restores the config byte for byte; `sessions.list` and Agents show `proxied`/`direct` | 2026-12-06 |
 
 ## Facts a resuming agent needs
 
