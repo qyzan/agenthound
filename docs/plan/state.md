@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-06 (T-235 done — `app.log_level` is the daemon's stderr threshold, moved by `settings.set` under a running loop as well as at start, and `app.autostart` writes or removes `$XDG_CONFIG_HOME/autostart/agenthound.desktop` from the shell; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 174/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-06 (T-236 done — a new open critical raises one toast through `tray/notify.ts`'s `dueNotifications`, one per incident, click opens it on the Timeline screen, and a high incident never toasts; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 175/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-236 | Desktop toasts (ARCHITECTURE §11.5): a new open **critical** incident raises one toast (click → the Incident screen), using `tray/notify.ts`'s `dueNotifications`, which nothing calls today; high/info never toast on the default preset | S | todo |
+| T-237 | `status.get.sensors` names each sensor once (today `sensor-file` twice, one per watched directory), and Home's coverage line follows | S | todo |
 
 ## Next
 
@@ -27,10 +27,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-236 | one toast per new open critical (`dueNotifications` called from the batch that re-reads the timeline, ids kept in a ref, first read is a baseline), clicking it opens the incident on the Timeline screen, *Dismiss* clears it; high never toasts | 2026-12-06 |
 | T-235 | `app.log_level` filters stderr (one atomic rank, `log_to`, every run-path line levelled; `warn` hides the new profile line) and `app.autostart` writes/removes the XDG login entry from the shell, applied after the daemon accepts the key | 2026-12-06 |
 | T-230 | depth profiles: `detect.preset` read at start into `ApiState`, Quiet = no net thread + no secret watcher, `apply_preset` follows a change in place, `Status::profile`/`sources` and a Doctor `profile` row name what the process holds; idle 4.5 wakeups/s for both Quiet and Balanced | 2026-12-05 |
 | T-229 | scope watched: `scope.extra` roots added to the secret watcher (`watch_extra`), project `.claude/settings.json`/`.codex/config.toml` added to the config sensor (`scope_config_files`), and a `scope` row in `doctor.report` naming any path that is not there | 2026-12-05 |
-| T-228 | per-sink privacy: the envelope takes `alerts.default_privacy` (core `Privacy` mapped at start onto `ApiState`), each sink's own `privacy` entry replaces it at delivery through `SinkSet::with_privacy`, and `SinkSet::new` is unchanged | 2026-12-05 |
 
 ## Facts a resuming agent needs
 

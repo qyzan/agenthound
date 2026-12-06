@@ -2,7 +2,7 @@
 // the daemon is not there. Every screen below the nav keeps its own honest error state, so a
 // daemon that answers `unknown method` shows as unavailable instead of as empty data.
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 import { Agents } from "../agents/Agents";
 import { Doctor } from "../doctor/Doctor";
@@ -37,6 +37,7 @@ import {
     type OpenIncident,
     type TrayFacts,
 } from "../tray/model";
+import { dueNotifications, type NotifiableIncident } from "../tray/notify";
 import { focusWindow, quitApp, setTrayState, subscribeTrayMenus } from "../tray/shell";
 import { ipcEvents, type EventStream } from "./stream";
 import {
@@ -94,6 +95,11 @@ export function App({
     const [snoozedUntil, setSnoozedUntil] = useState<number | null>(null);
     const [quitNotice, setQuitNotice] = useState<string | null>(null);
     const [incidents, setIncidents] = useState<OpenIncident[]>([]);
+    // §11.5: the one toast a new open critical earns, and the ids that already had theirs — kept
+    // across batches in a ref, because a toast is not state the next read may recompute.
+    const [toast, setToast] = useState<{ id: string; title: string } | null>(null);
+    const notified = useRef<string[]>([]);
+    const baseline = useRef(false);
     const [now, setNow] = useState(() => Date.now());
     // §8: when a call fails after the daemon was Live, the last data stays on screen but the
     // window says it is stale, with the time of the last good answer.
@@ -117,7 +123,7 @@ export function App({
     useEffect(() => {
         backend
             .timelineQuery()
-            .then(entries =>
+            .then(entries => {
                 setIncidents(
                     openIncidents(
                         entries.flatMap(entry =>
@@ -126,8 +132,44 @@ export function App({
                                 : [],
                         ),
                     ),
-                ),
-            )
+                );
+                // §11.5: a new open critical raises one toast, through `tray/notify.ts` so the
+                // rule has one home. High never toasts on the default preset, so only criticals
+                // enter the list. The first read is the baseline: an incident that was already
+                // open when the window opened is not news, and its badge is on screen.
+                const criticals: NotifiableIncident[] = entries.flatMap(entry =>
+                    entry.kind === "episode" &&
+                    entry.episode.severity === "critical" &&
+                    entry.episode.open === true
+                        ? [
+                              {
+                                  id: entry.episode.incident_id ?? entry.episode.id,
+                                  severity: "critical" as const,
+                                  // `open` already folds both: acknowledged and snoozed are closed.
+                                  acknowledged: false,
+                                  snoozedUntil: null,
+                              },
+                          ]
+                        : [],
+                );
+                const due = dueNotifications(criticals, {
+                    now: Date.now(),
+                    alreadyNotified: notified.current,
+                });
+                notified.current = [...notified.current, ...criticals.map(one => one.id)];
+                const first = baseline.current ? due[0] : undefined;
+                baseline.current = true;
+                if (!first) return;
+                const episode = entries.find(
+                    entry => entry.kind === "episode" && (entry.episode.incident_id ?? entry.episode.id) === first.id,
+                );
+                setToast({
+                    id: first.id,
+                    title:
+                        (episode?.kind === "episode" ? episode.episode.title : undefined) ??
+                        "A critical incident is open",
+                });
+            })
             // A timeline that cannot answer leaves the badge empty rather than inventing one.
             .catch(() => setIncidents([]));
     }, [backend, revision]);
@@ -385,6 +427,30 @@ export function App({
                     </div>
                 </div>
             </header>
+            {toast && (
+                <div className="ah-toast" data-testid="toast" role="status" aria-label="toast">
+                    <button
+                        type="button"
+                        className="ah-toast-open"
+                        onClick={() => {
+                            // A toast click opens the incident in the app, never a browser
+                            // (§11.5): the same place a deep link puts it.
+                            setScreen("timeline");
+                            setIncidentId(toast.id);
+                            setToast(null);
+                        }}
+                    >
+                        <strong>Critical</strong> {toast.title}
+                    </button>
+                    <Button
+                        variant="quiet"
+                        aria-label="Dismiss notification"
+                        onClick={() => setToast(null)}
+                    >
+                        Dismiss
+                    </Button>
+                </div>
+            )}
             <main className="ah-main">
                 {stale && (
                     <p role="alert" aria-label="daemon stale" className="ah-banner">
