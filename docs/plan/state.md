@@ -9,7 +9,7 @@
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-266 | (redo of T-250) ipc_* tests pass on any date: RFC 3339 seed derived from now | S | next |
+| T-267 | (redo of T-251) workspace tests deterministic on a host with an agent | S | next |
 
 ## Next
 
@@ -18,6 +18,7 @@
 3. M6.11 decisions still hold (backlog M6.11 intro); do not reopen them.
 
 ## Blocked
+- **T-266 (blocked):** the fixed seed date is not the cause; a row stored before the run never reaches detection (log 2026-12-06-2).
 - **T-204 (partial):** fanotify reader not built (T-275).
 - **T-173 (partial):** PSS over budget; superseded by T-274's shipped-bundle number.
 
