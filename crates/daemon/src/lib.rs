@@ -2766,43 +2766,68 @@ fn live_status(
     gaps: &[String],
     facts: &StatusFacts<'_>,
 ) -> Status {
-    let mut sensors = Vec::new();
-    let mut degraded = false;
-    for sensor in files {
-        if sensor.is_running() {
-            sensors.push("sensor-file".to_string());
-        } else {
-            sensors.push("sensor-file:stopped".to_string());
-            degraded = true;
-        }
-    }
-    if process.is_running() {
-        sensors.push("sensor-process".to_string());
-    } else {
-        sensors.push("sensor-process:stopped".to_string());
-        degraded = true;
-    }
-    if configs.is_running() {
-        sensors.push("sensor-config".to_string());
-    } else {
-        sensors.push("sensor-config:stopped".to_string());
-        degraded = true;
-    }
-    // T-230: Quiet runs no net thread, and that is the profile's choice rather than a sensor
-    // that died — so its absence is not a degraded run.
-    if facts.preset != Preset::Quiet {
-        if net.is_running() {
-            sensors.push("sensor-net".to_string());
-        } else {
-            sensors.push("sensor-net:stopped".to_string());
-            degraded = true;
-        }
-    }
+    // T-230: Quiet runs no net thread, and that is the profile's choice rather than a sensor that
+    // died — so its absence is not a degraded run.
+    let net = (facts.preset != Preset::Quiet).then_some(net);
+    let (sensors, degraded) = sensor_names(SensorStates::of(files, process, configs, net));
 
     let mut status = status_from(sensors, degraded, gaps, facts.posture, facts.open_incidents);
     status.profile = profile_name(facts.preset).to_string();
     status.sources = profile_sources(facts.preset, facts.capabilities);
     status
+}
+
+/// Which sensor kinds this run started, and whether each is still running (T-237). `None` means
+/// the kind was never started — the profile left it out, or there was nothing to watch — so the
+/// name is absent rather than `:stopped`.
+#[derive(Clone, Copy, Default)]
+struct SensorStates {
+    files: Option<bool>,
+    process: Option<bool>,
+    configs: Option<bool>,
+    net: Option<bool>,
+}
+
+impl SensorStates {
+    /// One aggregate per kind: `sensor-file` watches every configured directory, so two
+    /// directories are one sensor, running only when every one of them is.
+    fn of(
+        files: &[SensorFile],
+        process: &SensorProcess,
+        configs: &SensorConfig,
+        net: Option<&SensorNet>,
+    ) -> Self {
+        Self {
+            files: (!files.is_empty()).then(|| files.iter().all(SensorFile::is_running)),
+            process: Some(process.is_running()),
+            configs: Some(configs.is_running()),
+            net: net.map(SensorNet::is_running),
+        }
+    }
+}
+
+/// T-237: the names `status.get.sensors` carries — one per kind, however many directories it
+/// watches, and `…:stopped` for a kind that was started and is not running (which is also what
+/// marks the run degraded). `doctor.report` reads the marker, so the detail survives.
+fn sensor_names(states: SensorStates) -> (Vec<String>, bool) {
+    let mut names = Vec::new();
+    let mut degraded = false;
+    for (kind, state) in [
+        ("sensor-file", states.files),
+        ("sensor-process", states.process),
+        ("sensor-config", states.configs),
+        ("sensor-net", states.net),
+    ] {
+        match state {
+            None => {}
+            Some(true) => names.push(kind.to_string()),
+            Some(false) => {
+                names.push(format!("{kind}:stopped"));
+                degraded = true;
+            }
+        }
+    }
+    (names, degraded)
 }
 
 /// `detect.preset` as the word `status.get` and the configuration file both use (T-230).
@@ -4417,6 +4442,89 @@ mod tests {
     use super::*;
     use agenthound_core::ipc::Methods;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    /// T-237: two watched directories are one `sensor-file` — the array names each kind once, so
+    /// Home's coverage line does not read "sensor-file, sensor-file, …".
+    #[test]
+    fn status_sensors_two_watched_directories_are_one_sensor() {
+        let home = std::env::temp_dir().join(format!("ah-sensors-{}", std::process::id()));
+        let claude = home.join(".claude");
+        let codex = home.join(".codex");
+        std::fs::create_dir_all(&claude).expect("fake ~/.claude");
+        std::fs::create_dir_all(&codex).expect("fake ~/.codex");
+        std::fs::write(claude.join("settings.json"), b"{}").expect("a realistic home");
+        std::fs::write(codex.join("config.toml"), b"").expect("a realistic home");
+
+        let (file_tx, _file_rx) = mpsc::channel();
+        let mut files = vec![
+            SensorFile::new(claude.clone(), file_tx.clone()),
+            SensorFile::new(codex.clone(), file_tx),
+        ];
+        for sensor in &mut files {
+            sensor.start();
+        }
+        let (process_tx, _process_rx) = mpsc::channel();
+        let mut process = SensorProcess::new(process_tx);
+        process.start();
+        let (config_tx, _config_rx) = mpsc::channel();
+        let mut configs = SensorConfig::new(vec![claude.join("settings.json")], config_tx);
+        configs.start();
+        let (net_tx, _net_rx) = mpsc::channel();
+        let net = SensorNet::new(net_tx);
+        net.start();
+
+        let (names, degraded) =
+            sensor_names(SensorStates::of(&files, &process, &configs, Some(&net)));
+        assert!(!degraded, "every sensor is attached: {names:?}");
+        assert_eq!(
+            names.iter().filter(|name| *name == "sensor-file").count(),
+            1,
+            "two directories, one name: {names:?}"
+        );
+        assert_eq!(
+            names,
+            vec![
+                "sensor-file".to_string(),
+                "sensor-process".to_string(),
+                "sensor-config".to_string(),
+                "sensor-net".to_string(),
+            ],
+            "one name per kind, in a stable order"
+        );
+
+        net.stop();
+        configs.stop();
+        process.stop();
+        for sensor in &mut files {
+            sensor.stop();
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// T-237, the other way: a kind that did not start adds no live name — it is absent, so the
+    /// coverage line never claims a sensor the run does not have.
+    #[test]
+    fn status_sensors_a_sensor_that_did_not_start_adds_no_live_name() {
+        // Nothing watched: the file sensor never existed, so it is not named at all.
+        let (process_tx, _process_rx) = mpsc::channel();
+        let process = SensorProcess::new(process_tx);
+        let (config_tx, _config_rx) = mpsc::channel();
+        let configs = SensorConfig::new(Vec::new(), config_tx);
+        let (names, degraded) = sensor_names(SensorStates::of(&[], &process, &configs, None));
+        assert!(
+            !names.iter().any(|name| name.starts_with("sensor-file")),
+            "no directory, no sensor-file entry: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name == "sensor-net"),
+            "a profile that runs no net thread gets no net entry: {names:?}"
+        );
+        assert!(
+            names.iter().any(|name| name == "sensor-process:stopped"),
+            "a kind that was started and died keeps its marker: {names:?}"
+        );
+        assert!(degraded, "and the run says it is degraded");
+    }
 
     /// T-235: `app.log_level` is a threshold on what reaches stderr — read as the bytes a user
     /// would see, through the same function every daemon line goes through.

@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-06 (T-236 done — a new open critical raises one toast through `tray/notify.ts`'s `dueNotifications`, one per incident, click opens it on the Timeline screen, and a high incident never toasts; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 175/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-06 (T-237 done — `status.get.sensors` carries one name per sensor kind (`sensor-file` once however many directories), a `:stopped` marker once for a kind that died and nothing for one that never started; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 176/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-237 | `status.get.sensors` names each sensor once (today `sensor-file` twice, one per watched directory), and Home's coverage line follows | S | todo |
+| T-231 | **ADR card (docs only).** ADR-0011 rule bundles: what `rules.channel` stable/beta/pinned means, where bundles come from, the signature (offline key, §8 step 5), keep-last-good on a bad signature, and that the bundle fetch is the app's only network call | S | todo |
 
 ## Next
 
@@ -27,10 +27,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-237 | `status.get.sensors` built from one aggregate per kind (`SensorStates`/`sensor_names`), so two watched directories are one `sensor-file`; `:stopped` once for a dead kind, absent for one never started; Doctor's degraded rows and the wizard count unchanged | 2026-12-06 |
 | T-236 | one toast per new open critical (`dueNotifications` called from the batch that re-reads the timeline, ids kept in a ref, first read is a baseline), clicking it opens the incident on the Timeline screen, *Dismiss* clears it; high never toasts | 2026-12-06 |
 | T-235 | `app.log_level` filters stderr (one atomic rank, `log_to`, every run-path line levelled; `warn` hides the new profile line) and `app.autostart` writes/removes the XDG login entry from the shell, applied after the daemon accepts the key | 2026-12-06 |
 | T-230 | depth profiles: `detect.preset` read at start into `ApiState`, Quiet = no net thread + no secret watcher, `apply_preset` follows a change in place, `Status::profile`/`sources` and a Doctor `profile` row name what the process holds; idle 4.5 wakeups/s for both Quiet and Balanced | 2026-12-05 |
-| T-229 | scope watched: `scope.extra` roots added to the secret watcher (`watch_extra`), project `.claude/settings.json`/`.codex/config.toml` added to the config sensor (`scope_config_files`), and a `scope` row in `doctor.report` naming any path that is not there | 2026-12-05 |
 
 ## Facts a resuming agent needs
 
