@@ -436,7 +436,11 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     config_paths.extend(scope_config_files(&settings));
     config_paths.sort();
     config_paths.dedup();
+    // T-260: the daemon's own reads of a watched file (the baseline and each diff) are marked
+    // here, and the secret watcher below drops only an access inside that window.
+    let self_reads = sensors::sensor_file::SelfReads::default();
     let mut configs = SensorConfig::new(config_paths, config_tx);
+    configs.set_self_reads(self_reads.clone());
     // T-259: the endpoint keys and vendor marks come from AI-REL-002's rule, not a second list.
     let (endpoint_keys, vendor_marks) = detect::credential_relay_lists();
     configs.set_credential_rules(sensors::config_sensor::CredentialRules {
@@ -470,6 +474,7 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         .unwrap_or_else(std::env::temp_dir);
     let canaries = plant_canaries(&settings, &secret_home, &canary_base);
     let mut secrets = SensorSecrets::new(&secret_home, &settings.scope.projects, secret_tx);
+    secrets.set_self_reads(self_reads);
     // §3 `scope.extra`: the paths outside every project root the user added by hand.
     secrets.watch_extra(&settings.scope.extra);
     secrets.watch_decoys(

@@ -9,7 +9,7 @@
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-260 | (redo of T-245) the daemon's own credential reads are not reads | M | next |
+| T-261 | NEW-29: under the procfs poll a session's dwell counts from the agent's start time | M | next |
 
 ## Next
 
@@ -18,7 +18,6 @@
 3. M6.11 decisions still hold (backlog M6.11 intro); do not reopen them.
 
 ## Blocked
-- **NEW-15/NEW-16 (P0, still open):** a plain daemon start fires AI-CRED-002 critical; a Codex ChatGPT-login refresh fires AI-REL-002 critical — T-260, T-259.
 - **NEW-29:** under `scripts/no-agent.sh` (procfs poll) the session e2e tests are red since T-246; on this host they pass only because the host's `claude` keeps a session warm — T-261.
 - **T-204 (partial):** fanotify reader not built (T-275).
 - **T-173 (partial):** PSS over budget; superseded by T-274's shipped-bundle number.
@@ -26,10 +25,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-260 | the daemon's own credential reads (baseline, diff) are marked and dropped by the secret watcher for 250 ms; a stranger's read is still AI-CRED-002 | 2026-12-06 |
 | T-259 | AI-REL-002 as §3.2 says: family login shapes (Claude `sk-ant-oat/ort`, Codex ChatGPT JWT by `iss` + its refresh token) are vendor-shaped; the marks come from the rule TOML; a family-shaped rotation in a warm session is silent; one write is one finding | 2026-12-06 |
 | T-243 | the config sensor reduces a credential file's leaf to `origin`/`vendor_shaped` before any row exists, so `events.db`, `timeline.query`, `incident.get` and `export.bundle` carry the key + *changed* only; rows T-210–T-241 wrote are scrubbed once at start and replay as a trim (`scrub_events`) | 2026-12-06 |
 | T-242 | detection-spec §1.1.1 gives the two credential files a value-free `config.change` (`keys`, `changed`, `delta[].origin`/`vendor_shaped`, never `old`/`new`/`new_value`); §3.2 defines vendor-shaped and says a family's own in-session rotation is silent and one write is one finding; alerting §6 says no credential value reaches store/timeline/`incident.get`/export and the old rows are scrubbed once as a trim | 2026-12-06 |
-| T-246 | `scripts/no-agent.sh` runs a command in a fresh user + PID namespace with `net_admin`/`sys_admin` dropped, exits 2 with the reason instead of falling back; `xtask check` runs `runtime_wake_` and `idle_budget --release` through it, closing T-185/T-188 (idle 0.149 wakeups/s, 0.000 % CPU, 9.6 MB, 0 MB/h; wake 3/3) | 2026-12-06 |
 
 ## Facts a resuming agent needs
 

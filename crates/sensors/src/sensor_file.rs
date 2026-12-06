@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -434,6 +434,46 @@ pub struct SecretReadEvent {
     pub detected_at: Instant,
 }
 
+/// How long a daemon read stays explained: a mark older than this no longer covers an access.
+/// The access events of one `read_to_string` arrive within milliseconds of it, so 250 ms is far
+/// past them; a longer window would also hide a stranger's read that lands soon after start.
+pub const SELF_READ_WINDOW: Duration = Duration::from_millis(250);
+
+/// The daemon's own reads of watched paths (T-260). The config sensor marks a path immediately
+/// before it reads it; the secret watcher drops an access to a marked path only while the mark
+/// is inside `SELF_READ_WINDOW`. Nothing is suppressed for good: an access to the same path
+/// after the window, or to any unmarked path, is reported as before.
+#[derive(Clone, Debug, Default)]
+pub struct SelfReads {
+    marks: Arc<Mutex<HashMap<PathBuf, Instant>>>,
+}
+
+impl SelfReads {
+    /// Record that the daemon is about to read `path` now.
+    pub fn mark(&self, path: &Path) {
+        self.mark_at(path, Instant::now());
+    }
+
+    fn mark_at(&self, path: &Path, at: Instant) {
+        let Ok(mut marks) = self.marks.lock() else {
+            return;
+        };
+        // Expired marks cover nothing, so they go before the new one is stored.
+        marks.retain(|_, when| at.saturating_duration_since(*when) <= SELF_READ_WINDOW);
+        marks.insert(path.to_path_buf(), at);
+    }
+
+    /// True when `path` was marked within `SELF_READ_WINDOW` before `now`.
+    pub fn covers(&self, path: &Path, now: Instant) -> bool {
+        let Ok(marks) = self.marks.lock() else {
+            return false;
+        };
+        marks
+            .get(path)
+            .is_some_and(|at| now.saturating_duration_since(*at) <= SELF_READ_WINDOW)
+    }
+}
+
 /// One watched root and the class its files carry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RootKind {
@@ -467,6 +507,8 @@ pub struct SensorSecrets {
     notify: Option<mpsc::Sender<()>>,
     tid: Arc<AtomicI32>,
     interval_ms: u64,
+    /// T-260: the daemon's own reads, which the config sensor marks before it reads a path.
+    self_reads: Option<SelfReads>,
 }
 
 impl SensorSecrets {
@@ -523,7 +565,13 @@ impl SensorSecrets {
             tid: Arc::new(AtomicI32::new(0)),
             // A `cat` is one open and one read; the second lands inside this window.
             interval_ms: 1_000,
+            self_reads: None,
         }
+    }
+
+    /// Drop the accesses the daemon caused itself (T-260). Set before `start`.
+    pub fn set_self_reads(&mut self, self_reads: SelfReads) {
+        self.self_reads = Some(self_reads);
     }
 
     /// Watch the decoy files the canary sensor planted (T-213). They are ordinary files an
@@ -572,6 +620,7 @@ impl SensorSecrets {
         let notify = self.notify.clone();
         let tid = Arc::clone(&self.tid);
         let interval_ms = self.interval_ms;
+        let self_reads = self.self_reads.clone();
         let (events_tx, events_rx) = mpsc::channel::<PathBuf>();
         self.wake = Some(events_tx.clone());
 
@@ -627,6 +676,13 @@ impl SensorSecrets {
                     continue;
                 };
                 let now = Instant::now();
+                // T-260: a read the daemon made of this path a moment ago is not a stranger's.
+                if self_reads
+                    .as_ref()
+                    .is_some_and(|marks| marks.covers(&path, now))
+                {
+                    continue;
+                }
                 if let Some(last) = reported.get(&path)
                     && now.duration_since(*last) < Duration::from_millis(interval_ms)
                 {
@@ -706,4 +762,38 @@ fn class_of(roots: &[SecretRoot], path: &Path) -> Option<&'static str> {
             RootKind::EnvDir => false,
         })
         .map(|root| root.class)
+}
+
+#[cfg(test)]
+mod self_read_tests {
+    use super::*;
+
+    #[test]
+    fn self_read_window_drops_a_marked_path_only_inside_the_window() {
+        let marks = SelfReads::default();
+        let mine = Path::new("/home/fake/.claude/.credentials.json");
+        let other = Path::new("/home/fake/.codex/auth.json");
+        let mark = Instant::now();
+        marks.mark_at(mine, mark);
+
+        // Inside the window: the daemon's own read is not a stranger's.
+        assert!(marks.covers(mine, mark));
+        assert!(marks.covers(mine, mark + SELF_READ_WINDOW));
+        // After the window: the same path is reported again, and never suppressed for good.
+        assert!(!marks.covers(mine, mark + SELF_READ_WINDOW + Duration::from_millis(1)));
+        // An unmarked path is always reported.
+        assert!(!marks.covers(other, mark));
+    }
+
+    #[test]
+    fn self_read_window_expired_marks_do_not_outlive_a_new_mark() {
+        let marks = SelfReads::default();
+        let old = Path::new("/home/fake/.netrc");
+        let new = Path::new("/home/fake/.npmrc");
+        let t0 = Instant::now();
+        marks.mark_at(old, t0);
+        marks.mark_at(new, t0 + SELF_READ_WINDOW + Duration::from_secs(1));
+        assert!(!marks.covers(old, t0 + SELF_READ_WINDOW + Duration::from_secs(1)));
+        assert!(marks.covers(new, t0 + SELF_READ_WINDOW + Duration::from_secs(1)));
+    }
 }

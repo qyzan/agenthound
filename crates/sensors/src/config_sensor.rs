@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
+use crate::sensor_file::SelfReads;
+
 /// A config change event from the sensor-config module.
 #[derive(Clone, Debug)]
 pub struct ConfigChangeEvent {
@@ -379,6 +381,9 @@ pub struct SensorConfig {
     /// The sensor thread's tid, recorded inside the thread: the quiet test reads its context
     /// switches from `/proc/self/task/<tid>/status` (T-184).
     tid: Arc<AtomicI32>,
+    /// T-260: marked before each read this sensor makes, so the secret watcher can tell the
+    /// daemon's own read of a credential file from a stranger's.
+    self_reads: Option<SelfReads>,
 }
 
 impl SensorConfig {
@@ -391,12 +396,19 @@ impl SensorConfig {
             wake: None,
             notify: None,
             tid: Arc::new(AtomicI32::new(0)),
+            self_reads: None,
         }
+    }
+
+    /// Mark the daemon's own reads of watched paths (T-260). Set before `start`.
+    pub fn set_self_reads(&mut self, self_reads: SelfReads) {
+        self.self_reads = Some(self_reads);
     }
 
     pub fn start(&mut self) {
         self.running.store(true, Ordering::SeqCst);
         let files = self.files.clone();
+        let self_reads = self.self_reads.clone();
         let tx = self.tx.clone();
         let running = Arc::clone(&self.running);
         // Created out here so `stop` holds a sender and can wake the blocked thread.
@@ -438,6 +450,10 @@ impl SensorConfig {
             let mut last: BTreeMap<PathBuf, String> = files
                 .iter()
                 .filter_map(|path| {
+                    // T-260: the baseline read is the daemon's own, so it is marked first.
+                    if let Some(marks) = &self_reads {
+                        marks.mark(path);
+                    }
                     std::fs::read_to_string(path)
                         .ok()
                         .map(|text| (path.clone(), text))
@@ -509,6 +525,10 @@ impl SensorConfig {
                     pending.remove(&path);
                     // A file that vanished reports nothing: a removal is not a leaf change we can
                     // name, and a recreated file is compared against its last text.
+                    // T-260: the diff read is the daemon's own, so it is marked first.
+                    if let Some(marks) = &self_reads {
+                        marks.mark(&path);
+                    }
                     let Ok(text) = std::fs::read_to_string(&path) else {
                         continue;
                     };

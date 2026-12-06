@@ -2591,3 +2591,110 @@ fn e2e_secret_value_rows_from_an_earlier_build_are_scrubbed_at_start() {
         "the row the earlier build wrote is gone"
     );
 }
+
+/// The home a machine with both agents' logins on disk has before the daemon starts (NEW-15).
+fn realistic_logins_home(home: &Path) {
+    credentials_home(home);
+    fs::create_dir_all(home.join(".codex")).expect("create the codex home");
+    fs::write(
+        home.join(".codex/auth.json"),
+        "{\n  \"auth_mode\": \"chatgpt\",\n  \"tokens\": {\n    \"access_token\": \"fake-codex-access\",\n    \"refresh_token\": \"fake-codex-refresh\"\n  }\n}\n",
+    )
+    .expect("write the fake codex login");
+}
+
+/// Wait for a bounded daemon run to end. `Daemon`'s drop kills only the `unshare` wrapper, so a
+/// run that is still up would watch the next start's writes to the login and report them.
+fn finish_run(daemon: &mut Daemon) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !matches!(daemon.child.try_wait(), Ok(Some(_))) {
+        assert!(Instant::now() < deadline, "the bounded run never ended");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A token refresh the way a CLI writes one: a staged file renamed over the login.
+fn refresh_credentials(home: &Path, token: &str) {
+    let staged = home.join(".claude/.credentials.json.tmp");
+    fs::write(
+        &staged,
+        format!("{{\n  \"claudeAiOauth\": {{\n    \"accessToken\": \"{token}\"\n  }}\n}}\n"),
+    )
+    .expect("stage the refreshed login");
+    fs::rename(&staged, home.join(".claude/.credentials.json"))
+        .expect("rename the refreshed login over the old one");
+}
+
+/// Positive (T-260): the daemon's own reads of the two logins, on each start and on a token
+/// refresh, are not a stranger's read. Five starts on one realistic home, and a refresh while
+/// the last one runs, leave the alert file without a line; the refresh's diff read is checked
+/// to have happened, so the silence is a working watcher and not a blind one.
+#[test]
+fn e2e_cred_daemon_own_reads_on_start_and_refresh_are_not_alerts() {
+    let dir = temp_dir("cred-daemon-silent");
+    let prefix = &["unshare", "-r", "-p", "-f", "--mount-proc"];
+    for _ in 0..4 {
+        let mut daemon = Daemon::start_with_prefix(prefix, &dir, 3_000, realistic_logins_home);
+        finish_run(&mut daemon);
+    }
+
+    let daemon = Daemon::start_with_prefix(prefix, &dir, 15_000, realistic_logins_home);
+    std::thread::sleep(Duration::from_secs(2));
+    refresh_credentials(&daemon.home, "sk-ant-oat01-fake1111");
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while credential_changes(&dir) == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the refresh never reached the config sensor: {:?}",
+            daemon.alerts()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(
+        cred_lines(&daemon).is_empty(),
+        "the daemon's own reads became a credential alert: {:?}",
+        daemon.alerts()
+    );
+}
+
+/// Negative (T-260): the same realistic home, and a stranger reads the login 10 s after start
+/// with no agent running. The daemon's own reads changed nothing, so the one read is exactly one
+/// AI-CRED-002.
+#[test]
+fn e2e_cred_daemon_stranger_read_after_start_is_one_alert() {
+    let dir = temp_dir("cred-daemon-stranger");
+    let daemon = Daemon::start_with_prefix(
+        &["unshare", "-r", "-p", "-f", "--mount-proc"],
+        &dir,
+        20_000,
+        realistic_logins_home,
+    );
+    std::thread::sleep(Duration::from_secs(10));
+    let status = Command::new("cat")
+        .arg(daemon.home.join(".claude/.credentials.json"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("read the login as a stranger");
+    assert!(status.success(), "the stranger's read failed: {status:?}");
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while cred_lines(&daemon).is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "no AI-CRED-002 reached {}: {:?}",
+            daemon.alert_path.display(),
+            daemon.alerts()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(
+        cred_lines(&daemon).len(),
+        1,
+        "one stranger's read is one alert: {:?}",
+        cred_lines(&daemon)
+    );
+}
