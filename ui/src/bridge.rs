@@ -197,13 +197,15 @@ pub fn request_with_args(method: &str, args: Value) -> Result<Value, ClientError
     DaemonClient::new(socket_path()).request_with_args(method, args)
 }
 
+/// Every test that points `$XDG_CONFIG_HOME` at a fake home holds this, across modules: the
+/// autostart test here and the live-daemon tests in `ipc_client` change the same variable, so one
+/// lock per module let them race (T-267).
+#[cfg(test)]
+pub(crate) static CONFIG_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `apply_autostart` reads `$XDG_CONFIG_HOME`, so the tests that point it at a fake home take
-    /// turns.
-    static AUTOSTART_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// §8's *Start monitoring* has to find the daemon without a PATH lookup when the app ships it
     /// beside the shell: that is the only location the bundle guarantees.
@@ -224,7 +226,7 @@ mod tests {
     /// entry away again — read from the fake `$XDG_CONFIG_HOME` the test points the shell at.
     #[test]
     fn autostart_on_writes_the_entry_and_off_removes_it() {
-        let _guard = AUTOSTART_ENV_LOCK
+        let _guard = CONFIG_ENV_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let home = std::env::temp_dir().join(format!(
@@ -236,7 +238,7 @@ mod tests {
                 .unwrap_or(0)
         ));
         std::fs::create_dir_all(&home).expect("fake home");
-        // SAFETY: `AUTOSTART_ENV_LOCK` keeps the environment-changing tests apart, and both save
+        // SAFETY: `CONFIG_ENV_LOCK` keeps the environment-changing tests apart, and both save
         // the previous value and put it back before they let go of the lock.
         let saved = std::env::var_os("XDG_CONFIG_HOME");
         unsafe { std::env::set_var("XDG_CONFIG_HOME", &home) };

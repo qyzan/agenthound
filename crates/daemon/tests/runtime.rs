@@ -1792,6 +1792,39 @@ fn runtime_preset_an_unknown_preset_is_refused() {
 /// in five seconds.
 #[test]
 fn runtime_wake_an_idle_loop_with_nothing_due_stays_asleep() {
+    // The loop runs on this process's own threads, so the host's agent would be visible to it.
+    // Run this one test again in a PID namespace where no agent is visible, the way the e2e
+    // harness does; the child sets the variable and runs the body below.
+    if std::env::var_os("AGENTHOUND_TEST_NO_AGENT").is_none() {
+        let probe = std::process::Command::new("unshare")
+            .args(["-r", "true"])
+            .status();
+        assert!(
+            matches!(probe, Ok(status) if status.success()),
+            "unshare -r does not work on this machine, so the idle budget cannot be measured \
+             without a PID namespace with no agent in it"
+        );
+        let exe = std::env::current_exe().expect("the test binary path");
+        let status = std::process::Command::new("unshare")
+            .args(["-r", "-p", "-f", "--mount-proc", "setpriv"])
+            .args(["--bounding-set", "-net_admin,-sys_admin", "--"])
+            .arg(&exe)
+            .args([
+                "--exact",
+                "runtime_wake_an_idle_loop_with_nothing_due_stays_asleep",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("AGENTHOUND_TEST_NO_AGENT", "1")
+            .status()
+            .expect("run the test under unshare");
+        assert!(
+            status.success(),
+            "the idle loop test failed inside its PID namespace: {status}"
+        );
+        return;
+    }
+
     let dir = temp_dir("loop-idle");
     let home = dir.join("home");
     fs::create_dir_all(home.join(".claude")).unwrap();

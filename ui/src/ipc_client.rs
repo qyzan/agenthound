@@ -156,12 +156,13 @@ mod tests {
         std::env::temp_dir().join(format!("ah-ui-{}-{name}.sock", std::process::id()))
     }
 
-    /// The two live-daemon tests below change process-wide environment (socket, config home),
-    /// so they run one at a time and restore what they found.
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
+    /// The live-daemon tests below change process-wide environment (socket, config home), so
+    /// they run one at a time and restore what they found. The config home lock is shared with
+    /// the bridge's autostart test, which changes the same variable.
     fn lock_env() -> std::sync::MutexGuard<'static, ()> {
-        ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+        crate::bridge::CONFIG_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
     }
 
     /// The config sensor's baseline for the fake home's `~/.claude/settings.json`: no telemetry key.
@@ -304,7 +305,7 @@ mod tests {
         // `settings.set`/`settings.reset` write the config document: keep them off the real one.
         let _env = lock_env();
         let previous = std::env::var_os("XDG_CONFIG_HOME");
-        // SAFETY: `ENV_LOCK` keeps the two environment-changing tests apart, and the value is
+        // SAFETY: `lock_env` keeps the environment-changing tests apart, and the value is
         // restored before this one returns.
         unsafe { std::env::set_var("XDG_CONFIG_HOME", &config_dir) };
 
@@ -461,7 +462,7 @@ mod tests {
         let previous_socket = std::env::var_os("AGENTHOUNDD_SOCKET");
         let previous_config = std::env::var_os("XDG_CONFIG_HOME");
         let socket = dir.join("daemon.sock");
-        // SAFETY: `ENV_LOCK` serialises this with the other environment-changing test, and both
+        // SAFETY: `lock_env` serialises this with the other environment-changing test, and both
         // values are restored before returning.
         unsafe {
             std::env::set_var("AGENTHOUNDD_SOCKET", &socket);

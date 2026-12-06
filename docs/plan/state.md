@@ -24,7 +24,7 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
-| T-267 | partial: A fixed (inv_001 and inv_003 shadow share UPLOAD_TESTS; the +15 was a host-wide npm pkg.install in the window, not dst_first_seen); B in-process, C fails under no-agent.sh | 2026-12-06 |
+| T-267 | workspace tests are deterministic on a host with an agent: inv_001/inv_003 share the upload lock (a host-wide npm install added +15), the idle-loop wake test re-runs itself where no agent is visible, ui env tests share one lock; `runtime_egress_` under no-agent.sh is a filed finding | 2026-12-06 |
 | T-266 | ipc_* tests seed their telemetry change through the config sensor (baseline file, then the change), so both pass on any date; the stored-row seed never reached detection | 2026-12-06 |
 | T-265 | allowlist row and its allowlist.add event are written in one store transaction (§6.1 sentence restored); a forced event failure leaves neither | 2026-12-06 |
 | T-264 | exfil card: the episode and incident name the cited net.egress destination, bytes and agent; the rotate step names the read's path; the .env deny and the undo line appear only where they fit | 2026-12-06 |
