@@ -175,6 +175,13 @@ impl SensorProcess {
         let warm = self.warm.clone();
         let notify = self.notify.clone();
         let connector_source = self.connector_source;
+        // T-268: the poll seeds its lineage here, on the caller's thread, before `start` returns.
+        // A caller that reads the running processes next (the daemon's baseline) then sees a
+        // table that is either in the seed (baseline) or appears after it (an exec), never a
+        // process that falls between the two.
+        if !connector_source {
+            observe(&self.tracker, &self.tx, &read_proc_table());
+        }
 
         thread::spawn(move || {
             // T-268: the connector is opened only when the probe chose it. Inside a user
@@ -527,7 +534,23 @@ fn poll_is_the_source(connector_source: bool, connector_opened: bool) -> bool {
 
 #[cfg(test)]
 mod source_plan_tests {
-    use super::poll_is_the_source;
+    use super::*;
+
+    /// T-268: `start` returns with the poll already seeded, so a process running now is in the
+    /// lineage before the caller's next read.
+    #[test]
+    fn process_poll_is_seeded_before_start_returns() {
+        let (tx, _rx) = mpsc::channel();
+        let mut sensor = SensorProcess::new(tx);
+        sensor.set_connector_source(false);
+        assert_eq!(sensor.lineage_len(), 0);
+        sensor.start();
+        assert!(
+            sensor.lineage_len() > 0,
+            "the seed ran before start returned"
+        );
+        sensor.stop();
+    }
 
     #[test]
     fn process_source_plan_poll_when_the_probe_chose_the_poll() {

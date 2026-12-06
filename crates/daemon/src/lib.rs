@@ -426,15 +426,6 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         sensor.set_notify(wake_tx.clone());
         sensor.start();
     }
-    // T-204: probe once at start, so the run uses — and `doctor.report` says — the sources it
-    // actually holds. With `CAP_NET_ADMIN` the proc connector replaces the procfs walk.
-    let capabilities = sensors::Capabilities::probe();
-    api_state.set_capabilities(capabilities);
-    let mut process = SensorProcess::new(process_tx);
-    process
-        .set_connector_source(capabilities.sources().process == sensors::ProcessSource::Connector);
-    process.set_notify(wake_tx.clone());
-    process.start();
     // T-229: the home's settings files plus the agent config each watched root holds. Only files
     // that exist are watched (T-184: the config sensor reports writes, never reads).
     let mut config_paths = config.config_files.clone();
@@ -454,6 +445,15 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     });
     configs.set_notify(wake_tx.clone());
     configs.start();
+    // T-204: probe once at start, so the run uses — and `doctor.report` says — the sources it
+    // actually holds. With `CAP_NET_ADMIN` the proc connector replaces the procfs walk.
+    let capabilities = sensors::Capabilities::probe();
+    api_state.set_capabilities(capabilities);
+    let mut process = SensorProcess::new(process_tx);
+    process
+        .set_connector_source(capabilities.sources().process == sensors::ProcessSource::Connector);
+    process.set_notify(wake_tx.clone());
+    process.start();
     // T-230: §6.4's network sampling is scoped to the pids this run has seen execute; the sensor
     // starts with an empty set, so an idle run samples nothing. Quiet runs no net thread at all.
     let mut preset = settings.detect.preset;
@@ -514,7 +514,12 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     let agent_families = agent_families();
     let agent_binaries: HashSet<String> = agent_families.keys().cloned().collect();
     // T-187: an agent that was already running is past its dwell, not invisible.
-    note_baseline_agents(&mut session, &agent_binaries, &agent_families);
+    note_baseline_agents(
+        &mut session,
+        &mut session_pids,
+        &agent_binaries,
+        &agent_families,
+    );
     // An overrunning sample is a coverage gap, not a quiet success (ARCHITECTURE §6.4).
     let mut gaps: Vec<String> = Vec::new();
     // T-268: process.silent — how long the run has been warm, and how many process events the
@@ -982,6 +987,7 @@ fn agent_start_instant(
 /// were never recorded.
 fn note_baseline_agents(
     session: &mut Session,
+    session_pids: &mut Vec<u32>,
     agent_binaries: &HashSet<String>,
     agent_families: &BTreeMap<String, String>,
 ) {
@@ -989,6 +995,14 @@ fn note_baseline_agents(
     for info in sensors::read_proc_table() {
         if agent_binaries.contains(&info.comm) {
             session.note_agent(info.pid, now - WARM_DWELL);
+            // T-268: a baseline agent's tree is sampled like one that exec'd in this run. The
+            // sampler walks `session_pids`, so an agent it never lists has no egress row.
+            if agent_families.contains_key(&info.comm) && !session_pids.contains(&info.pid) {
+                if session_pids.len() >= NET_SESSION_MAX {
+                    session_pids.remove(0);
+                }
+                session_pids.push(info.pid);
+            }
             // ADR-0012 §2: a `direct` session row names its family, but this is a starting state,
             // not an exec: it must not make every descendant of the agent inherit a family that
             // no exec event ever established.
@@ -1743,7 +1757,7 @@ mod idle_gating_tests {
         // Let the agent fork its first child, so the baseline really contains both.
         std::thread::sleep(Duration::from_millis(300));
         let mut session = Session::default();
-        note_baseline_agents(&mut session, &agents, &BTreeMap::new());
+        note_baseline_agents(&mut session, &mut Vec::new(), &agents, &BTreeMap::new());
         assert!(
             session.is_warm(Instant::now()),
             "an agent that was already running opens the session at start"
@@ -2549,11 +2563,16 @@ fn egress_event(event: &NetEvent, session: &Session, store: &Store, now: i64) ->
         cmdline: Vec::new(),
         cwd: None,
         lineage: Vec::new(),
-        agent: session.family_of(event.pid).map(|family| ProcAgent {
-            family,
-            version: None,
-            surface: None,
-        }),
+        // T-268: the socket's own owner may be a baseline agent, whose family is its starting
+        // state. That is its own family, not a descendant's, so it names the row.
+        agent: session
+            .family_of(event.pid)
+            .or_else(|| session.starting_families.get(&event.pid).cloned())
+            .map(|family| ProcAgent {
+                family,
+                version: None,
+                surface: None,
+            }),
     });
     row.set_extra("dst", serde_json::json!(event.remote_addr.to_string()))
         .expect("dst is not an envelope key");
