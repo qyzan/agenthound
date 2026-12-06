@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-229 done — §3's scope is watched on both halves: `scope.extra` joins the `.env*` roots through `SensorSecrets::watch_extra`, a project's `.claude/settings.json`/`.codex/config.toml` feeds the config sensor, and `doctor.report` gained a `scope` row that names a missing root without stopping the loop; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 172/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-230 done — ADR-0014's profiles are live: Quiet starts no net sensor and no secret watcher, `settings.set` moves the running loop through `ApiState`, and `status.get`/Doctor name the profile and the sources the process actually holds (Strict says when it falls back); `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 173/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-230 | `detect.preset` selects the ADR-0010 profile at start and on change (Quiet / Balanced / Strict); `status.get` and Doctor show the active profile and which privileged sources are in use | M | todo |
+| T-235 | `app.log_level` filters the daemon's stderr (error/warn/info/debug) and `app.autostart` installs/removes the XDG autostart entry for the app (no new dependency: write the `.desktop` file) | S | todo |
 
 ## Next
 
@@ -27,10 +27,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-230 | depth profiles: `detect.preset` read at start into `ApiState`, Quiet = no net thread + no secret watcher, `apply_preset` follows a change in place, `Status::profile`/`sources` and a Doctor `profile` row name what the process holds; idle 4.5 wakeups/s for both Quiet and Balanced | 2026-12-05 |
 | T-229 | scope watched: `scope.extra` roots added to the secret watcher (`watch_extra`), project `.claude/settings.json`/`.codex/config.toml` added to the config sensor (`scope_config_files`), and a `scope` row in `doctor.report` naming any path that is not there | 2026-12-05 |
 | T-228 | per-sink privacy: the envelope takes `alerts.default_privacy` (core `Privacy` mapped at start onto `ApiState`), each sink's own `privacy` entry replaces it at delivery through `SinkSet::with_privacy`, and `SinkSet::new` is unchanged | 2026-12-05 |
 | T-196 | *Open in editor*: the shell opens `app.config_path` (`bridge::open_config` → `xdg-open`, absolute paths only), `ipcSettings.openConfig(path)` invokes `open_config`, and the window never sends the daemon method `config.open` | 2026-12-05 |
-| T-189 | Activity's config row: the episode carries `change {key, old, new}` from the sensor's `delta[0]`, an expanded config row draws the key and old → new on the diff's tokens (no more `read <id> → socket - → destination <id>`), an exfil row keeps its join, and the Incident screen's back button says *Back to Activity* | 2026-12-05 |
 
 ## Facts a resuming agent needs
 

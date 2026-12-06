@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use agenthound_core::ipc::{IpcConnection, Request, Response, Snooze, handle_request_with};
 
-use agenthound_core::settings::{Document, Privacy, Settings, Sink, config_path};
+use agenthound_core::settings::{Document, Preset, Privacy, Settings, Sink, config_path};
 use agenthound_core::{
     Event, EventKind, Fidelity, Incident, IpcServer, Proc, ProcAgent, Sensor, Status, Store,
     StoreError, Triage,
@@ -272,6 +272,9 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     // T-228: §6's floor, from the settings the user already wrote; a sink that chose a level of
     // its own overrides it at delivery.
     api_state.set_default_privacy(privacy_level(settings.alerts.default_privacy));
+    // T-230: the profile the loop starts with is the settings' one, and `settings.set` is what
+    // moves it from here; without this the loop would read its own default and undo the file.
+    api_state.set_preset(settings.detect.preset);
     let cut = api_state.no_egress_flag();
     let mut sinks: Vec<(Option<PrivacyLevel>, Box<dyn AlertSink>)> = Vec::new();
     let requested: Vec<String> = if config.sinks.is_empty() {
@@ -361,10 +364,14 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     let mut configs = SensorConfig::new(config_paths, config_tx);
     configs.set_notify(wake_tx.clone());
     configs.start();
-    // §6.4: network sampling is scoped to the pids this run has seen execute; the sensor starts
-    // with an empty set, so an idle run samples nothing.
+    // T-230: §6.4's network sampling is scoped to the pids this run has seen execute; the sensor
+    // starts with an empty set, so an idle run samples nothing. Quiet runs no net thread at all.
+    let mut preset = settings.detect.preset;
+    let mut net_live = preset != Preset::Quiet;
     let net = SensorNet::new(net_tx);
-    net.start();
+    if net_live {
+        net.start();
+    }
     // T-203: a separate watcher for the secret directories, because it wants the reads the
     // config watcher drops (T-184), and it never opens a file: the class comes from the path.
     let (secret_tx, secret_rx) = mpsc::channel();
@@ -392,7 +399,12 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
             .collect::<Vec<_>>(),
     );
     secrets.set_notify(wake_tx.clone());
-    secrets.start();
+    // T-230: Quiet keeps exactly the sources that need no watch beyond the config dirs, and the
+    // secret-dir read watcher is not one of them.
+    let mut secrets_live = preset != Preset::Quiet;
+    if secrets_live {
+        secrets.start();
+    }
     let mut session_pids: Vec<u32> = Vec::new();
     let mut session = Session::default();
     // T-186: `(pid, start time)` of every process this run stored an exec for, so an exit is a
@@ -458,6 +470,14 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
         }
     });
     loop {
+        // T-230: `detect.preset` is a ceiling this run applies without a restart (ADR-0014 rule
+        // 4). `settings.set` hands the change to `ApiState`, and the sensor set follows here.
+        let wanted = *api_state.preset();
+        if wanted != preset {
+            apply_preset(wanted, &net, &mut net_live, &mut secrets, &mut secrets_live);
+            preset = wanted;
+            eprintln!("agenthoundd: detect.preset is now {}", profile_name(preset));
+        }
         let mut tick_rows: Vec<Value> = Vec::new();
         appended += drain_files(&file_rx, &store, &mut tick_rows, ipc.as_ref())?;
         appended += drain_processes(
@@ -541,8 +561,12 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
                 &configs,
                 &net,
                 &gaps,
-                &posture,
-                api_state.open_count(api::unix_now()),
+                &StatusFacts {
+                    posture: &posture,
+                    open_incidents: api_state.open_count(api::unix_now()),
+                    preset,
+                    capabilities,
+                },
             );
             // T-194: the cord is a run-loop fact, not a sensor one.
             status.no_egress = api_state.no_egress();
@@ -2640,6 +2664,15 @@ fn record_stored(
     Ok(())
 }
 
+/// The run facts `status.get` answers from besides its sensors (T-230): the posture the last scan
+/// found, §2.1's open count, and the depth profile with the capabilities this process holds.
+struct StatusFacts<'a> {
+    posture: &'a str,
+    open_incidents: usize,
+    preset: Preset,
+    capabilities: sensors::Capabilities,
+}
+
 /// What `status.get` answers: the sensors this run started, and the gaps it knows about.
 ///
 /// `posture` is the worst agent from the last persisted scan, `"unknown"` before the first one
@@ -2650,8 +2683,7 @@ fn live_status(
     configs: &SensorConfig,
     net: &SensorNet,
     gaps: &[String],
-    posture: &str,
-    open_incidents: usize,
+    facts: &StatusFacts<'_>,
 ) -> Status {
     let mut sensors = Vec::new();
     let mut degraded = false;
@@ -2675,14 +2707,99 @@ fn live_status(
         sensors.push("sensor-config:stopped".to_string());
         degraded = true;
     }
-    if net.is_running() {
-        sensors.push("sensor-net".to_string());
-    } else {
-        sensors.push("sensor-net:stopped".to_string());
-        degraded = true;
+    // T-230: Quiet runs no net thread, and that is the profile's choice rather than a sensor
+    // that died — so its absence is not a degraded run.
+    if facts.preset != Preset::Quiet {
+        if net.is_running() {
+            sensors.push("sensor-net".to_string());
+        } else {
+            sensors.push("sensor-net:stopped".to_string());
+            degraded = true;
+        }
     }
 
-    status_from(sensors, degraded, gaps, posture, open_incidents)
+    let mut status = status_from(sensors, degraded, gaps, facts.posture, facts.open_incidents);
+    status.profile = profile_name(facts.preset).to_string();
+    status.sources = profile_sources(facts.preset, facts.capabilities);
+    status
+}
+
+/// `detect.preset` as the word `status.get` and the configuration file both use (T-230).
+pub(crate) fn profile_name(preset: Preset) -> &'static str {
+    match preset {
+        Preset::Quiet => "quiet",
+        Preset::Balanced => "balanced",
+        Preset::Strict => "strict",
+    }
+}
+
+/// T-230: the sources the selected profile actually uses on this process — what it holds, never
+/// what it asked for (ADR-0014 rule 1: a downgrade is reported, not silent).
+pub(crate) fn profile_sources(preset: Preset, capabilities: sensors::Capabilities) -> Vec<String> {
+    use sensors::ProcessSource;
+    let process = match (preset, capabilities.sources().process) {
+        (Preset::Strict, ProcessSource::Poll) => {
+            "process: procfs poll (CAP_NET_ADMIN not held; strict falls back)".to_string()
+        }
+        (_, ProcessSource::Connector) => "process: proc connector (CAP_NET_ADMIN)".to_string(),
+        _ => "process: procfs poll (unprivileged)".to_string(),
+    };
+    let mut sources = vec!["config: inotify, write-only".to_string(), process];
+    match preset {
+        Preset::Quiet => {}
+        Preset::Balanced => {
+            sources.push("secrets: inotify, reader: session".to_string());
+            sources.push("net: sock_diag, 250 ms inside a session".to_string());
+        }
+        Preset::Strict => {
+            if capabilities.sys_admin {
+                sources.push(
+                    "secrets: inotify, reader: session (fanotify is not built yet)".to_string(),
+                );
+            } else {
+                sources.push(
+                    "secrets: inotify, reader: session (CAP_SYS_ADMIN not held; strict falls back)"
+                        .to_string(),
+                );
+            }
+            if capabilities.net_admin {
+                sources.push("net: sock_diag, 100 ms while HOT".to_string());
+            } else {
+                sources.push(
+                    "net: sock_diag, 250 ms (CAP_NET_ADMIN not held; strict falls back)"
+                        .to_string(),
+                );
+            }
+        }
+    }
+    sources
+}
+
+/// T-230: start or stop the two sources a profile adds, in place. `SensorNet::start` is
+/// idempotent and `SensorSecrets` is guarded by the caller's flag, so a preset that changes twice
+/// leaves exactly one loop running per source.
+fn apply_preset(
+    wanted: Preset,
+    net: &SensorNet,
+    net_live: &mut bool,
+    secrets: &mut SensorSecrets,
+    secrets_live: &mut bool,
+) {
+    let deep = wanted != Preset::Quiet;
+    if deep && !*net_live {
+        net.start();
+        *net_live = true;
+    } else if !deep && *net_live {
+        net.stop();
+        *net_live = false;
+    }
+    if deep && !*secrets_live {
+        secrets.start();
+        *secrets_live = true;
+    } else if !deep && *secrets_live {
+        secrets.stop();
+        *secrets_live = false;
+    }
 }
 
 /// The answer `status.get` gets: started sensors, the gaps this run knows, §2.1's open incidents,
@@ -2703,6 +2820,9 @@ fn status_from(
         first_seen_since: None,
         learn: None,
         snoozes: Vec::new(),
+        // T-230: filled by `live_status`, which is the only caller that knows the profile.
+        profile: String::new(),
+        sources: Vec::new(),
     }
 }
 

@@ -109,6 +109,14 @@ pub struct Status {
     /// (T-222). Absent when nothing is muted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub snoozes: Vec<Snooze>,
+    /// `detect.preset` (T-230): `quiet`, `balanced` or `strict` — the depth profile this run
+    /// selected. Empty on an answer from a daemon that predates the field.
+    #[serde(default)]
+    pub profile: String,
+    /// The sources that profile actually uses (T-230), e.g. `process: procfs poll` — what the run
+    /// holds, never what it asked for. Absent when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
 }
 
 /// One §6 snooze in force (T-222): what is muted, why, and the unix second it lapses.

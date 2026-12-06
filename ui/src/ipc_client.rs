@@ -187,6 +187,8 @@ mod tests {
                 no_egress: false,
                 first_seen_since: None,
                 learn: Some("Learning (day 2 of 7)".into()),
+                profile: "balanced".into(),
+                sources: vec!["process: procfs poll".into()],
                 snoozes: vec![agenthound_core::ipc::Snooze {
                     scope: "rule".into(),
                     value: "AI-REL-001".into(),

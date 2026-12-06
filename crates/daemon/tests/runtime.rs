@@ -1300,17 +1300,18 @@ fn runtime_wake_a_sensor_notify_reaches_the_loop_within_50ms() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// T-229: `run()` loads its settings from the daemon's own `$XDG_CONFIG_HOME`, so a scope test
-/// gives a child daemon a fake home and a settings document of its own. Nothing here touches this
+/// A child daemon with its own fake home and settings document: `run()` loads them from
+/// `$XDG_CONFIG_HOME`, and giving it a process of its own keeps this process's environment — and
+/// therefore whatever test runs beside it — untouched. Nothing here touches this
 /// process's environment: a mutation would leak into whatever test runs beside it, and the secret
 /// watcher would then see a scope it was never given.
-struct ScopeDaemon {
+struct TestDaemon {
     child: std::process::Child,
     socket: PathBuf,
     store: PathBuf,
 }
 
-impl ScopeDaemon {
+impl TestDaemon {
     fn start(dir: &Path, settings: &str, run_ms: u64) -> Self {
         let cfg = dir.join("config");
         fs::create_dir_all(cfg.join("agenthound")).unwrap();
@@ -1331,6 +1332,27 @@ impl ScopeDaemon {
             child,
             socket,
             store: dir.join("data").join("agenthound").join("events.db"),
+        }
+    }
+
+    /// `status.get` on the socket the loop serves.
+    fn status(&self) -> serde_json::Value {
+        let token = agenthound_core::ipc::read_token(&self.socket);
+        let response = ask(&self.socket, &Request::new("status.get", token));
+        assert!(response.ok, "status.get failed: {response:?}");
+        response.result.expect("the status is an object")
+    }
+
+    /// One `settings.set`, as the window sends it.
+    fn set(&self, path: &str, value: serde_json::Value) -> Result<serde_json::Value, String> {
+        let token = agenthound_core::ipc::read_token(&self.socket);
+        let mut request = Request::new("settings.set", token);
+        request.args = Some(serde_json::json!({ "path": path, "value": value }));
+        let response = ask(&self.socket, &request);
+        if response.ok {
+            Ok(response.result.unwrap_or(serde_json::Value::Null))
+        } else {
+            Err(response.error.unwrap_or_else(|| "no reason given".into()))
         }
     }
 
@@ -1405,7 +1427,7 @@ fn runtime_scope_a_projects_env_read_in_a_session_is_a_file_read() {
     fs::create_dir_all(&shared).unwrap();
     fs::write(shared.join(".env"), "SHARED_TOKEN=fake\n").unwrap();
 
-    let mut daemon = ScopeDaemon::start(
+    let mut daemon = TestDaemon::start(
         &dir,
         &format!(
             "[scope]\nprojects = [\"{}\"]\nextra = [\"{}\"]\n",
@@ -1465,7 +1487,7 @@ fn runtime_scope_a_path_outside_the_scope_is_not_read() {
     fs::write(outside.join(".env"), "ELSEWHERE_TOKEN=fake\n").unwrap();
     let gone = dir.join("gone");
 
-    let mut daemon = ScopeDaemon::start(
+    let mut daemon = TestDaemon::start(
         &dir,
         &format!(
             "[scope]\nprojects = [\"{}\", \"{}\"]\n",
@@ -1532,7 +1554,7 @@ fn runtime_scope_a_projects_agent_config_write_is_a_config_change() {
     fs::create_dir_all(project_config.parent().unwrap()).unwrap();
     fs::write(&project_config, "{\n  \"model\": \"claude-sonnet\"\n}\n").unwrap();
 
-    let mut daemon = ScopeDaemon::start(
+    let mut daemon = TestDaemon::start(
         &dir,
         &format!("[scope]\nprojects = [\"{}\"]\n", project.display()),
         3_500,
@@ -1556,6 +1578,212 @@ fn runtime_scope_a_projects_agent_config_write_is_a_config_change() {
         "the row names the project's agent config: {path}"
     );
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// T-230, positive: Quiet keeps exactly the sources that need no privilege — no net thread and no
+/// secret-dir watcher — and `status.get` says so.
+#[test]
+fn runtime_preset_quiet_runs_no_net_or_secret_watcher() {
+    let dir = temp_dir("preset-quiet");
+    let home = scope_home(&dir);
+    let project = dir.join("acme");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join(".env"), "ACME_TOKEN=fake\n").unwrap();
+
+    let mut daemon = TestDaemon::start(
+        &dir,
+        &format!(
+            "[detect]\npreset = \"quiet\"\n\n[scope]\nprojects = [\"{}\"]\n",
+            project.display()
+        ),
+        9_000,
+    );
+
+    let status = daemon.status();
+    assert_eq!(status["profile"].as_str(), Some("quiet"));
+    let sensors: Vec<String> = status["sensors"]
+        .as_array()
+        .expect("sensors")
+        .iter()
+        .filter_map(|sensor| sensor.as_str().map(str::to_string))
+        .collect();
+    assert!(
+        !sensors
+            .iter()
+            .any(|sensor| sensor.starts_with("sensor-net")),
+        "Quiet starts no net sensor, not even a stopped one: {sensors:?}"
+    );
+    let sources: Vec<String> = status["sources"]
+        .as_array()
+        .expect("sources")
+        .iter()
+        .filter_map(|source| source.as_str().map(str::to_string))
+        .collect();
+    assert!(
+        !sources.iter().any(|source| source.starts_with("net:")),
+        "no net source in Quiet: {sources:?}"
+    );
+    assert!(
+        !sources.iter().any(|source| source.starts_with("secrets:")),
+        "no secret watcher in Quiet: {sources:?}"
+    );
+
+    // A session reads the project's `.env`; with no secret watcher there is no row for it.
+    let mut agent = keep_agent(&dir, &home);
+    for _ in 0..40 {
+        let _ = fs::read(project.join(".env"));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let rows = daemon.rows();
+    let _ = agent.kill();
+    let _ = agent.wait();
+    assert!(
+        !rows.iter().any(
+            |row| row.kind == EventKind::FileRead && row.class.as_deref() == Some("secret.env")
+        ),
+        "Quiet runs no secret watcher, so the read is not a row"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// T-230, positive: Balanced is the default profile, it reports the sources it uses, and a change
+/// of `detect.preset` reaches a running daemon without a restart (ADR-0014 rule 4).
+#[test]
+fn runtime_preset_balanced_reports_its_sources_and_follows_a_change() {
+    let dir = temp_dir("preset-balanced");
+    let _home = scope_home(&dir);
+    let mut daemon = TestDaemon::start(&dir, "[detect]\npreset = \"balanced\"\n", 6_000);
+
+    let status = daemon.status();
+    assert_eq!(status["profile"].as_str(), Some("balanced"));
+    let sensors: Vec<String> = status["sensors"]
+        .as_array()
+        .expect("sensors")
+        .iter()
+        .filter_map(|sensor| sensor.as_str().map(str::to_string))
+        .collect();
+    assert!(
+        sensors.iter().any(|sensor| sensor == "sensor-net"),
+        "Balanced samples session sockets: {sensors:?}"
+    );
+    let sources: Vec<String> = status["sources"]
+        .as_array()
+        .expect("sources")
+        .iter()
+        .filter_map(|source| source.as_str().map(str::to_string))
+        .collect();
+    assert!(
+        sources.iter().any(|source| source.starts_with("net:")),
+        "Balanced names its net source: {sources:?}"
+    );
+    assert!(
+        sources.iter().any(|source| source.starts_with("secrets:")),
+        "Balanced names its secret source: {sources:?}"
+    );
+
+    daemon
+        .set("detect.preset", serde_json::json!("quiet"))
+        .expect("settings.set to quiet");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let status = daemon.status();
+        let profile = status["profile"].as_str().unwrap_or("").to_string();
+        let sensors: Vec<String> = status["sensors"]
+            .as_array()
+            .expect("sensors")
+            .iter()
+            .filter_map(|sensor| sensor.as_str().map(str::to_string))
+            .collect();
+        if profile == "quiet"
+            && !sensors
+                .iter()
+                .any(|sensor| sensor.starts_with("sensor-net"))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the running loop did not follow the preset: {status}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let _ = daemon.child.wait();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// T-230, positive: Strict uses what the process already has and says which source it fell back to
+/// when a capability is missing (ADR-0014 rule 1: the downgrade is reported, never silent).
+#[test]
+fn runtime_preset_strict_without_privilege_falls_back_and_says_so() {
+    let dir = temp_dir("preset-strict");
+    let _home = scope_home(&dir);
+    let mut daemon = TestDaemon::start(&dir, "[detect]\npreset = \"strict\"\n", 4_000);
+
+    let status = daemon.status();
+    assert_eq!(status["profile"].as_str(), Some("strict"));
+    let sources: Vec<String> = status["sources"]
+        .as_array()
+        .expect("sources")
+        .iter()
+        .filter_map(|source| source.as_str().map(str::to_string))
+        .collect();
+    let capabilities = sensors::Capabilities::probe();
+    if capabilities.net_admin {
+        assert!(
+            sources
+                .iter()
+                .any(|source| source.contains("proc connector")),
+            "Strict with CAP_NET_ADMIN reads the connector: {sources:?}"
+        );
+    } else {
+        assert!(
+            sources
+                .iter()
+                .any(|source| source.contains("CAP_NET_ADMIN not held")
+                    && source.contains("strict falls back")),
+            "a strict run without the capability says so: {sources:?}"
+        );
+    }
+    if !capabilities.sys_admin {
+        assert!(
+            sources
+                .iter()
+                .any(|source| source.contains("CAP_SYS_ADMIN not held")),
+            "the secret layer says it fell back too: {sources:?}"
+        );
+    }
+
+    let _ = daemon.child.wait();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// T-230, negative: an unknown preset never reaches the daemon — `settings.set` refuses it before
+/// the write, and the running loop keeps the profile it already had (ADR-0014 rule 5).
+#[test]
+fn runtime_preset_an_unknown_preset_is_refused() {
+    let dir = temp_dir("preset-unknown");
+    let _home = scope_home(&dir);
+    let mut daemon = TestDaemon::start(&dir, "[detect]\npreset = \"quiet\"\n", 4_000);
+
+    match daemon.set("detect.preset", serde_json::json!("paranoid")) {
+        Err(reason) => assert!(
+            reason.contains("preset") || reason.contains("paranoid"),
+            "the refusal names the value: {reason}"
+        ),
+        Ok(answer) => panic!("an unknown preset must be refused: {answer}"),
+    }
+
+    let status = daemon.status();
+    assert_eq!(
+        status["profile"].as_str(),
+        Some("quiet"),
+        "a refused write leaves the running profile alone: {status}"
+    );
+
+    let _ = daemon.child.wait();
     let _ = fs::remove_dir_all(&dir);
 }
 

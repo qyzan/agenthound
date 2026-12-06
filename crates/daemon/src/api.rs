@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use agenthound_core::ipc::Methods;
-use agenthound_core::settings::{Document, Scope, Settings, Sink, config_path};
+use agenthound_core::settings::{Document, Preset, Scope, Settings, Sink, config_path};
 use agenthound_core::{
     AllowEntry, Event, EventKind, Fidelity, Sensor, SnoozeEntry, Status, Store, Triage,
 };
@@ -174,6 +174,9 @@ pub struct ApiState {
     /// `alerts.default_privacy` (T-228): the level an envelope takes when the sink it goes to
     /// chose none of its own. Set at start from the settings the daemon loaded.
     default_privacy: Mutex<PrivacyLevel>,
+    /// `detect.preset` (T-230): the depth profile in force. The run loop starts with the settings'
+    /// value and follows this one when `settings.set` changes it, so the change needs no restart.
+    preset: Mutex<Preset>,
 }
 
 impl ApiState {
@@ -214,6 +217,17 @@ impl ApiState {
     /// `allowlist.add` succeeded: the decision applies from the next finding, not the next start.
     pub fn add_allow(&self, entry: AllowEntry) {
         self.allow().push(entry);
+    }
+
+    /// T-230: the profile this run should be using; `settings.set` writes it, the loop reads it.
+    pub fn set_preset(&self, preset: Preset) {
+        *self.preset() = preset;
+    }
+
+    pub fn preset(&self) -> MutexGuard<'_, Preset> {
+        self.preset
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
     }
 
     /// §6's default: what an envelope leaves the machine at when its sink chose no level.
@@ -320,6 +334,26 @@ pub struct Api<'a> {
     home: Option<PathBuf>,
     base: PathBuf,
     state: &'a ApiState,
+}
+
+/// T-230's doctor row: `detect.preset`, and each source the run actually uses. A Strict run on a
+/// process without the capability says so here instead of looking privileged (§6.9).
+fn profile_report(status: &Status, preset: Preset) -> Value {
+    let profile = if status.profile.is_empty() {
+        crate::profile_name(preset).to_string()
+    } else {
+        status.profile.clone()
+    };
+    let sources = if status.sources.is_empty() {
+        crate::profile_sources(preset, sensors::Capabilities::probe())
+    } else {
+        status.sources.clone()
+    };
+    json!({
+        "id": "profile",
+        "fidelity": profile.clone(),
+        "reason": format!("{profile}: {}", sources.join("; ")),
+    })
 }
 
 /// T-229's doctor row: the paths §3's scope watches, and the ones the user named that are not
@@ -1254,6 +1288,9 @@ impl Api<'_> {
             // T-194: the cord follows the document the write just validated, so the running loop
             // and the next start cannot disagree.
             self.state.set_no_egress(effective.alerts.no_egress);
+            // T-230: so does the depth profile — ADR-0014 rule 4 applies it on change, and the
+            // sources it can switch are stopped and started in place by the run loop.
+            self.state.set_preset(effective.detect.preset);
         }
         Ok(json!({ "path": path.display().to_string(), "key": key }))
     }
@@ -1266,6 +1303,8 @@ impl Api<'_> {
         if existed {
             fs::remove_file(&path).map_err(|error| error.to_string())?;
         }
+        // T-230: the document is gone, so the profile returns to its default like every other key.
+        self.state.set_preset(Preset::default());
         Ok(json!({ "reset": true, "path": path.display().to_string(), "existed": existed }))
     }
 
@@ -1537,6 +1576,8 @@ impl Api<'_> {
             // T-229: §3's scope — what is watched, and which named path is not there. A missing
             // root is reported here, never fatal: the roots that do exist are still watched.
             scope_report(&self.settings.scope),
+            // T-230: the depth profile this run selected, and the sources it actually holds.
+            profile_report(&self.status, self.settings.detect.preset),
             capability(
                 "default-mode",
                 if self.status.verdict.is_empty() {
