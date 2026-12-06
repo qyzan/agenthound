@@ -682,8 +682,8 @@ Strings live in one catalogue; English and Indonesian ship first.
 
 | State | Budget |
 |---|---|
-| window open | ≤ 150 MB RSS extra, ≤ 1 % CPU, no polling — the daemon pushes over the socket |
-| hidden / tray | ≤ 90 MB RSS extra, 0 wakeups |
+| window open | ≤ 215 MB PSS, ≤ 1 % CPU, no polling — the daemon pushes over the socket ([ADR-0013](docs/adr/0013-window-budget.md)) |
+| hidden / tray | ≤ 200 MB PSS, 0 wakeups |
 | launch-on-demand (no tray) | 0 MB when closed; the daemon keeps its §6.9 budget alone |
 
 The webview is the heaviest part of the product, so it is the part a user can turn off:
@@ -907,6 +907,6 @@ metadata only).
    machine".
 6. **Sink breadth** — ship `file`, `webhook`, `slack`, `telegram` in v0.1 and add
    `discord`/`matrix`/`ntfy` on demand, or build the full adapter list at once?
-7. **Tray-resident vs launch-on-demand** — a tray costs ~90 MB of webview at all times;
+7. **Tray-resident vs launch-on-demand** — a tray costs ~180 MB of webview at all times (ADR-0013);
    the wizard can offer "no tray, launch me on demand". Ship both and measure which
    default survives a month of real use.

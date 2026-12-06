@@ -288,11 +288,13 @@ there is no socket it renders the degraded state with the reason, never a placeh
 
 ## 7. Performance budget
 
-| State | RSS (extra) | CPU | Wakeups |
+| State | PSS (whole shell) | CPU | Wakeups |
 |---|---|---|---|
-| Window open, idle | ≤ 150 MB | ≤ 1 % | push-only |
-| Hidden window, tray alive | ≤ 90 MB | ~0 % | 0 |
+| Window open, idle | ≤ 215 MB | ≤ 1 % | push-only |
+| Hidden window, tray alive | ≤ 200 MB | ~0 % | 0 |
 | Tray disabled (launch on demand) | 0 MB closed | 0 | 0 |
+
+The numbers are the shipped shell's measured footprint + 10 % ([ADR-0013](adr/0013-window-budget.md)).
 
 The webview dominates; the daemon's own budget
 ([ARCHITECTURE §6.9](../ARCHITECTURE.md#69-budgets-and-enforcement)) is unaffected by
@@ -341,7 +343,7 @@ dependency.
 | gap render | simulated suspend → gap marker present in timeline and export |
 | privacy preview | `minimal` preview contains no path, host, or key name |
 | push-only | 10 min idle with a window open → zero polling requests in the socket log |
-| memory | window open ≤ 150 MB, tray ≤ 90 MB, closed-and-tray-disabled ≈ 0 |
+| memory | window open ≤ 215 MB, tray ≤ 200 MB PSS ([ADR-0013](adr/0013-window-budget.md)), closed-and-tray-disabled ≈ 0 |
 | accessibility | keyboard-only walkthrough of triage; axe pass on all screens |
 | deep link | `agenthound://incident/<id>` focuses the app and opens that incident |
 | proxy state | fake shell with wrapper installed → Agents shows `proxied`; wrapper removed → `direct` |
