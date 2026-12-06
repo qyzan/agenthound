@@ -18,6 +18,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 case "$(uname -s)" in
 Linux) default_bundles="deb,rpm,appimage" ;;
 Darwin) default_bundles="dmg" ;;
+MINGW* | MSYS* | CYGWIN*) default_bundles="msi" ;;
 *)
     echo "bundle-tauri: this host ($(uname -s)) is not a packaging target" >&2
     exit 2
