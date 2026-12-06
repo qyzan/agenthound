@@ -318,63 +318,6 @@ impl SensorHooks {
         }
         deduped
     }
-
-    /// Record a PreToolUse event.
-    pub fn record_pre_tool_use(
-        &mut self,
-        tool: &str,
-        input: &str,
-        pid: Option<u32>,
-    ) -> Option<HookEvent> {
-        let urls = SensorHooks::extract_urls(input);
-
-        Some(HookEvent {
-            event_type: HookEventType::PreToolUse,
-            tool: tool.to_string(),
-            input_digest: Some(compute_input_digest(input)),
-            urls,
-            command: None,
-            pid,
-            timestamp: Instant::now(),
-            success: true,
-        })
-    }
-
-    /// Record a PostToolUse event.
-    pub fn record_post_tool_use(
-        &mut self,
-        tool: &str,
-        input: &str,
-        output: &str,
-        pid: Option<u32>,
-    ) -> Option<HookEvent> {
-        let urls = SensorHooks::extract_urls(input);
-
-        Some(HookEvent {
-            event_type: HookEventType::PostToolUse,
-            tool: tool.to_string(),
-            input_digest: Some(compute_input_digest(input)),
-            urls,
-            command: None,
-            pid,
-            timestamp: Instant::now(),
-            success: !output.contains("error") && !output.contains("ERROR"),
-        })
-    }
-
-    /// Record a PostToolUseFailure event (associated function).
-    pub fn record_post_tool_use_failure(tool: &str, pid: Option<u32>) -> Option<HookEvent> {
-        Some(HookEvent {
-            event_type: HookEventType::PostToolUseFailure,
-            tool: tool.to_string(),
-            input_digest: None,
-            urls: Vec::new(),
-            command: None,
-            pid,
-            timestamp: Instant::now(),
-            success: false,
-        })
-    }
 }
 
 /// One parsed `PreToolUse` delivery, in §1.1's `hook.tool_use` shape.
@@ -556,16 +499,6 @@ mod tests {
         let mut sensor = SensorHooks::new(tx);
         sensor.start();
 
-        // Record a PreToolUse event
-        let event = sensor.record_pre_tool_use(
-            "WebFetch",
-            r#"{"tool_input": {"url": "https://example.com"}} "#,
-            None,
-        );
-        if let Some(event) = event {
-            sensor.record_event(event);
-        }
-
         // Give it a moment
         thread::sleep(Duration::from_millis(200));
 
@@ -598,15 +531,6 @@ mod tests {
         let input = "just some regular text without urls";
         let urls = SensorHooks::extract_urls(input);
         assert!(urls.is_empty());
-    }
-
-    #[test]
-    fn test_hook_post_tool_use_failure() {
-        let event = SensorHooks::record_post_tool_use_failure("Bash", Some(1234));
-        assert!(event.is_some());
-        let event = event.unwrap();
-        assert_eq!(event.event_type, HookEventType::PostToolUseFailure);
-        assert!(!event.success);
     }
 }
 

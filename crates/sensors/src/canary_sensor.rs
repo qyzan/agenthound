@@ -165,30 +165,6 @@ impl CanarySensor {
         self.emit_if_registered(canary_id);
     }
 
-    /// Detect a canary marker from a DNS query.
-    ///
-    /// DNS name visibility requires packet capture (CAP_NET_RAW/CAP_BPF), eBPF,
-    /// or a proxy. No-root polling cannot see DNS names from `/proc/net`.
-    pub fn detect_from_dns(&self, canary_id: &str) {
-        self.emit_if_registered(canary_id);
-    }
-
-    /// Detect a canary marker from an SNI hostname.
-    ///
-    /// SNI hostname visibility requires packet capture (CAP_NET_RAW/CAP_BPF), eBPF,
-    /// or the proxy. No-root polling only sees `ip:port`, not hostnames.
-    pub fn detect_from_sni(&self, canary_id: &str) {
-        self.emit_if_registered(canary_id);
-    }
-
-    /// Detect a canary marker from plaintext payload.
-    ///
-    /// Payload plaintext visibility requires a proxy (`run --`) or high-fidelity
-    /// uprobe (`SSL_write`, `SSL*`). Default polling cannot read encrypted payloads.
-    pub fn detect_from_payload(&self, canary_id: &str) {
-        self.emit_if_registered(canary_id);
-    }
-
     fn emit_if_registered(&self, canary_id: &str) {
         if self.has_marker(canary_id) {
             self.emit_touch_event(canary_id);
@@ -288,31 +264,6 @@ mod tests {
             CanaryWhere::Hook,
         );
         sensor.detect_from_hook("hook-marker");
-
-        // Give it a moment to emit
-        thread::sleep(Duration::from_millis(200));
-
-        sensor.stop();
-    }
-
-    #[test]
-    fn test_canary_refuses_name_matching_in_polling_profile() {
-        // In a no-root polling profile, the sensor should NOT match DNS names or SNI
-        // by default - these channels require elevated privileges.
-        // This test verifies the sensor can register and detect, but the profile
-        // documentation notes the visibility limitations.
-        let (tx, _rx) = mpsc::channel();
-        let mut sensor = CanarySensor::new();
-        sensor.set_tx(tx);
-        sensor.start();
-
-        // Register a marker and detect from DNS
-        sensor.register_marker(
-            "dns-marker".to_string(),
-            CanaryChannel::Dns,
-            CanaryWhere::Dns,
-        );
-        sensor.detect_from_dns("dns-marker");
 
         // Give it a moment to emit
         thread::sleep(Duration::from_millis(200));

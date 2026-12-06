@@ -109,26 +109,3 @@ fn canary_does_not_emit_for_unregistered_marker() {
     // No event should be emitted
     assert!(rx.try_recv().is_err());
 }
-
-#[test]
-fn canary_refuses_name_matching_in_polling_profile() {
-    // In a no-root polling profile, DNS/SNI name matching is not available.
-    // The sensor can register and attempt detection, but the channel visibility
-    // limitations are documented. This test verifies the sensor doesn't crash
-    // when attempting DNS/SNI detection (but the events would require elevated
-    // privileges to actually observe).
-    let (tx, _rx) = mpsc::channel();
-    let mut sensor = CanarySensor::new();
-    sensor.set_tx(tx);
-    sensor.start();
-
-    sensor.register_marker(
-        "dns-marker".to_string(),
-        CanaryChannel::Dns,
-        CanaryWhere::Dns,
-    );
-    sensor.detect_from_dns("dns-marker");
-
-    thread::sleep(Duration::from_millis(200));
-    sensor.stop();
-}

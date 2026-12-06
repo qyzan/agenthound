@@ -1,8 +1,6 @@
 //! Scoring, confidence, presentation, and dedupe keys per detection-spec §4 and §6.
 
 use crate::rules::Tier;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 
 /// Base score per tier (detection-spec §4).
 pub fn base_score(tier: &Tier) -> i32 {
@@ -42,10 +40,8 @@ impl Modifier {
 
 /// Modifier delta constants (detection-spec §4).
 pub const MOD_DESTINATION_NEVER_SEEN: i32 = 15;
-pub const MOD_DESTINATION_VPS_PROXY: i32 = 10;
 pub const MOD_EGRESS_VOLUME_ANOMALY: i32 = 10;
 pub const MOD_CONFIG_CHANGED_SAME_EPISODE: i32 = 20;
-pub const MOD_DESTINATION_IN_IOC: i32 = 30;
 pub const MOD_PACKAGE_INSTALLED_RECENTLY: i32 = 15;
 pub const MOD_DESTINATION_DECLARED_ENDPOINT: i32 = -40;
 
@@ -153,22 +149,6 @@ impl DedupeKey {
             dedupe_fields,
         }
     }
-
-    /// Compute a hash of this key for use in dedupe sets.
-    pub fn hash_key(&self) -> u64 {
-        let mut hasher = DefaultHasher::new();
-        self.rule_id.hash(&mut hasher);
-        self.session_id.hash(&mut hasher);
-        for f in &self.dedupe_fields {
-            f.hash(&mut hasher);
-        }
-        hasher.finish()
-    }
-}
-
-/// Check whether two dedupe keys are the same (for deduplication).
-pub fn dedupe_keys_equal(a: &DedupeKey, b: &DedupeKey) -> bool {
-    a == b
 }
 
 /// Check if a new finding should be suppressed because an existing finding

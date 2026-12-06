@@ -343,11 +343,6 @@ pub fn stored_version(dir: &Path) -> Option<u64> {
     Some(meta.version)
 }
 
-pub fn stored_meta(dir: &Path) -> Option<StoredMeta> {
-    let text = std::fs::read_to_string(meta_path(dir)).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
 /// The bundle on disk, re-verified with this build's keys: a store written by another build's key
 /// is as untrusted as one downloaded today (ADR-0011 §5: what is on disk was accepted once).
 pub fn load_verified(dir: &Path, keys: &Keys) -> Result<Option<Bundle>, Refusal> {

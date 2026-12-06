@@ -93,6 +93,11 @@ pub trait Detector: Send {
     /// One event in stream order. `Some` means the rule fired; the finding cites the events
     /// that made it fire.
     fn feed(&mut self, event: &Value) -> Option<Finding>;
+    /// The family's egress p90 learned so far, as §4's volume modifier reads it. A detector that
+    /// keeps no such profile says `None`.
+    fn egress_p90(&self, _family: &str) -> Option<u64> {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -381,6 +386,10 @@ impl VolumeUpload {
 impl Detector for VolumeUpload {
     fn id(&self) -> &str {
         &self.meta.id
+    }
+
+    fn egress_p90(&self, family: &str) -> Option<u64> {
+        self.p90(family)
     }
 
     fn feed(&mut self, event: &Value) -> Option<Finding> {

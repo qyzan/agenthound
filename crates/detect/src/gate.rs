@@ -255,11 +255,6 @@ impl CheapGate {
         self.lineage.invalidate(pid);
     }
 
-    /// Insert a destination into the allowlist at runtime.
-    pub fn allowlist_insert(&mut self, destination: &str) {
-        self.allowlist.insert(destination);
-    }
-
     /// Insert a path class into the set at runtime.
     pub fn path_class_insert(&mut self, class: &str) {
         self.path_classes.insert(class);

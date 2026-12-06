@@ -13,7 +13,7 @@
 mod api;
 pub mod wrapper;
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -3512,6 +3512,9 @@ pub struct Detection {
     detectors: Vec<Box<dyn detect::Detector>>,
     window: Vec<Value>,
     last_fed: usize,
+    /// The family's egress p90 the detectors had learned before each kept `net.egress` row, by
+    /// the row's id: §4's volume modifier compares a row with the baseline it was judged against.
+    egress_p90: HashMap<String, u64>,
 }
 
 impl Default for Detection {
@@ -3544,7 +3547,13 @@ impl Detection {
             detectors,
             window: Vec::new(),
             last_fed: 0,
+            egress_p90: HashMap::new(),
         }
+    }
+
+    /// The family's egress p90 learned before the kept `net.egress` row `id`, if any was learned.
+    pub fn egress_p90(&self, id: &str) -> Option<u64> {
+        self.egress_p90.get(id).copied()
     }
 
     /// Feed the rows one tick appended, in stream order, and return the findings they caused.
@@ -3552,6 +3561,23 @@ impl Detection {
         let mut findings = Vec::new();
         let mut fed = 0usize;
         for row in rows {
+            // Read the baseline before this row teaches it, so a row is never its own p90.
+            if row.get("kind").and_then(Value::as_str) == Some("net.egress") {
+                let family = row
+                    .get("proc")
+                    .and_then(|proc| proc.get("agent"))
+                    .and_then(|agent| agent.get("family"))
+                    .and_then(Value::as_str);
+                if let (Some(id), Some(family)) = (row.get("id").and_then(Value::as_str), family) {
+                    let p90 = self
+                        .detectors
+                        .iter()
+                        .find_map(|detector| detector.egress_p90(family));
+                    if let Some(p90) = p90 {
+                        self.egress_p90.insert(id.to_string(), p90);
+                    }
+                }
+            }
             for detector in &mut self.detectors {
                 if let Some(finding) = detector.feed(&row) {
                     findings.push(finding);
@@ -3601,7 +3627,11 @@ impl Detection {
             })
             .unwrap_or(self.window.len());
         if keep > 0 {
-            self.window.drain(..keep);
+            for row in self.window.drain(..keep) {
+                if let Some(id) = row.get("id").and_then(Value::as_str) {
+                    self.egress_p90.remove(id);
+                }
+            }
         }
     }
 }
@@ -4104,17 +4134,25 @@ fn pages(presentation: Presentation) -> bool {
 /// §4's score for one firing: the tier's base plus what its own rows earn, capped ±40 by
 /// `scoring::score_from_base`. The severity word follows the score, so a rule's TOML
 /// `severity` can no longer say `high` about a `critical` number.
-fn score_firing(finding: &mut Finding, events: &[Value]) -> u32 {
-    let modifiers = scoring_modifiers(finding, events);
+fn score_firing(
+    finding: &mut Finding,
+    events: &[Value],
+    egress_p90: &dyn Fn(&str) -> Option<u64>,
+) -> u32 {
+    let modifiers = scoring_modifiers(finding, events, egress_p90);
     let score = scoring::score_from_base(scoring::base_score_named(&finding.tier), &modifiers);
     finding.score = i64::from(score);
     finding.severity = scoring::severity_for(score).to_string();
     score
 }
 
-/// The §4 modifiers the rows support. VPS ASN, the IOC feed and the session p90 baseline are not
-/// wired yet — an unmeasured modifier is left out, never guessed.
-fn scoring_modifiers(finding: &Finding, events: &[Value]) -> Vec<Modifier> {
+/// The §4 modifiers the rows support. VPS ASN and the IOC feed have no data source yet, so they
+/// are not modelled; an unmeasured modifier is left out, never guessed.
+fn scoring_modifiers(
+    finding: &Finding,
+    events: &[Value],
+    egress_p90: &dyn Fn(&str) -> Option<u64>,
+) -> Vec<Modifier> {
     let cited: Vec<&Value> = events
         .iter()
         .filter(|event| {
@@ -4165,6 +4203,28 @@ fn scoring_modifiers(finding: &Finding, events: &[Value]) -> Vec<Modifier> {
                 scoring::MOD_DESTINATION_DECLARED_ENDPOINT,
             ));
         }
+    }
+
+    // §4's volume anomaly, on an exfiltration firing: a cited egress row at least 3× the family's
+    // p90 as it stood before that row. No learned p90 means no modifier, and no fixed byte count.
+    if matches!(finding.rule.as_str(), "AI-EXF-014" | "AI-EXF-020")
+        && egress.iter().any(|event| {
+            let Some(id) = event.get("id").and_then(Value::as_str) else {
+                return false;
+            };
+            let Some(p90) = egress_p90(id).filter(|p90| *p90 > 0) else {
+                return false;
+            };
+            event
+                .get("bytes_out")
+                .and_then(Value::as_u64)
+                .is_some_and(|bytes| bytes >= p90.saturating_mul(3))
+        })
+    {
+        modifiers.push(Modifier::new(
+            "egress volume over 3x the family p90",
+            scoring::MOD_EGRESS_VOLUME_ANOMALY,
+        ));
     }
 
     // The episode the finding fired in: rows already in the window, never after the firing.
@@ -4281,7 +4341,9 @@ fn detect_into(
         if learn.withhold(&finding, detection.events(), now) {
             continue;
         }
-        let score = score_firing(&mut finding, detection.events());
+        let score = score_firing(&mut finding, detection.events(), &|id| {
+            detection.egress_p90(id)
+        });
         let presentation = scoring::presentation(score);
         // §6.1: a D3/D4 finding about something the user allowed stays evidence — stored and
         // marked, never delivered (T-220).
@@ -5202,7 +5264,7 @@ mod tests {
             score: 78,
             evidence: evidence.iter().map(|id| id.to_string()).collect(),
         };
-        score_firing(&mut finding, &events);
+        score_firing(&mut finding, &events, &|_| None);
         finding
     }
 
@@ -6038,6 +6100,84 @@ mod tests {
             "45 base + 15 + 20 + 15 capped at +40, not +50"
         );
         assert_eq!(finding.severity, "critical");
+    }
+
+    /// A `net.egress` row of the claude-code family moving `bytes` out, for the volume tests.
+    fn volume_egress(id: &str, mono: u64, bytes: u64) -> serde_json::Value {
+        let mut up = egress(id, mono, "203.0.113.9:443", false);
+        up["bytes_out"] = serde_json::json!(bytes);
+        up
+    }
+
+    /// The modifiers of one AI-EXF-014 firing over one egress row, with the family p90 the
+    /// detectors had learned before that row (`None` when none was learned).
+    fn volume_modifiers(bytes: u64, p90: Option<u64>) -> Vec<Modifier> {
+        let finding = Finding {
+            rule: "AI-EXF-014".to_string(),
+            title: "a firing".to_string(),
+            tier: "D2".to_string(),
+            severity: "high".to_string(),
+            score: 82,
+            evidence: vec!["up".to_string()],
+        };
+        let events = vec![as_yaml(&volume_egress("up", 2_000, bytes))];
+        scoring_modifiers(&finding, &events, &|id: &str| {
+            (id == "up").then_some(p90).flatten()
+        })
+    }
+
+    fn has_volume(modifiers: &[Modifier]) -> bool {
+        modifiers
+            .iter()
+            .any(|modifier| modifier.name.contains("egress volume"))
+    }
+
+    /// §4: at 4× the family p90 the volume modifier is present, at +10.
+    #[test]
+    fn scoring_volume_adds_the_modifier_at_four_times_the_p90() {
+        let modifiers = volume_modifiers(4_000, Some(1_000));
+        assert!(has_volume(&modifiers));
+        let volume = modifiers
+            .iter()
+            .find(|modifier| modifier.name.contains("egress volume"))
+            .expect("the volume modifier");
+        assert_eq!(volume.delta, scoring::MOD_EGRESS_VOLUME_ANOMALY);
+        assert_eq!(volume.delta, 10);
+    }
+
+    /// §4: at 1× the family p90 there is no volume modifier.
+    #[test]
+    fn scoring_volume_absent_at_one_times_the_p90() {
+        assert!(!has_volume(&volume_modifiers(1_000, Some(1_000))));
+    }
+
+    /// No learned p90 means no modifier at all, even for a large upload.
+    #[test]
+    fn scoring_volume_absent_without_a_learned_p90() {
+        assert!(!has_volume(&volume_modifiers(4_000, None)));
+    }
+
+    /// Never from a fixed byte count: 2 MB is no anomaly for a family that normally sends 1 MB.
+    #[test]
+    fn scoring_volume_is_relative_to_the_family_not_a_byte_count() {
+        assert!(!has_volume(&volume_modifiers(2_000_000, Some(1_000_000))));
+    }
+
+    /// The p90 the modifier reads is the one learned before the row, never one that includes it.
+    #[test]
+    fn scoring_volume_reads_the_p90_before_the_row() {
+        let mut detection = Detection::new();
+        let learned: Vec<Value> = (0..10)
+            .map(|i| as_yaml(&volume_egress(&format!("s{i}"), 1_000 + i, 1_000)))
+            .collect();
+        detection.feed(learned);
+        detection.feed([as_yaml(&volume_egress("e4", 5_000, 4_000))]);
+        assert_eq!(detection.egress_p90("e4"), Some(1_000));
+        assert_eq!(
+            detection.egress_p90("s0"),
+            None,
+            "nothing was learned before s0"
+        );
     }
 
     fn net_event(kind: NetEventType) -> NetEvent {
