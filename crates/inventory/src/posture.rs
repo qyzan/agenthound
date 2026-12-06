@@ -283,24 +283,6 @@ fn loose_permission_bits(_metadata: &std::fs::Metadata) -> bool {
     false
 }
 
-impl PostureReport {
-    /// The families a scan found, with every config-side input unset. `collect` is what a real
-    /// scan uses; this stays for callers that only have names.
-    pub fn from_families<'a>(families: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut agents: Vec<AgentPosture> = Vec::new();
-        for family in families {
-            if !agents.iter().any(|agent| agent.family == family) {
-                agents.push(AgentPosture {
-                    family: family.to_string(),
-                    inputs: PostureInputs::default(),
-                });
-            }
-        }
-        agents.sort_by(|left, right| left.family.cmp(&right.family));
-        Self { agents }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

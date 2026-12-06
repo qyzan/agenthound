@@ -116,14 +116,6 @@ impl Signature {
     }
 }
 
-pub fn load_signature(path: impl AsRef<Path>) -> Result<Signature, SignatureError> {
-    let text = fs::read_to_string(path.as_ref()).map_err(|e| SignatureError::Io(e.to_string()))?;
-    let sigs = parse_signatures(&text)?;
-    sigs.into_iter()
-        .next()
-        .ok_or_else(|| SignatureError::Schema("no signature".to_string()))
-}
-
 pub fn load_signatures(path: impl AsRef<Path>) -> Result<Vec<Signature>, SignatureError> {
     let path = path.as_ref();
     if path.is_file() {

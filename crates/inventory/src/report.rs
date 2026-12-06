@@ -59,13 +59,6 @@ pub fn render_report<W: Write>(
     Ok(())
 }
 
-/// Convenience function that renders the report to stdout.
-pub fn print_report(state: &ScanState, installs: &[Install]) -> std::io::Result<()> {
-    let mut stdout = std::io::stdout();
-    render_report(&mut stdout, state, installs)?;
-    stdout.flush()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

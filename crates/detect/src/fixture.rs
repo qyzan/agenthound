@@ -176,14 +176,3 @@ pub fn load_all() -> Result<Vec<Fixture>, FixtureError> {
         .join("rules");
     load_fixtures(root)
 }
-
-// Aliases
-pub type FixtureHarness = Vec<Fixture>;
-pub fn discover(root: impl AsRef<Path>) -> Result<Vec<Fixture>, FixtureError> {
-    load_fixtures(root)
-}
-
-// Compatibility helpers
-pub fn validate_fixture(f: &Fixture) -> Result<(), FixtureError> {
-    f.validate()
-}

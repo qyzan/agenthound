@@ -273,11 +273,6 @@ impl LearnEngine {
         self.learn_start = Instant::now();
     }
 
-    /// Is learn mode currently active?
-    pub fn is_learn_mode(&self) -> bool {
-        self.learn_mode_active
-    }
-
     /// Time elapsed since learn mode started.
     pub fn learn_elapsed(&self) -> Duration {
         self.learn_start.elapsed()

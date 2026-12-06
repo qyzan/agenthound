@@ -104,7 +104,3 @@ export interface AllowEntry {
     who: string;
     created_ts: string;
 }
-
-export function evidenceCount(incident: Incident): number {
-    return incident.evidence.length;
-}

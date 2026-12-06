@@ -186,9 +186,6 @@ fn count(entries: &[RegistryEntry]) -> RegistryCounts {
 pub fn resolve(entries: &[RegistryEntry]) -> Registry {
     Registry::resolve(entries)
 }
-pub fn resolve_installs(installs: &[Install]) -> Registry {
-    Registry::from_installs(installs)
-}
 pub fn dedupe(entries: &[RegistryEntry]) -> Vec<RegistryEntry> {
     Registry::resolve(entries).entries
 }

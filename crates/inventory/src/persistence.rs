@@ -184,50 +184,6 @@ pub fn load_latest_checkpoint(
     Ok(None)
 }
 
-/// Prune old checkpoints, keeping only the N most recent per home_hash.
-pub fn prune_old_checkpoints(conn: &mut DbConn, keep_count: usize) -> Result<usize, Error> {
-    let conn = conn
-        .get_mut()
-        .map_err(|_| Error::Io(std::io::Error::other("mutex poisoned")))?;
-
-    let tx = conn.transaction()?;
-
-    let rows: Vec<(i64, String)> = {
-        let mut stmt =
-            tx.prepare("SELECT id, home_hash FROM scan_checkpoints ORDER BY created_at ASC")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-        })?;
-        let mut collected: Vec<(i64, String)> = Vec::new();
-        for row in rows {
-            collected.push(row?);
-        }
-        collected
-    };
-
-    let mut to_delete: Vec<i64> = Vec::new();
-    let mut counts: HashMap<String, usize> = HashMap::new();
-
-    for (id, home_hash) in rows {
-        let cnt = counts.entry(home_hash.clone()).or_insert(0usize);
-        if *cnt >= keep_count {
-            to_delete.push(id);
-        }
-        *cnt += 1;
-    }
-
-    for id in &to_delete {
-        tx.execute(
-            "DELETE FROM scan_checkpoints WHERE id = ?1",
-            rusqlite::params![id],
-        )?;
-    }
-
-    tx.commit()?;
-
-    Ok(to_delete.len())
-}
-
 /// Helper: compute a hash over all stored fingerprints for integrity checking.
 fn fingerprints_hash(
     fingerprints: &HashMap<PathBuf, Fingerprint>,

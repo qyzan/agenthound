@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-06 (T-234 done — the terminal wrapper exists: `agenthound run -- <agent>` refuses without a daemon, resolves past the shim, records a `proxied` session and mirrors the child's status; `wrapper install` writes one delimited block into the detected shell's config plus a PATH shim after `--yes`, `wrapper remove` restores the file byte for byte, and Agents reads `sessions.list` to show `proxied` or `direct`; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 180/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-06 (T-238 done — the audit's 18 unused functions are deleted, each re-grepped first; `load_report` (Doctor's posture line) and `lineage_len` (a live test asserts it) stay; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 181/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-238 | Delete the pure dead code the third audit listed (§13 D): inventory `print_report`, `scan_cold`/`scan_refresh`/`scan_resume`, `load_report`, `take_refresh`, `prune_old_checkpoints`, `resolve_installs`, `scan_all`, `load_signature`, `from_families`; alert `mark_misconfigured`, `clear_delivery_incomplete`; sensors `lineage_len`; detect `discover`, `validate_fixture`, `FixtureHarness`, `contains_mono`, `is_learn_mode`; ui `evidenceCount` | S | todo |
+| T-239 | One string catalogue (ARCHITECTURE §11.6): every user-visible string in `ui/src` moves to `ui/src/i18n/en.ts`, read through one `t(key)`; no visible text changes | M | todo |
 
 ## Next
 
@@ -27,10 +27,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-238 | 18 of the audit's 20 dead names deleted after a fresh grep each (`print_report`, `scan_cold`/`scan_refresh`/`scan_resume`, `take_refresh`, `prune_old_checkpoints`, `resolve_installs`, `scan_all`, `load_signature`, `from_families`, `mark_misconfigured`, `clear_delivery_incomplete`, `discover`, `validate_fixture`, `FixtureHarness`, `contains_mono`, `is_learn_mode`, `evidenceCount`); `load_report` and `lineage_len` kept, live code uses them | 2026-12-06 |
 | T-234 | `agenthound run -- <agent>` needs the daemon, records a `proxied` session, mirrors the exit status; `wrapper install` (after `--yes`) writes one delimited bash/zsh/fish block plus a PATH shim, `remove` restores the config byte for byte; `sessions.list` and Agents show `proxied`/`direct` | 2026-12-06 |
 | T-233 | ADR-0012: `agenthound run -- <agent>` requires the daemon, records and marks the session `proxied` (visibility, not masking), `sessions.list` exposes it, one delimited versioned block in bash/zsh/fish config plus a PATH shim, removal deletes exactly that region and no stored `prevent.wrapper` key | 2026-12-06 |
 | T-232 | bundles verify (`ring` Ed25519 over the exact body bytes), rules carry their own sha256, install refuses a stale version or a rule that does not load and renames atomically so a refusal leaves the old pair intact; the daemon runs the shipped detectors with the bundle's data and reports `rules_bundle` in `status.get`/Doctor, Settings shows it; `fetch_allowed` gates the fetch (pinned/cord/no key) | 2026-12-06 |
-| T-231 | ADR-0011 rule bundles: `{schema, body, signature, key_id}` per GET with the body's exact bytes signed (2 MiB/500-rule limits), stable/beta = one pipeline's publications, `pinned` = no fetch, `rules.agenthound.dev/v1/<channel>/bundle.json`, Ed25519 `ring` with compiled-in key ids and one-release rotation, store-validate-rename with version increase and stored→shipped fallback, 24 h cadence under `alerts.no_egress` | 2026-12-06 |
 
 ## Facts a resuming agent needs
 

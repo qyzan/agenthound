@@ -340,9 +340,6 @@ pub fn scan_home(home: &Path) -> Vec<Install> {
 pub fn scan(home: &Path) -> Vec<Install> {
     scan_home(home)
 }
-pub fn scan_all(home: &Path) -> Vec<Install> {
-    scan_home(home)
-}
 pub fn candidates(home: &Path) -> Vec<Candidate> {
     scan_candidates(home)
 }

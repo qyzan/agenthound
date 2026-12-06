@@ -52,12 +52,6 @@ impl Episode {
     pub fn overlaps(&self, other: &Episode) -> bool {
         self.start_mono <= other.end_mono && other.start_mono <= self.end_mono
     }
-
-    /// Check if an event (by mono timestamp) belongs to this episode.
-    /// An event belongs if it falls within [start_mono, end_mono + 90s idle].
-    pub fn contains_mono(&self, mono: u64, idle_threshold: u64) -> bool {
-        mono >= self.start_mono && mono <= self.end_mono + idle_threshold
-    }
 }
 
 /// Idle threshold for episode closure: 90 seconds.

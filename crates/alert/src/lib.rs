@@ -782,14 +782,6 @@ impl BoundedSpool {
         }
     }
 
-    /// Mark a sink as misconfigured (4xx) with no retry (§8 reliability).
-    /// Surfaces locally once; caller is responsible for the surface notification.
-    pub fn mark_misconfigured(&mut self, idx: usize) {
-        if idx < self.entries.len() {
-            self.entries[idx].delivery_status = DeliveryStatus::Misconfigured;
-        }
-    }
-
     /// Check whether an entry is parked (exhausted retries or misconfigured).
     pub fn is_parked(&self, idx: usize) -> bool {
         idx < self.entries.len()
@@ -828,14 +820,6 @@ impl BoundedSpool {
             if self.delivery_incomplete && self.total_bytes < self.config.max_total_bytes {
                 self.delivery_incomplete = false;
             }
-        }
-    }
-
-    /// Clear the `delivery_incomplete` flag when capacity is available.
-    /// Call after enqueues or deliveries have freed space under the 32 MB cap.
-    pub fn clear_delivery_incomplete(&mut self) {
-        if self.delivery_incomplete && self.total_bytes < self.config.max_total_bytes {
-            self.delivery_incomplete = false;
         }
     }
 

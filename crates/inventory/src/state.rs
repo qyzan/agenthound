@@ -142,13 +142,6 @@ impl ScanState {
     pub fn set_refresh(&mut self) {
         self.refresh_requested = true;
     }
-
-    /// Consume the refresh flag, returning true if it was set.
-    pub fn take_refresh(&mut self) -> bool {
-        let v = self.refresh_requested;
-        self.refresh_requested = false;
-        v
-    }
 }
 
 /// Persist state to the home's checkpoint DB for cross-session survival.
@@ -289,17 +282,6 @@ pub fn orchestrate(
     persist_state(&state_path, &final_state)?;
 
     Ok((installed, final_state))
-}
-
-// aliases
-pub fn scan_cold(home: &Path) -> Result<(Vec<Install>, ScanState), String> {
-    orchestrate(home, false, true, false)
-}
-pub fn scan_refresh(home: &Path) -> Result<(Vec<Install>, ScanState), String> {
-    orchestrate(home, true, false, false)
-}
-pub fn scan_resume(home: &Path) -> Result<(Vec<Install>, ScanState), String> {
-    orchestrate(home, false, false, true)
 }
 
 #[cfg(test)]
