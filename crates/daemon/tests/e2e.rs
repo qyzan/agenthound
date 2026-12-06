@@ -1886,6 +1886,11 @@ fn inv_lines(daemon: &Daemon, rule: &str) -> Vec<String> {
 /// one AI-INV-001 at D2/82, citing both rows.
 #[test]
 fn e2e_inv_001_a_pipe_to_shell_after_install_is_one_alert() {
+    // Its fake `npm install` is a host-wide exec: another daemon's AI-INV-001 scoring would
+    // count it as a recent package install (+15), so it takes turns like the upload tests.
+    let _serial = UPLOAD_TESTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = temp_dir("inv-001");
     let daemon = Daemon::start_with(&dir, 34_000, |_| {});
     let npm = npm_fixture(&dir, 1, false);
@@ -1975,6 +1980,11 @@ fn e2e_inv_003_an_allowed_agent_is_not_shadow() {
 /// Positive: a family the allowlist does not name executes — one AI-INV-003 at D2/82.
 #[test]
 fn e2e_inv_003_a_shadow_agent_is_one_alert() {
+    // Scored against the host's own execs: a concurrent `npm install` from another test would
+    // add a recent-package modifier (+15) to this episode, so it takes turns with those tests.
+    let _serial = UPLOAD_TESTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = temp_dir("inv-003");
     write_settings(&dir, "[inventory]\nallow = [\"claude-code\"]\n");
     let daemon = Daemon::start_with(&dir, 21_000, |_| {});
