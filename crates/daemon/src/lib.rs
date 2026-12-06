@@ -1044,7 +1044,11 @@ fn note_baseline_agents(
         if !is_agent_process(&info.comm, info.pid) {
             continue;
         }
-        session.note_agent(info.pid, now - WARM_DWELL);
+        // T-284: an agent that was already running is as old as its process, not as old as this
+        // run — the Agents screen's "Running for" reads it — and never younger than §6.7's dwell,
+        // so its session opens at once as before.
+        let started = agent_start(now, info.start_time).min(now - WARM_DWELL);
+        session.note_agent(info.pid, started);
         // T-282: the parent edges up from the agent, so a child of an agent that was already
         // running folds into its root instead of listing as a session of its own.
         let mut cursor = info.pid;

@@ -461,6 +461,7 @@ budget stays. M6.11's decisions still hold (merge pages when D1/D2 or band-raisi
 | T-281 | M | T-273, ADR-0013 | NEW-39: the hidden window releases its WebKit web process (tray state well below the open window) without breaking the tray menu | `ui/src/main.rs` | measured per ADR-0013's method |
 | T-282 | M | T-268 | Agent processes are matched by comm AND install path (geoclue's demos/agent is not Cursor); one session per agent root (Electron children fold in); Running reported from live roots; Doctor names the real process source | crates/daemon/src/lib.rs, rules/agents/*.toml, crates/inventory, crates/daemon/src/api.rs | the tests above | ✅ |
 | T-283 | M | T-282 | UI fix pass: readable selects/checkboxes/disabled buttons and placeholders, no overflow, full-width layout, one row per agent family, session roots with children, plain-language Doctor, calm Home when nothing happened | ui/src | npm --prefix ui test; the reviewer's screen check | ✅ |
+| T-284 | S | T-282 | An agent that was already running when the daemon started is as old as its process ("Running for" on Agents), never younger than §6.7's dwell | `crates/daemon/src/lib.rs` (`note_baseline_agents`) | `cargo test -p daemon --lib`; the Agents screen shows freebuff's real age | ✅ |
 
 ---
 
