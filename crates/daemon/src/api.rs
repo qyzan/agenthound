@@ -171,6 +171,9 @@ pub struct ApiState {
     /// §6's snoozes (T-222), loaded the same way: a mute that has lapsed is dropped by `until`,
     /// not by anything remembering to end it.
     snooze: Mutex<Vec<SnoozeEntry>>,
+    /// `alerts.default_privacy` (T-228): the level an envelope takes when the sink it goes to
+    /// chose none of its own. Set at start from the settings the daemon loaded.
+    default_privacy: Mutex<PrivacyLevel>,
 }
 
 impl ApiState {
@@ -211,6 +214,17 @@ impl ApiState {
     /// `allowlist.add` succeeded: the decision applies from the next finding, not the next start.
     pub fn add_allow(&self, entry: AllowEntry) {
         self.allow().push(entry);
+    }
+
+    /// §6's default: what an envelope leaves the machine at when its sink chose no level.
+    pub fn set_default_privacy(&self, level: PrivacyLevel) {
+        *self.default_privacy() = level;
+    }
+
+    pub fn default_privacy(&self) -> MutexGuard<'_, PrivacyLevel> {
+        self.default_privacy
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
     }
 
     /// Read §6's snoozes once, when the run loop starts. The lapsed ones come along and are

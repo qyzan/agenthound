@@ -237,6 +237,90 @@ fn e2e_an_unchanged_home_writes_nothing() {
 
 const DAY: i64 = 86_400;
 
+/// The daemon's config document for these two tests: `$XDG_CONFIG_HOME/agenthound/config.toml`,
+/// written before the daemon reads it at start.
+fn write_config(dir: &Path, body: &str) {
+    let config = dir.join("config").join("agenthound");
+    fs::create_dir_all(&config).expect("config dir");
+    fs::write(config.join("config.toml"), body).expect("config file");
+}
+
+/// The first envelope for `rule`, as JSON, once the daemon has written it.
+fn envelope_for(daemon: &Daemon, rule: &str) -> serde_json::Value {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let line = loop {
+        if let Some(line) = daemon.alerts().lines().find(|line| line.contains(rule)) {
+            break line.to_string();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no {rule} envelope reached {}: {:?}",
+            daemon.alert_path.display(),
+            daemon.alerts()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    serde_json::from_str(&line).expect("the sink line is JSON")
+}
+
+/// T-228, positive: §6's default is what an envelope leaves at when its sink chose no level of
+/// its own. The settings say `verbose`; the file sink says nothing.
+#[test]
+fn privacy_default_an_unspecified_sink_takes_the_default() {
+    let dir = temp_dir("privacy-default");
+    let daemon = Daemon::start_with(&dir, 6_000, |_| {
+        write_config(&dir, "[alerts]\ndefault_privacy = \"verbose\"\n");
+    });
+
+    // One poll window past the start, so the sensor's baseline is the unmodified fixture.
+    std::thread::sleep(Duration::from_millis(400));
+    daemon.repoint_endpoint();
+
+    let envelope = envelope_for(&daemon, "AI-REL-001");
+    assert_eq!(
+        envelope["privacy"].as_str(),
+        Some("verbose"),
+        "the envelope takes alerts.default_privacy: {envelope}"
+    );
+    assert_eq!(
+        envelope["subject"]["value"].as_str(),
+        Some("~/.claude/settings.json"),
+        "a verbose envelope names the file: {envelope}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// T-228, negative: a sink that names its own level wins over the default, in both directions —
+/// the settings default is `verbose`, the file sink asks for `minimal`, and that is what the
+/// envelope says.
+#[test]
+fn privacy_default_a_sinks_own_level_wins() {
+    let dir = temp_dir("privacy-sink");
+    let alert_path = dir.join("data").join("agenthound").join("alerts.jsonl");
+    let daemon = Daemon::start_with(&dir, 6_000, |_| {
+        write_config(
+            &dir,
+            &format!(
+                "[alerts]\ndefault_privacy = \"verbose\"\n\n[[alerts.sinks]]\ntype = \"file\"\npath = \"{}\"\nprivacy = \"minimal\"\n",
+                alert_path.display()
+            ),
+        );
+    });
+
+    std::thread::sleep(Duration::from_millis(400));
+    daemon.repoint_endpoint();
+
+    let envelope = envelope_for(&daemon, "AI-REL-001");
+    assert_eq!(
+        envelope["privacy"].as_str(),
+        Some("minimal"),
+        "the sink's own level beats the default: {envelope}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Every test here that puts bytes on a loopback socket with a daemon watching takes turns: one
 /// daemon would see the other's agent line and its sockets, and the host-only destination table
 /// would mark 127.0.0.1 as already seen, which is exactly what these rules turn on.

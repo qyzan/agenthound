@@ -3,13 +3,13 @@
 > Read this file, the newest `log/` entry, and the card you are doing. Nothing else.
 > Rewrite this file after every task; keep it under 80 lines.
 
-**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-196 done — *Open in editor* is the shell's now: `bridge::open_config` refuses a relative path and hands the absolute `app.config_path` to `xdg-open`, `ipcSettings.openConfig(path)` invokes `open_config` instead of the non-existent daemon method, and the button is disabled with no path; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 170/195)
+**Milestone:** M6.9 + M6.10 — everything open is a card · **Updated:** 2026-12-05 (T-228 done — §6's privacy is per sink now: the envelope carries `alerts.default_privacy` from `ApiState`, `sink_privacy` reads each entry's own level, and `SinkSet::with_privacy` hands that sink a copy at its level so the override wins; `main` = T-182; order = `freebuff-runbook.md` phases 0–H; board 171/195)
 
 ## Now
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-228 | `alerts.default_privacy` is honoured: an envelope uses the sink's own privacy, else this default (today `PrivacyLevel::Minimal` is hard-coded, `lib.rs:1234`) | S | todo |
+| T-229 | `scope.projects` and `scope.extra` are watched: their `.env*` files feed T-203's secret watcher and their agent config files feed the config sensor; a missing path is reported in `doctor.report`, not fatal | S | todo |
 
 ## Next
 
@@ -27,8 +27,8 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-228 | per-sink privacy: the envelope takes `alerts.default_privacy` (core `Privacy` mapped at start onto `ApiState`), each sink's own `privacy` entry replaces it at delivery through `SinkSet::with_privacy`, and `SinkSet::new` is unchanged | 2026-12-05 |
 | T-196 | *Open in editor*: the shell opens `app.config_path` (`bridge::open_config` → `xdg-open`, absolute paths only), `ipcSettings.openConfig(path)` invokes `open_config`, and the window never sends the daemon method `config.open` | 2026-12-05 |
-| T-195 | dead-man heartbeat: `alert::send_heartbeat` (signed `agenthound.heartbeat/v1` body), the spool built from `alerts.heartbeat_url` with `HEARTBEAT_INTERVAL_MONO` = one hour, the loop's `check_dead_man_heartbeat_at(elapsed)` after the `no_egress` check so a cut cord posts nothing, the attempt recorded on the same clock, and the hour as a wake deadline so an idle install still pings | 2026-12-05 |
 | T-189 | Activity's config row: the episode carries `change {key, old, new}` from the sensor's `delta[0]`, an expanded config row draws the key and old → new on the diff's tokens (no more `read <id> → socket - → destination <id>`), an exfil row keeps its join, and the Incident screen's back button says *Back to Activity* | 2026-12-05 |
 | T-224 | spec: `docs/detection-spec.md` §3.2 gives AI-REL-001 one title per branch — endpoint keeps *AI CLI endpoint redirected away from the vendor*, sandbox becomes *Agent sandbox switched off*, telemetry *Agent telemetry silenced* — with the title following the branch that fired in Activity, the hero, Incident and the envelope, §3.1's grammar naming a per-branch title, and a single-branch rule keeping one | 2026-12-05 |
 

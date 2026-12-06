@@ -1186,13 +1186,24 @@ impl AlertSink for TelegramSink {
 
 /// Every configured sink, delivered to in turn (§8: "backoff is per sink" starts here: one
 /// failure does not skip the sinks after it).
+///
+/// Each sink may carry its own privacy level (§6). The level lives beside the sink rather than in
+/// it, because the rendering is the envelope's: a sink with a level of its own receives the
+/// envelope with that level, and one without receives it as the caller built it.
 #[derive(Default)]
 pub struct SinkSet {
-    sinks: Vec<Box<dyn AlertSink>>,
+    sinks: Vec<(Option<PrivacyLevel>, Box<dyn AlertSink>)>,
 }
 
 impl SinkSet {
     pub fn new(sinks: Vec<Box<dyn AlertSink>>) -> Self {
+        Self {
+            sinks: sinks.into_iter().map(|sink| (None, sink)).collect(),
+        }
+    }
+
+    /// §6: the sinks that chose their own level, in delivery order.
+    pub fn with_privacy(sinks: Vec<(Option<PrivacyLevel>, Box<dyn AlertSink>)>) -> Self {
         Self { sinks }
     }
 
@@ -1206,7 +1217,7 @@ impl SinkSet {
 
     /// §8.1: hand the daily housekeeping to every sink that has some.
     pub fn sweep(&mut self, now_unix: i64) {
-        for sink in &mut self.sinks {
+        for (_, sink) in &mut self.sinks {
             sink.sweep(now_unix);
         }
     }
@@ -1215,7 +1226,20 @@ impl SinkSet {
 impl AlertSink for SinkSet {
     fn deliver(&mut self, envelope: &AlertEnvelope) -> Result<(), DeliveryStatus> {
         let mut status: Option<DeliveryStatus> = None;
-        for sink in &mut self.sinks {
+        for (privacy, sink) in &mut self.sinks {
+            // §6: the sink's own level wins over the envelope's; without one the envelope is sent
+            // as the caller built it (the daemon put `alerts.default_privacy` there).
+            let own_level;
+            let envelope = match privacy {
+                Some(level) if *level != envelope.privacy => {
+                    own_level = AlertEnvelope {
+                        privacy: *level,
+                        ..envelope.clone()
+                    };
+                    &own_level
+                }
+                _ => envelope,
+            };
             if let Err(failure) = sink.deliver(envelope) {
                 // A misconfigured sink is the more useful report: it needs a person, not a retry.
                 status = Some(match (status, failure) {

@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use agenthound_core::ipc::{IpcConnection, Request, Response, Snooze, handle_request_with};
 
-use agenthound_core::settings::{Document, Settings, Sink, config_path};
+use agenthound_core::settings::{Document, Privacy, Settings, Sink, config_path};
 use agenthound_core::{
     Event, EventKind, Fidelity, Incident, IpcServer, Proc, ProcAgent, Sensor, Status, Store,
     StoreError, Triage,
@@ -263,8 +263,11 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     // cut when the flag or `alerts.no_egress` says so.
     let api_state = ApiState::default();
     api_state.set_no_egress(config.no_egress || settings.alerts.no_egress);
+    // T-228: §6's floor, from the settings the user already wrote; a sink that chose a level of
+    // its own overrides it at delivery.
+    api_state.set_default_privacy(privacy_level(settings.alerts.default_privacy));
     let cut = api_state.no_egress_flag();
-    let mut sinks: Vec<Box<dyn AlertSink>> = Vec::new();
+    let mut sinks: Vec<(Option<PrivacyLevel>, Box<dyn AlertSink>)> = Vec::new();
     let requested: Vec<String> = if config.sinks.is_empty() {
         vec!["file".to_string()]
     } else {
@@ -272,14 +275,19 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     };
     for name in &requested {
         let sink = configured_sink(name, &settings, &config.alert_path)?;
+        // §6: the sink's own `privacy` when its entry has one; otherwise the default above.
+        let privacy = sink_privacy(name, &settings);
         // Only the audit log survives a cut cord (`docs/alerting.md` §9).
         if name == "file" {
-            sinks.push(sink);
+            sinks.push((privacy, sink));
         } else {
-            sinks.push(Box::new(CutSink {
-                inner: sink,
-                cut: Arc::clone(&cut),
-            }));
+            sinks.push((
+                privacy,
+                Box::new(CutSink {
+                    inner: sink,
+                    cut: Arc::clone(&cut),
+                }) as Box<dyn AlertSink>,
+            ));
         }
     }
     // T-195: §8's dead-man switch runs when the user set a URL, once an hour, and not at all
@@ -295,8 +303,10 @@ pub fn run(config: &RunConfig) -> Result<RunReport, RuntimeError> {
     });
     // `alerts.digest` comes from settings ("4h", `None` = send immediately); nothing here
     // reads a hard-coded window.
-    let mut delivery =
-        DeliveryLoop::new(settings.alerts.delivery_manager(spool), SinkSet::new(sinks));
+    let mut delivery = DeliveryLoop::new(
+        settings.alerts.delivery_manager(spool),
+        SinkSet::with_privacy(sinks),
+    );
     // T-227: §8.1's aging rides the retention pass — once at start, here, and once each time the
     // deadline below falls due, never on a tick.
     delivery.sink.sweep(api::unix_now());
@@ -3575,7 +3585,12 @@ fn detect_into(
         }
         // §4: `info` (40–59) is the timeline's — stored, never sent to a sink or a toast.
         if pages(presentation) && !allowlisted {
-            let envelope = envelope_from(&finding, detection.events(), false);
+            let envelope = envelope_from(
+                &finding,
+                detection.events(),
+                false,
+                *state.default_privacy(),
+            );
             if let Err(error) = delivery.manager.spool.enqueue(envelope) {
                 eprintln!("agenthoundd: spool rejected {}: {error}", finding.rule);
                 alerted.insert(incident_id);
@@ -3625,7 +3640,12 @@ fn detect_into(
 /// `Finding` carries the rule facts and the evidence ids; the agent, subject and machine blocks
 /// come from the stored events and this host. What the events do not carry is `-` rather than a
 /// guess: `install`, `binary_hash` and the rule version are not on the event schema yet.
-fn envelope_from(finding: &Finding, events: &[Value], allowlisted: bool) -> AlertEnvelope {
+fn envelope_from(
+    finding: &Finding,
+    events: &[Value],
+    allowlisted: bool,
+    default_privacy: PrivacyLevel,
+) -> AlertEnvelope {
     let evidence: Vec<&Value> = events
         .iter()
         .filter(|event| {
@@ -3677,7 +3697,8 @@ fn envelope_from(finding: &Finding, events: &[Value], allowlisted: bool) -> Aler
         evidence: finding.evidence.clone(),
         // The rules carry no action list yet (§7 "do next" is rule data, not a renderer choice).
         actions: Vec::new(),
-        privacy: PrivacyLevel::Minimal,
+        // T-228: `alerts.default_privacy`; a sink that names its own level replaces it there.
+        privacy: default_privacy,
         machine: MachineInfo {
             host: std::env::var("HOSTNAME")
                 .ok()
@@ -3968,6 +3989,33 @@ impl AlertSink for CutSink {
             self.inner.deliver(envelope)
         }
     }
+}
+
+/// §6's level for an envelope: the settings' `Privacy` in the alert crate's terms.
+fn privacy_level(privacy: Privacy) -> PrivacyLevel {
+    match privacy {
+        Privacy::Minimal => PrivacyLevel::Minimal,
+        Privacy::Standard => PrivacyLevel::Standard,
+        Privacy::Verbose => PrivacyLevel::Verbose,
+    }
+}
+
+/// §6: the level the configured entry for `name` chose, if it chose one. The first entry of that
+/// type is the one `configured_sink` builds, so the two always describe the same channel.
+fn sink_privacy(name: &str, settings: &Settings) -> Option<PrivacyLevel> {
+    settings
+        .alerts
+        .sinks
+        .iter()
+        .find_map(|sink| match (name, sink) {
+            ("file", Sink::File { privacy, .. }) => *privacy,
+            ("telegram", Sink::Telegram { privacy, .. }) => *privacy,
+            ("slack", Sink::Slack { privacy, .. }) => *privacy,
+            ("webhook", Sink::Webhook { privacy, .. }) => *privacy,
+            // An `exec` channel renders nothing that has a level; it runs the command.
+            _ => None,
+        })
+        .map(privacy_level)
 }
 
 /// One sink by name (`docs/alerting.md` §3), built from the configuration the user already has.
