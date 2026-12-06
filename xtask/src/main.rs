@@ -28,6 +28,20 @@ const GATES: &[(&str, &[&str])] = &[
     ("test", &["test", "--workspace"]),
 ];
 
+/// Gates that only mean something where no agent is visible (T-246): this host runs one, so §6.4
+/// keeps a session warm and these read a WARM loop instead of an IDLE one. `scripts/no-agent.sh`
+/// runs them in a fresh user + PID namespace with the capability sources an ordinary user gets.
+const NO_AGENT_GATES: &[(&str, &[&str])] = &[
+    (
+        "test-no-agent",
+        &["test", "-p", "daemon", "--test", "runtime", "runtime_wake_"],
+    ),
+    (
+        "idle-no-agent",
+        &["test", "-p", "daemon", "--release", "--test", "idle_budget"],
+    ),
+];
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -126,7 +140,10 @@ fn main() -> ExitCode {
 
 fn usage() {
     println!("usage: cargo run -p xtask -- <task>");
-    println!("  check   fmt --check, clippy --all-targets -D warnings, test (same gates as CI)");
+    println!(
+        "  check   fmt --check, clippy --all-targets -D warnings, test (same gates as CI), \
+         then `runtime_wake_` and `idle_budget --release` under `scripts/no-agent.sh`"
+    );
     println!(
         "  spike egress --requests 50                 short-connection attribution spike (T-090)"
     );
@@ -151,6 +168,35 @@ fn check() -> ExitCode {
                     "xtask: could not run `{}`: {error}",
                     cargo.to_string_lossy()
                 );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    // T-246: an IDLE number read on a host with an agent on it is a WARM one, so these run where
+    // no agent is visible. The wrapper exits 2 when the host cannot provide that; refusing is the
+    // point, so a non-zero exit fails the gate instead of silently measuring the host.
+    let wrapper = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(|root| root.join("scripts/no-agent.sh"))
+        .unwrap_or_else(|| std::path::PathBuf::from("scripts/no-agent.sh"));
+    for (name, args) in NO_AGENT_GATES {
+        println!(
+            "==> {name}: {} cargo {} (no agent visible)",
+            wrapper.display(),
+            args.join(" ")
+        );
+        match Command::new(&wrapper).arg(&cargo).args(*args).status() {
+            Ok(status) if status.success() => {}
+            Ok(status) => {
+                eprintln!(
+                    "xtask: `{name}` gate failed ({status}); if the wrapper exited 2 the host \
+                     cannot run without an agent visible"
+                );
+                return ExitCode::FAILURE;
+            }
+            Err(error) => {
+                eprintln!("xtask: could not run `{}`: {error}", wrapper.display());
                 return ExitCode::FAILURE;
             }
         }

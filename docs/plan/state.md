@@ -9,7 +9,7 @@
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-246 | `scripts/no-agent.sh`: run a command where no agent is visible and sources are unprivileged; `xtask check` runs `runtime_wake_` and `idle_budget --release` through it; closes T-185/T-188 | S | next |
+| T-242 | **Spec card (docs only):** a credential file's change never stores a value (NEW-14); §1.1 carries `vendor_shaped`, §3.2 REL-002 branch 2, alerting privacy + one scrub | S | next |
 
 ## Next
 
@@ -19,13 +19,13 @@
 ## Blocked
 - **T-241 (blocked):** the shipped shell has no hidden/tray state; unblocked by T-257. Open window measured 209.2 MB PSS (release bundle, fake home).
 - **NEW-14 (P0, fourth audit):** T-210 diffs `~/.claude/.credentials.json` and `~/.codex/auth.json`, so tokens are stored in `config.change`, shown in Activity and written by `export.bundle` — fixed by T-242/T-243; nothing from T-210 on merges before.
-- **T-185/T-188 (partial):** green on a host with no agent (`unshare -r -p -f --mount-proc setpriv --bounding-set -net_admin,-sys_admin`): idle 0.149–0.199 wakeups/s, CPU 0.000 %, RSS 9.6 MB, 0 MB/h; `runtime_wake_` 3/3. T-246 makes that the Verify.
 - **T-204 (partial):** fanotify reader not built (T-258); in a user namespace the probe picks a proc connector that delivers nothing (T-252).
 - **T-173 (partial):** PSS over budget on the spike harness; superseded by T-241's shipped-bundle number.
 
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-246 | `scripts/no-agent.sh` runs a command in a fresh user + PID namespace with `net_admin`/`sys_admin` dropped, exits 2 with the reason instead of falling back; `xtask check` runs `runtime_wake_` and `idle_budget --release` through it, closing T-185/T-188 (idle 0.149 wakeups/s, 0.000 % CPU, 9.6 MB, 0 MB/h; wake 3/3) | 2026-12-06 |
 | T-240 | `ui/src/i18n/id.ts` (464 keys) behind one `t`; `app.locale` switches the window live with English fallback, and a test counts any key id lacks | 2026-12-06 |
 | T-239 | every visible string of the window is `ui/src/i18n/en.ts` (458 keys) read through one `t(key)`; all 119 existing tests pass unedited, the new negative walks every `.tsx` | 2026-12-06 |
 
