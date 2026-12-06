@@ -350,3 +350,18 @@
     border: 1px solid var(--ah-border);
     border-radius: var(--ah-radius-md);
 }
+
+/* T-290: every change is written at once, so the row confirms it. */
+.ah-setting-saved {
+    display: block;
+    min-height: 1.25rem;
+    margin-top: 0.3rem;
+    color: var(--ah-ok-text);
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+
+.ah-setting-error {
+    color: var(--ah-critical-text, var(--ah-text));
+    font-weight: 600;
+}

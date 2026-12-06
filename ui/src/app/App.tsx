@@ -68,6 +68,7 @@ import {
     type MediaQuery,
 } from "../theme/apply";
 import { setLocale, t, useLocale } from "../i18n/en";
+import { SETTING_SAVED_EVENT } from "../settings/backend";
 
 export interface AppProps {
     /** Defaults to `status.get` through the shell; tests pass their own. */
@@ -134,6 +135,15 @@ export function App({
     const [revision, setRevision] = useState(0);
     /** The theme the toggle writes next: the last resolved one, so `system` flips to a literal. */
     const [themeChoice, setThemeChoice] = useState<ThemeName | null>(null);
+    // T-290: Settings writes `app.theme` too; each saved change re-reads it so it applies at once.
+    const [themeVersion, setThemeVersion] = useState(0);
+    useEffect(() => {
+        const onSaved = (event: Event) => {
+            if ((event as CustomEvent<string>).detail === "app.theme") setThemeVersion(version => version + 1);
+        };
+        window.addEventListener(SETTING_SAVED_EVENT, onSaved);
+        return () => window.removeEventListener(SETTING_SAVED_EVENT, onSaved);
+    }, []);
     // §3's `app.locale`: the window redraws from the new table the moment it changes, and the
     // language the daemon reports at boot is the one the first frame draws in (T-240).
     const activeLocale = useLocale();
@@ -248,7 +258,7 @@ export function App({
             cancelled = true;
             stop?.();
         };
-    }, [loadTheme, matchMedia]);
+    }, [themeVersion, loadTheme, matchMedia]);
 
     // `app.locale` is read once, here, rather than in one screen: it belongs to the window, not to
     // the settings page, and it must not be re-read on every batch (the settings screen's own

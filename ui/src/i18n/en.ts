@@ -355,6 +355,8 @@ export const en = {
     "settings.sni_only_with_capture_proxy_or_high_fidelity": "SNI, only with capture, proxy, or high-fidelity",
     "settings.snoozes": "Snoozes",
     "settings.snoozes_unavailable": "Snoozes unavailable: ",
+    "settings.saved": "✓ Saved",
+    "settings.not_saved": "Not saved:",
     "settings.source": "source: ",
     "settings.srv_shared_env": "e.g. ~/shared/.env",
     "settings.stable": "Stable",

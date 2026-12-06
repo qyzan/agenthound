@@ -470,3 +470,36 @@ describe("settings", () => {
         await waitFor(() => expect(text()).toContain("Nothing is snoozed."));
     });
 });
+
+describe("settings save feedback (T-290)", () => {
+    it("settings_saved_a_change_says_saved_in_its_row", async () => {
+        const backend = fakeBackend();
+        const { container } = render(<Settings backend={backend} />);
+        await screen.findByLabelText("Start at login");
+        const select = container.querySelector('[data-key="app.theme"] select') as HTMLSelectElement;
+        fireEvent.change(select, { target: { value: "light" } });
+        await waitFor(() => expect(backend.set).toHaveBeenCalledWith("app.theme", "light"));
+        const status = await waitFor(() => {
+            const node = container.querySelector('[data-key="app.theme"] .ah-setting-saved') as HTMLElement;
+            expect(node.textContent).toContain("Saved");
+            return node;
+        });
+        expect(status.getAttribute("role")).toBe("status");
+    });
+
+    it("settings_saved_a_refused_change_says_not_saved_and_never_saved", async () => {
+        const backend = fakeBackend({
+            set: vi.fn(async () => {
+                throw new Error("daemon refused the value");
+            }),
+        });
+        const { container } = render(<Settings backend={backend} />);
+        await screen.findByLabelText("Start at login");
+        const select = container.querySelector('[data-key="app.theme"] select') as HTMLSelectElement;
+        fireEvent.change(select, { target: { value: "light" } });
+        const alert = await screen.findByRole("alert");
+        expect(alert.textContent).toContain("Not saved:");
+        expect(alert.textContent).toContain("daemon refused the value");
+        expect(container.querySelector('[data-key="app.theme"] .ah-setting-saved')!.textContent).toBe("");
+    });
+});

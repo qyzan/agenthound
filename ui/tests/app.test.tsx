@@ -406,6 +406,25 @@ describe("app shell", () => {
         ).toBeTruthy();
     });
 
+    it("app_theme_a_theme_saved_in_settings_applies_at_once", async () => {
+        let stored = "dark";
+        render(
+            <App
+                loadStatus={async () => LIVE}
+                subscribeDeepLink={noDeepLinks}
+                loadTheme={async () => stored}
+                setSetting={vi.fn(async () => {})}
+            />,
+        );
+        await waitFor(() => expect(document.documentElement.dataset.theme).toBe("dark"));
+        // Settings wrote `app.theme` and announced it (T-290).
+        stored = "light";
+        act(() => {
+            window.dispatchEvent(new CustomEvent("agenthound:setting-saved", { detail: "app.theme" }));
+        });
+        await waitFor(() => expect(document.documentElement.dataset.theme).toBe("light"));
+    });
+
     it("app_degraded_daemon_shows_the_notice_and_never_the_tabs", async () => {
         render(<App loadStatus={async () => DEGRADED} subscribeDeepLink={noDeepLinks} />);
 

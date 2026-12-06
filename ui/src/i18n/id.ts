@@ -351,6 +351,8 @@ export const id: Partial<Record<Key, string>> = {
     "settings.sni_only_with_capture_proxy_or_high_fidelity": "SNI, hanya dengan capture, proxy, atau high-fidelity",
     "settings.snoozes": "Penundaan",
     "settings.snoozes_unavailable": "Penundaan tidak tersedia: ",
+    "settings.saved": "✓ Tersimpan",
+    "settings.not_saved": "Tidak tersimpan:",
     "settings.source": "sumber: ",
     "settings.srv_shared_env": "mis. ~/bersama/.env",
     "settings.stable": "Stabil",

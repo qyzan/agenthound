@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 
 import "../components/screen.css";
 import { Button } from "../components/primitives";
-import { ipcSettings, type SettingsBackend, type SettingsSnapshot, type SnoozeView } from "./backend";
+import { ipcSettings, type SettingsBackend, type SettingsSnapshot, type SnoozeView, SETTING_SAVED_EVENT } from "./backend";
 import { familyLabel, type AgentFamily } from "./families";
 import { previewPayload, type PrivacyLevel } from "./privacy";
 import "./settings.css";
@@ -43,6 +43,8 @@ export function Settings({ backend = ipcSettings, revision = 0, rulesBundle }: S
     const [snapshot, setSnapshot] = useState<SettingsSnapshot | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [errors, setErrors] = useState<Record<string, string>>({});
+    // T-290: a change is written the moment it is made, so each row says when it was saved.
+    const [saved, setSaved] = useState<Record<string, number>>({});
     // Which fields hold text the user typed and has not committed; a batch must not replace them.
     const [drafts, setDrafts] = useState<Record<string, boolean>>({});
     const dirty = Object.values(drafts).some(Boolean);
@@ -89,6 +91,19 @@ export function Settings({ backend = ipcSettings, revision = 0, rulesBundle }: S
                           sources: { ...prev.sources, [key]: "file" as Source },
                       }
                     : prev,
+            );
+            window.dispatchEvent(new CustomEvent(SETTING_SAVED_EVENT, { detail: key }));
+            const at = Date.now();
+            setSaved(prev => ({ ...prev, [key]: at }));
+            window.setTimeout(
+                () =>
+                    setSaved(prev => {
+                        if (prev[key] !== at) return prev;
+                        const next = { ...prev };
+                        delete next[key];
+                        return next;
+                    }),
+                2500,
             );
         } catch (error) {
             setErrors(prev => ({ ...prev, [key]: String(error) }));
@@ -161,6 +176,7 @@ export function Settings({ backend = ipcSettings, revision = 0, rulesBundle }: S
                         value={valueFor(control.key)}
                         source={sourceFor(control.key)}
                         error={errors[control.key]}
+                        saved={saved[control.key] !== undefined}
                         backend={backend}
                         save={save}
                         values={snapshot.values}
@@ -233,6 +249,7 @@ interface RowProps {
     value: unknown;
     source: Source;
     error?: string;
+    saved?: boolean;
     backend: SettingsBackend;
     save: (key: string, value: unknown) => Promise<void>;
     values: Record<string, unknown>;
@@ -255,6 +272,7 @@ function ControlRow({
     onDraft,
     privacyLevel,
     showKeys,
+    saved,
 }: RowProps) {
     const disabled = control.unavailable !== undefined;
     return (
@@ -280,7 +298,7 @@ function ControlRow({
                 )}
                 {error && (
                     <div role="alert" className="ah-setting-error">
-                        {control.key}: {error}
+                        {t("settings.not_saved")} {error}
                     </div>
                 )}
             </div>
@@ -295,6 +313,9 @@ function ControlRow({
                     onDraft={unsaved => onDraft(control.key, unsaved)}
                     privacyLevel={privacyLevel}
                 />
+                <span role="status" aria-live="polite" className="ah-setting-saved" data-shown={saved ? "true" : undefined}>
+                    {saved ? t("settings.saved") : ""}
+                </span>
             </div>
         </div>
     );

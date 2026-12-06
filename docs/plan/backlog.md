@@ -467,6 +467,7 @@ budget stays. M6.11's decisions still hold (merge pages when D1/D2 or band-raisi
 | T-287 | M | T-286 | Settings: sub-tab bar with one boxed-list section at a time, switches, hidden config keys, danger zone last; session cards show the command and a "background service" tag | `ui/src/settings/Settings.tsx`, `ui/src/agents/Agents.tsx`, `crates/daemon/src/api.rs` | `npm --prefix ui test`; `cargo test -p daemon --lib cmdline` | ✅ |
 | T-288 | S | T-286, T-287 | Health rows: title + summary left, a short status (Full / Limited / Unavailable / Degraded) in a fixed right column, the long fidelity text moves into the detail; Settings pane up to 64rem | `ui/src/doctor/`, `ui/src/settings/settings.css`, i18n | `npm --prefix ui test`; the reviewer's screen check | ✅ |
 | T-289 | S | T-288 | An opened Health check is a two-column table (Status, Source, Sees, Cannot see, Why, Fix; a degraded state: Status, What happened, Consequence, Fix) | `ui/src/doctor/`, i18n | `npm --prefix ui test`; the reviewer's screen check | ✅ |
+| T-290 | S | T-287 | Every settings row says ✓ Saved when the daemon accepted the change and Not saved: <reason> when it refused it; a theme chosen in Settings applies to the window at once (App re-reads `app.theme` on a saved-setting event) | `ui/src/settings/`, `ui/src/app/App.tsx`, i18n | `npm --prefix ui test` (+3 tests); checked in the browser | ✅ |
 
 ---
 

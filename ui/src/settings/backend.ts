@@ -73,3 +73,6 @@ export const ipcSettings: SettingsBackend = {
         return answer.entries;
     },
 };
+
+/** T-290: fired on `window` with the key as `detail` after a setting was written. */
+export const SETTING_SAVED_EVENT = "agenthound:setting-saved";
