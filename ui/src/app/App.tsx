@@ -68,7 +68,7 @@ import {
     type MediaQuery,
 } from "../theme/apply";
 import { setLocale, t, useLocale } from "../i18n/en";
-import { SETTING_SAVED_EVENT } from "../settings/backend";
+import { DAEMON_STOPPED_EVENT, SETTING_SAVED_EVENT } from "../settings/backend";
 
 export interface AppProps {
     /** Defaults to `status.get` through the shell; tests pass their own. */
@@ -144,6 +144,19 @@ export function App({
         window.addEventListener(SETTING_SAVED_EVENT, onSaved);
         return () => window.removeEventListener(SETTING_SAVED_EVENT, onSaved);
     }, []);
+    // §8: *Hentikan daemon* is an action, not a key. Once the daemon accepted it, the window asks
+    // `status.get` again and shows the notice — a stopped monitor must not leave live data on
+    // screen. The short wait covers the tick between the answer and the socket going away.
+    useEffect(() => {
+        const onStopped = () => {
+            window.setTimeout(() => {
+                void loadStatus().then(next => setState(next)).catch(() => {});
+            }, 400);
+        };
+        window.addEventListener(DAEMON_STOPPED_EVENT, onStopped);
+        return () => window.removeEventListener(DAEMON_STOPPED_EVENT, onStopped);
+    }, [loadStatus]);
+
     // §3's `app.locale`: the window redraws from the new table the moment it changes, and the
     // language the daemon reports at boot is the one the first frame draws in (T-240).
     const activeLocale = useLocale();
@@ -426,6 +439,10 @@ export function App({
     if (state === null) {
         return (
             <div className="ah-window" style={{ padding: "3rem 2rem" }} role="status">
+                <ResizeEdges />
+                <div className="ah-plain-bar" data-tauri-drag-region>
+                    <WindowControls />
+                </div>
                 {t("app.asking_the_daemon")}</div>
         );
     }
@@ -514,9 +531,10 @@ export function App({
                         <Button
                             variant="secondary"
                             onClick={toggleTheme}
-                            aria-label={`Theme: ${themeChoice ?? "dark"}. Switch to ${
-                                themeChoice === "light" ? "dark" : "light"
-                            }`}
+                            aria-label={t("app.theme_toggle", {
+                                theme: themeChoice ?? "dark",
+                                next: themeChoice === "light" ? "dark" : "light",
+                            })}
                         >
                             {themeChoice === "light" ? "☀" : "☾"}
                         </Button>

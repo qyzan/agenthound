@@ -43,6 +43,15 @@ export async function startMonitoring(): Promise<DaemonState> {
 }
 
 /**
+ * `daemon.stop` (`docs/desktop.md` §5): *Hentikan daemon*. The daemon leaves its loop and removes
+ * its socket and token, the shutdown SIGTERM asks for; the window re-reads `status.get` afterwards
+ * and shows §8's notice rather than stale live data.
+ */
+export async function stopDaemon(): Promise<void> {
+    await daemonRequest("daemon.stop");
+}
+
+/**
  * `app.autostart` (`docs/desktop.md` §3): the shell writes or removes the session's login entry
  * (`$XDG_CONFIG_HOME/autostart/agenthound.desktop`), because only the shell knows which binary a
  * session should run. Outside the shell nothing is installed, like the tray.

@@ -664,6 +664,7 @@ impl Methods for Api<'_> {
             "scan.cancel" => self.scan_cancel(),
             "sinks.test" => self.sinks_test(args),
             "doctor.report" => self.doctor_report(),
+            "daemon.stop" => self.daemon_stop(),
             "export.bundle" => self.export_bundle(args),
             "hook.event" => self.hook_event(args),
             "sessions.list" => self.sessions_list(),
@@ -1883,6 +1884,20 @@ fn synthetic_envelope() -> AlertEnvelope {
             os: std::env::consts::OS.to_string(),
             ah_version: env!("CARGO_PKG_VERSION").to_string(),
         },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// daemon.stop — the window's *Hentikan daemon*
+// ---------------------------------------------------------------------------
+
+impl Api<'_> {
+    /// The loop leaves on its next tick and takes the socket and its token with it (T-165), the
+    /// same shutdown SIGTERM asks for; the answer says the request was received, not that the
+    /// process is already gone.
+    fn daemon_stop(&self) -> Result<Value, String> {
+        crate::request_stop();
+        Ok(json!({ "stopping": true }))
     }
 }
 

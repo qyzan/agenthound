@@ -32,6 +32,20 @@ fi
 cd "$root/ui"
 npm ci --silent
 npm run build
+
+# The installed app must work on its own: the monitor and the CLI ship beside the shell as Tauri
+# sidecars (`bundle.externalBin`), so an installed package needs no separate download. A source
+# checkout keeps using the headless binaries directly — this copy exists only for the bundler.
+triple=$(rustc -vV | sed -n 's/^host: //p')
+ext=""
+case "$(uname -s)" in
+MINGW* | MSYS* | CYGWIN*) ext=".exe" ;;
+esac
+cargo build --release -p cli -p daemon
+mkdir -p binaries
+cp "$root/target/release/agenthound$ext" "binaries/agenthound-$triple$ext"
+cp "$root/target/release/agenthoundd$ext" "binaries/agenthoundd-$triple$ext"
+
 cargo tauri build --features desktop --bundles "$bundles"
 
 # Bundle paths, whatever the platform put them in.

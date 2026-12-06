@@ -161,6 +161,20 @@
     gap: 0.4rem;
 }
 
+/* The notice and loading screens have no shell header, but the window is still the user's to
+   move, minimise and close (T-285): the same controls sit in a drag strip on top. */
+.ah-plain-bar {
+    position: fixed;
+    top: 0;
+    right: 0;
+    left: 0;
+    z-index: 90;
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    padding: 0.6rem 0.9rem;
+}
+
 .ah-winctl {
     display: flex;
     gap: 0.25rem;

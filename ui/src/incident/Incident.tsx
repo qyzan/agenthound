@@ -11,7 +11,7 @@ import { ipcIncident, type IncidentBackend } from "./backend";
 import { localTime } from "./Timeline";
 import type { EvidenceItem, Incident as IncidentRecord, RemediationStep } from "./types";
 import "./incident.css";
-import { t } from "../i18n/en";
+import { t, type Key } from "../i18n/en";
 
 export interface IncidentProps {
     id: string;
@@ -29,11 +29,11 @@ const SEVERITY_TONE: Record<string, Tone> = {
     medium: "warn",
     low: "warn",
 };
-const SEVERITY_WORD: Record<string, string> = {
-    critical: "Critical",
-    high: "High",
-    medium: "Medium",
-    low: "Low",
+const SEVERITY_WORD: Record<string, Key> = {
+    critical: "incident.severity_critical",
+    high: "incident.severity_high",
+    medium: "incident.severity_medium",
+    low: "incident.severity_low",
 };
 
 /** The one config change a diff can be drawn from: the sensor's key, old value and new one. */
@@ -176,7 +176,10 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
         <div className="ah-incident">
             <header className="ah-incident-header">
                 <div className="ah-incident-heading">
-                    <SeverityTag tone={tone} label={SEVERITY_WORD[severity] ?? t("incident.severity_not_reported")} />
+                    <SeverityTag
+                        tone={tone}
+                        label={SEVERITY_WORD[severity] ? t(SEVERITY_WORD[severity]) : t("incident.severity_not_reported")}
+                    />
                     <h1 className="ah-incident-title">{incident.five_lines.what_happened}</h1>
                     <p className="ah-muted">
                         {t("incident.rule")}<code>{incident.rule}</code> {t("incident.incident_2")}<code>{incident.id}</code>
@@ -276,7 +279,7 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
                                             <button
                                                 className="ah-evidence-row"
                                                 aria-expanded={openEvidence === item.id}
-                                                aria-label={`evidence ${item.id}`}
+                                                aria-label={t("incident.evidence_label", { id: item.id })}
                                                 onClick={() =>
                                                     setOpenEvidence(current =>
                                                         current === item.id ? null : item.id,

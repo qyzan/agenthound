@@ -3176,3 +3176,60 @@ fn runtime_retention_keeps_rows_inside_their_window() {
     assert!(store.verify().unwrap().is_empty());
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Positive: `daemon.stop` — the window's *Hentikan daemon* — leaves the loop the way SIGTERM
+/// does: the process exits cleanly, and the socket and its token are gone (T-165).
+#[test]
+fn runtime_daemon_stop_exits_and_removes_the_socket() {
+    let dir = temp_dir("daemon-stop");
+    let (mut child, socket) = spawn_daemon(&dir, "[alerts]\n");
+    let token = agenthound_core::ipc::read_token(&socket);
+    let answer = ask(&socket, &Request::new("daemon.stop", token));
+    assert!(answer.ok, "daemon.stop failed: {answer:?}");
+    assert_eq!(
+        answer.result,
+        Some(serde_json::json!({ "stopping": true })),
+        "the answer says the request was received"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut exit = None;
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait().expect("wait for agenthoundd") {
+            exit = Some(status);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let status = exit.expect("the daemon leaves the loop after daemon.stop");
+    assert!(
+        status.success(),
+        "a stop is a clean shutdown, not a crash: {status:?}"
+    );
+    assert!(!socket.exists(), "shutdown removes the socket");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Negative: without the session token `daemon.stop` is refused like every other method (§5), and
+/// the daemon keeps serving — a stale window cannot end monitoring.
+#[test]
+fn runtime_daemon_stop_without_the_token_is_refused() {
+    let dir = temp_dir("daemon-stop-no-token");
+    let (mut child, socket) = spawn_daemon(&dir, "[alerts]\n");
+    let refused = ask(&socket, &Request::new("daemon.stop", None));
+    assert!(
+        !refused.ok,
+        "a tokenless daemon.stop must be refused: {refused:?}"
+    );
+    assert_eq!(refused.error.as_deref(), Some("missing token"));
+
+    let token = agenthound_core::ipc::read_token(&socket);
+    let status = ask(&socket, &Request::new("status.get", token));
+    assert!(
+        status.ok,
+        "the daemon still answers after the refusal: {status:?}"
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&dir);
+}

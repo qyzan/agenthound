@@ -100,16 +100,21 @@ export function Doctor({ backend = ipcDoctor, revision = 0 }: DoctorProps) {
                         warn
                         open={open.has(`degraded-${state.id}`)}
                         onToggle={toggle}
-                        lead={<SeverityTag tone="warn" label="Degraded" />}
+                        lead={<SeverityTag tone="warn" label={t("doctor.degraded")} />}
                         title={state.title}
                         summary={state.detail}
                     >
                         <DetailTable
                             rows={[
-                                [t("doctor.detail_status"), <SeverityTag tone="warn" label="Degraded" />],
+                                [t("doctor.detail_status"), <SeverityTag tone="warn" label={t("doctor.degraded")} />],
                                 [t("doctor.detail_what"), <span className="ah-check-text">{state.detail}</span>],
                                 [t("doctor.detail_consequence"), state.consequence],
-                                state.fix ? [t("doctor.detail_fix"), <Fix upgrade={state.fix} label={`fix ${state.id}`} />] : null,
+                                state.fix
+                                    ? [
+                                          t("doctor.detail_fix"),
+                                          <Fix upgrade={state.fix} label={t("doctor.fix_label", { id: state.id })} />,
+                                      ]
+                                    : null,
                             ]}
                         />
                     </CheckRow>
@@ -143,7 +148,13 @@ export function Doctor({ backend = ipcDoctor, revision = 0 }: DoctorProps) {
                                 [t("doctor.cannot_see"), row.capability.misses],
                                 row.reason ? [t("doctor.detail_why"), row.reason] : null,
                                 row.fidelity !== "full" && row.capability.upgrade
-                                    ? [t("doctor.detail_fix"), <Fix upgrade={row.capability.upgrade} label={`fix ${row.capability.id}`} />]
+                                    ? [
+                                          t("doctor.detail_fix"),
+                                          <Fix
+                                              upgrade={row.capability.upgrade}
+                                              label={t("doctor.fix_label", { id: row.capability.id })}
+                                          />,
+                                      ]
                                     : null,
                             ]}
                         />
@@ -244,7 +255,7 @@ function Fix({ upgrade, label }: { upgrade: Upgrade; label: string }) {
         <div className="ah-doctor-fix">
             <div className="ah-fix-command">
                 <code data-fix>{upgrade.value}</code>
-                <Button variant="quiet" aria-label={`copy ${label}`} onClick={copy}>
+                <Button variant="quiet" aria-label={t("doctor.copy_label", { label })} onClick={copy}>
                     {t("doctor.copy")}</Button>
                 {copied && (
                     <span role="status" className="ah-fix-status">

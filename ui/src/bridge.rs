@@ -55,8 +55,11 @@ pub fn daemon_binary() -> Option<PathBuf> {
 }
 
 /// The daemon shipped beside the shell. Split out so a test can point it at a fake directory.
+///
+/// An installed package puts it in the same directory as the shell (`usr/bin` in a `.deb`, the
+/// `.app`'s `Contents/MacOS`, or the install dir on Windows), which is why the suffix matters.
 pub fn sibling_daemon(dir: &Path) -> Option<PathBuf> {
-    let candidate = dir.join("agenthoundd");
+    let candidate = dir.join(format!("agenthoundd{}", std::env::consts::EXE_SUFFIX));
     candidate.is_file().then_some(candidate)
 }
 
@@ -68,21 +71,15 @@ pub fn start_monitoring() -> DaemonState {
     if let live @ DaemonState::Live(_) = status() {
         return live;
     }
-    let mut command = match daemon_binary() {
-        Some(binary) => Command::new(binary),
-        None => Command::new("agenthoundd"),
-    };
-    // Detached on purpose: quitting the window stops the app only, and the daemon keeps running.
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Err(error) = command.spawn() {
+    let binary = daemon_binary();
+    if let Err(error) = spawn_daemon(binary.as_deref()) {
         return DaemonState::Degraded {
             reason: format!("could not start agenthoundd: {error}"),
         };
     }
-    let deadline = Instant::now() + Duration::from_secs(3);
+    // Generous: the first run can migrate a large store before the socket appears, and the notice
+    // should not call a daemon that is still starting a failure.
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let live @ DaemonState::Live(_) = status() {
             return live;
@@ -92,6 +89,52 @@ pub fn start_monitoring() -> DaemonState {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// Runs `agenthoundd` so that quitting the window never stops it.
+///
+/// A desktop launcher (KDE, GNOME) starts the shell inside a transient systemd unit, and systemd
+/// kills every process left in the unit's cgroup when the unit stops — a plain `spawn` would
+/// therefore take the daemon down with the window (the opposite of `docs/desktop.md` §4). When the
+/// shell itself is under systemd, the daemon gets its own transient unit; anywhere else (terminal,
+/// macOS, Windows) the detached child already outlives the window.
+fn spawn_daemon(binary: Option<&Path>) -> std::io::Result<()> {
+    let program = binary
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from(format!("agenthoundd{}", std::env::consts::EXE_SUFFIX)));
+    if cfg!(target_os = "linux") && std::env::var_os("INVOCATION_ID").is_some() {
+        let mut run = Command::new("systemd-run");
+        run.args([
+            "--user",
+            "--quiet",
+            "--collect",
+            "--unit=agenthoundd",
+            "--service-type=exec",
+        ]);
+        // The unit starts from the user manager's environment; pass the socket choice through so
+        // the daemon binds where this shell is looking.
+        for name in ["AGENTHOUNDD_SOCKET", "AGENTHOUNDD_RUN_MS"] {
+            if let Some(value) = std::env::var_os(name) {
+                run.arg(format!("--setenv={name}={}", value.to_string_lossy()));
+            }
+        }
+        run.arg(&program)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Ok(started) = run.status()
+            && started.success()
+        {
+            return Ok(());
+        }
+        // No user manager (or it refused): the detached child is still better than nothing.
+    }
+    Command::new(&program)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
 }
 
 /// Any other method of `docs/desktop.md` §5, passed through unchanged.

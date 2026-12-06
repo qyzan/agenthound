@@ -76,3 +76,6 @@ export const ipcSettings: SettingsBackend = {
 
 /** T-290: fired on `window` with the key as `detail` after a setting was written. */
 export const SETTING_SAVED_EVENT = "agenthound:setting-saved";
+
+/** Fired on `window` once `daemon.stop` was accepted, so the shell re-reads `status.get`. */
+export const DAEMON_STOPPED_EVENT = "agenthound:daemon-stopped";

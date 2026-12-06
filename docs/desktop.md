@@ -254,6 +254,7 @@ for the GUI.
 | `settings.get` / `settings.set` / `settings.reset` | the schema in §3 |
 | `sinks.test` | per-sink synthetic alert |
 | `scan.start` / `scan.cancel` | COLD pass, with progress events |
+| `daemon.stop` | clean shutdown: the loop exits and removes its socket and token, as SIGTERM does |
 | `export.bundle` | write a redacted bundle to a chosen path |
 | `allowlist.add` / `allowlist.list` | allow a destination or path with a mandatory reason; list entries with their reason, caller and time |
 | `snooze.add` / `snooze.list` | mute a rule or a project for 1–7 days with a reason; list the mutes still running with the moment they end |

@@ -2392,6 +2392,19 @@ pub fn stop_requested() -> bool {
     STOP.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// Ask the running daemon to stop (`daemon.stop`, the window's *Hentikan daemon*): the loop leaves
+/// on its next tick and removes the socket and its token, exactly as SIGTERM does.
+///
+/// Like the signal handler it rings the wake pipe, so an idle loop answers at once instead of after
+/// the next digest window.
+pub fn request_stop() {
+    STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+    let fd = WAKE_FD.load(std::sync::atomic::Ordering::SeqCst);
+    if fd >= 0 {
+        write_wake(fd);
+    }
+}
+
 fn clear_stop_request() {
     STOP.store(false, std::sync::atomic::Ordering::SeqCst);
 }

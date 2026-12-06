@@ -4,11 +4,12 @@
 import React from "react";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Settings } from "../src/settings/Settings";
 import type { SettingsBackend, SettingsSnapshot } from "../src/settings/backend";
+import { DAEMON_STOPPED_EVENT } from "../src/settings/backend";
 import { AGENT_FAMILIES, familyLabel } from "../src/settings/families";
 import { contrastRatio } from "../src/theme/contrast";
 import { THEMES } from "../src/theme/tokens";
@@ -501,5 +502,26 @@ describe("settings save feedback (T-290)", () => {
         expect(alert.textContent).toContain("Not saved:");
         expect(alert.textContent).toContain("daemon refused the value");
         expect(container.querySelector('[data-key="app.theme"] .ah-setting-saved')!.textContent).toBe("");
+    });
+});
+
+/** §8: ending the daemon is a two-step action, and the window hears that it happened. */
+describe("daemon lifecycle", () => {
+    it("stops the daemon on the second click and announces it", async () => {
+        const stop = vi.fn(async () => {});
+        const heard = vi.fn();
+        window.addEventListener(DAEMON_STOPPED_EVENT, heard);
+        render(<Settings backend={fakeBackend()} stopDaemon={stop} />);
+        await screen.findByRole("tab", { name: "Monitoring" });
+        openTab("Monitoring");
+        const control = screen.getByTestId("stop-daemon");
+        const button = within(control).getByRole("button");
+        fireEvent.click(button);
+        expect(stop, "the first click only arms the action").not.toHaveBeenCalled();
+        fireEvent.click(button);
+        await waitFor(() => expect(stop).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(heard).toHaveBeenCalledTimes(1));
+        expect(within(control).getByRole("status")).toBeTruthy();
+        window.removeEventListener(DAEMON_STOPPED_EVENT, heard);
     });
 });

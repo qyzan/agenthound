@@ -221,6 +221,24 @@ describe("i18n", () => {
         expect(document.querySelector(".ah-window")?.getAttribute("data-locale")).toBe("id");
         expect(screen.getByRole("button", { name: "Agen" })).toBeTruthy();
         expect(text()).not.toContain("Needs attention");
+        // The settings tables are rebuilt on the switch: their labels are not frozen at import.
+        expect(text()).toContain("Mulai saat login");
+        expect(text()).toContain("Pantau direktori home");
+        expect(text()).not.toContain("Start at login");
+        expect(text()).not.toContain("Watch home directory");
+        expect(text()).not.toContain("High-fidelity sensors");
+    });
+
+    it("i18n_id_shortcut_sheet_reads_the_catalogue", () => {
+        setLocale("id");
+        render(<ShortcutSheet onClose={() => {}} />);
+        expect(screen.getByRole("dialog").getAttribute("aria-label")).toBe(
+            t("shortcutsheet.keyboard_shortcuts"),
+        );
+        expect(text()).toContain("Papan ketik");
+        expect(text()).toContain("Buka lembar pintasan ini");
+        expect(text()).toContain("Tray → Buka (atau Ctrl+Shift+A)");
+        expect(text()).not.toContain("Open this shortcut sheet");
     });
 
     it("i18n_a_rendered_screen_reads_its_text_from_the_catalogue", () => {

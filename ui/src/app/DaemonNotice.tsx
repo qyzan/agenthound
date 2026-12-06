@@ -5,6 +5,7 @@ import React, { useState } from "react";
 
 import { Button, Card } from "../components/primitives";
 import { t } from "../i18n/en";
+import { ResizeEdges, WindowControls } from "./WindowControls";
 
 export interface DaemonNoticeProps {
     reason: string;
@@ -35,6 +36,12 @@ export function DaemonNotice({ reason, onStart, onRecheck }: DaemonNoticeProps) 
             role="alert"
             aria-label={t("daemonnotice.daemon_not_running")}
         >
+            {/* The shell's header is not on this screen, so the window controls are: a notice is
+                not a reason to trap the user in a window with no close button (T-285). */}
+            <ResizeEdges />
+            <div className="ah-plain-bar" data-tauri-drag-region>
+                <WindowControls />
+            </div>
             <Card className="ah-notice">
                 <h1 style={title}>{t("daemonnotice.agenthound_is_not_monitoring_yet")}</h1>
                 <p style={lead}>

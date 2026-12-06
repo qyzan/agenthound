@@ -434,6 +434,9 @@ describe("app shell", () => {
         expect(screen.queryByRole("button", { name: "Home" })).toBeNull();
         expect(screen.queryByRole("img", { name: /^tray:/ })).toBeNull();
         expect(screen.getByRole("alert", { name: "daemon not running" })).toBeTruthy();
+        // The notice replaces the shell, not the window: closing it is still possible (T-285).
+        expect(screen.getByRole("button", { name: "Close window" })).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Minimise" })).toBeTruthy();
     });
 
     it("app_shell_is_made_of_tokens_not_hex", () => {

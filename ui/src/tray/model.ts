@@ -1,7 +1,7 @@
 // The tray as a model: what its icon and badge say, what its menu offers, and what a pause means
 // (`docs/desktop.md` §4). Kept free of Tauri so the window and the tests see the same rules.
 
-import { t } from "../i18n/en";
+import { subscribeLocale, t } from "../i18n/en";
 
 export type TrayTone = "calm" | "amber" | "red";
 
@@ -64,13 +64,22 @@ export function badgeCount(incidents: OpenIncident[]): number {
 
 export type TrayMenuItem = "open" | "snooze" | "pause" | "cut" | "quit";
 
-export const TRAY_MENU: { id: TrayMenuItem; label: string }[] = [
-    { id: "open", label: "Open" },
-    { id: "snooze", label: "Snooze 1 h" },
-    { id: "pause", label: "Pause monitoring" },
-    { id: "cut", label: "Cut the cord" },
-    { id: "quit", label: "Quit" },
-];
+function trayMenuTable(): { id: TrayMenuItem; label: string }[] {
+    return [
+        { id: "open", label: t("tray.open") },
+        { id: "snooze", label: t("tray.snooze_1_h") },
+        { id: "pause", label: t("tray.pause_monitoring") },
+        { id: "cut", label: t("tray.cut_the_cord") },
+        { id: "quit", label: t("tray.quit") },
+    ];
+}
+
+export let TRAY_MENU: { id: TrayMenuItem; label: string }[] = trayMenuTable();
+
+/** `app.locale` changed: the menu's labels are read again in the new language. */
+subscribeLocale(() => {
+    TRAY_MENU = trayMenuTable();
+});
 
 /** Quit stops the app, never the daemon: the confirmation says so (§4). */
 export function quitConfirmation(): string {
@@ -113,7 +122,9 @@ export function trayAction(menuId: string): TrayAction | null {
 
 /** What the native icon says when hovered: the tone word, and the badge when there is one. */
 export function trayTooltip(tone: TrayTone, badge: number): string {
-    return badge > 0 ? `agenthound — ${tone}, ${badge} open incidents` : `agenthound — ${tone}`;
+    return badge > 0
+        ? t("tray.tooltip_open", { tone, count: badge })
+        : t("tray.tooltip", { tone });
 }
 
 /**

@@ -2,7 +2,15 @@ import React, { useEffect, useState } from "react";
 
 import "../components/screen.css";
 import { Button } from "../components/primitives";
-import { ipcSettings, type SettingsBackend, type SettingsSnapshot, type SnoozeView, SETTING_SAVED_EVENT } from "./backend";
+import {
+    ipcSettings,
+    type SettingsBackend,
+    type SettingsSnapshot,
+    type SnoozeView,
+    DAEMON_STOPPED_EVENT,
+    SETTING_SAVED_EVENT,
+} from "./backend";
+import { stopDaemon as ipcStopDaemon } from "../ipc_client";
 import { familyLabel, type AgentFamily } from "./families";
 import { previewPayload, type PrivacyLevel } from "./privacy";
 import "./settings.css";
@@ -32,14 +40,19 @@ export interface SettingsProps {
      * the one shipped with the binary, or the refusal that kept the last good one (ADR-0011 §5).
      */
     rulesBundle?: string;
+    /** `daemon.stop`, the one action in Monitoring that is not a key; tests pass their own. */
+    stopDaemon?: () => Promise<void>;
 }
 
 const DURATION = /^\d+(s|m|h|d)$/;
 const WINDOW = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/;
 
-const DELETE_PHRASE = "delete all data";
-
-export function Settings({ backend = ipcSettings, revision = 0, rulesBundle }: SettingsProps) {
+export function Settings({
+    backend = ipcSettings,
+    revision = 0,
+    rulesBundle,
+    stopDaemon = ipcStopDaemon,
+}: SettingsProps) {
     const [snapshot, setSnapshot] = useState<SettingsSnapshot | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [errors, setErrors] = useState<Record<string, string>>({});
@@ -215,6 +228,7 @@ export function Settings({ backend = ipcSettings, revision = 0, rulesBundle }: S
                                         </div>
                                     </div>
                                 )}
+                                {group.id === "monitoring" && <DaemonStop stop={stopDaemon} />}
                                 {controls.filter(control => control.kind !== "reset").map(row)}
                             </div>
                             {group.id === "advanced" && rulesBundle && (
@@ -290,7 +304,7 @@ function ControlRow({
                         {showKeys && (
                             <>
                                 <code>{control.key}</code> = <code>{renderValue(control, value)}</code>{" "}
-                                <span className={pillClass("source")}>{t("settings.source")}{source}</span>
+                                <span className={pillClass("source")}>{t("settings.source")}{sourceLabel(source)}</span>
                             </>
                         )}
                         {disabled && <span className={pillClass("unavailable")}>{control.unavailable}</span>}
@@ -346,6 +360,46 @@ function renderValue(control: Control, value: unknown): string {
 
 function pillClass(kind: "source" | "unavailable" | "privacy"): string {
     return `ah-pill ah-pill-neutral ah-setting-${kind}`;
+}
+
+/** Where an effective value came from, in the window's current language. */
+function sourceLabel(source: Source): string {
+    switch (source) {
+        case "file":
+            return t("settings.source_file");
+        case "env":
+            return t("settings.source_env");
+        case "policy":
+            return t("settings.source_policy");
+        default:
+            return t("settings.source_default");
+    }
+}
+
+/** A channel's severity floor or a sink's, as the window's language words it. */
+function severityLabel(value: string | undefined): string {
+    switch (value) {
+        case "low":
+            return t("settings.severity_low");
+        case "medium":
+            return t("settings.severity_medium");
+        case "critical":
+            return t("settings.severity_critical");
+        default:
+            return t("settings.severity_high");
+    }
+}
+
+/** A privacy level's word, as the window's language words it. */
+function privacyLabel(value: string | undefined): string {
+    switch (value) {
+        case "standard":
+            return t("settings.standard");
+        case "verbose":
+            return t("settings.verbose");
+        default:
+            return t("settings.minimal");
+    }
 }
 
 interface WidgetProps {
@@ -626,7 +680,7 @@ function ListEditor({
                     <Button
                         variant="quiet"
                         className="ah-button-small"
-                        aria-label={`remove ${item}`}
+                        aria-label={t("settings.remove_item", { item })}
                         disabled={disabled}
                         onClick={() => onChange(items.filter(other => other !== item))}
                     >
@@ -667,7 +721,7 @@ function ListEditor({
                 <span className="ah-box-add-label" aria-hidden="true">{t("settings.add_row")}</span>
                 <input
                     className="ah-input"
-                    aria-label={`add ${label}`}
+                    aria-label={t("settings.add_item", { label })}
                     placeholder={placeholder}
                     value={text}
                     disabled={disabled}
@@ -766,10 +820,10 @@ function Channels({
                     <li key={`${sink.type}-${index}`} className="ah-box-row ah-channel-row">
                         <strong>{sink.type}</strong> <code>{maskSecret(sink)}</code>{" "}
                         <span className={pillClass("privacy")}>
-                            {t("settings.privacy")}{sink.privacy ?? privacyLevel}
+                            {t("settings.privacy")}{privacyLabel(sink.privacy ?? privacyLevel)}
                         </span>
                         <span className="ah-setting-privacy">
-                            {sink.min_severity ?? t("settings.high_and_up")}
+                            {severityLabel(sink.min_severity)}
                         </span>
                         <span className="ah-box-spacer" />
                         <Button
@@ -873,12 +927,21 @@ interface CanaryView {
     channel: string;
 }
 
-const VISIBILITY: Record<string, string> = {
-    file: t("settings.hook_urls_without_root"),
-    dns: t("settings.dns_names_only_with_capture_proxy_or_high_fidelity"),
-    sni: t("settings.sni_only_with_capture_proxy_or_high_fidelity"),
-    payload: t("settings.payload_only_with_capture_or_proxy"),
-};
+/** What a canary's channel can see, in the language the window is drawing now. */
+function visibilityLabel(channel: string): string {
+    switch (channel) {
+        case "file":
+            return t("settings.hook_urls_without_root");
+        case "dns":
+            return t("settings.dns_names_only_with_capture_proxy_or_high_fidelity");
+        case "sni":
+            return t("settings.sni_only_with_capture_proxy_or_high_fidelity");
+        case "payload":
+            return t("settings.payload_only_with_capture_or_proxy");
+        default:
+            return channel;
+    }
+}
 
 function Canaries({ tokens }: { tokens: CanaryView[] }) {
     if (tokens.length === 0) {
@@ -888,10 +951,65 @@ function Canaries({ tokens }: { tokens: CanaryView[] }) {
         <ul className="ah-box ah-box-list">
             {tokens.map(token => (
                 <li key={token.id} className="ah-box-row">
-                    <strong>{token.label}</strong> {t("settings.visible_in")}{VISIBILITY[token.channel] ?? token.channel}
+                    <strong>{token.label}</strong> {t("settings.visible_in")}{visibilityLabel(token.channel)}
                 </li>
             ))}
         </ul>
+    );
+}
+
+/**
+ * `daemon.stop`: ending the monitor is not a setting, so it is a two-step action — the first click
+ * arms it, because stopping leaves the window with §8's notice until it is started again.
+ */
+function DaemonStop({ stop }: { stop: () => Promise<void> }) {
+    const [confirming, setConfirming] = useState(false);
+    const [busy, setBusy] = useState(false);
+    const [stopped, setStopped] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+
+    const run = async () => {
+        if (!confirming) {
+            setConfirming(true);
+            return;
+        }
+        setBusy(true);
+        setError(null);
+        try {
+            await stop();
+            setStopped(true);
+            window.dispatchEvent(new CustomEvent(DAEMON_STOPPED_EVENT));
+        } catch (problem) {
+            setError(String(problem));
+            setConfirming(false);
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    return (
+        <div className="ah-setting" data-testid="stop-daemon">
+            <div className="ah-setting-copy">
+                <div className="ah-setting-label">{t("settings.stop_daemon")}</div>
+                <div className="ah-setting-consequence">{t("settings.stop_daemon_hint")}</div>
+                {stopped && <div role="status">{t("settings.daemon_stopped")}</div>}
+                {error && (
+                    <div role="alert" className="ah-field-error">
+                        {t("settings.stop_daemon_failed")}{error}
+                    </div>
+                )}
+            </div>
+            <div className="ah-setting-widget">
+                <Button
+                    variant="secondary"
+                    className="ah-button-danger"
+                    onClick={() => void run()}
+                    disabled={busy || stopped}
+                >
+                    {confirming ? t("settings.stop_daemon_confirm") : t("settings.stop_daemon")}
+                </Button>
+            </div>
+        </div>
     );
 }
 
@@ -966,6 +1084,8 @@ function DeleteAll({ backend }: { backend: SettingsBackend }) {
     const [phrase, setPhrase] = useState("");
     const [status, setStatus] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
+    // The typed confirmation, in the language on screen; nothing is written by typing it.
+    const required = t("settings.delete_phrase");
 
     const run = async () => {
         try {
@@ -982,11 +1102,11 @@ function DeleteAll({ backend }: { backend: SettingsBackend }) {
             <input
                 className="ah-input"
                 aria-label={t("settings.confirmation_phrase")}
-                placeholder={t("settings.type_phrase", { phrase: DELETE_PHRASE })}
+                placeholder={t("settings.type_phrase", { phrase: required })}
                 value={phrase}
                 onChange={event => setPhrase(event.target.value)}
             />
-            <Button variant="secondary" className="ah-button-danger" onClick={run} disabled={phrase !== DELETE_PHRASE}>
+            <Button variant="secondary" className="ah-button-danger" onClick={run} disabled={phrase !== required}>
                 {t("settings.delete_everything")}</Button>
             {status && <div role="status">{status}</div>}
             {error && (
