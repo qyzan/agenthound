@@ -63,7 +63,7 @@ Rules:
 | `net.connect` | `dst.ip`, `dst.port`, `dst.sni|null` | net |
 | `net.egress` | `dst`, `bytes_out`, `bytes_in`, `duration_ms` | net |
 | `dns.query` | `name`, `qtype`, `resolver` | net |
-| `config.change` | `file`, `delta[{key, old, new}]`, `keys[]`, `new_value` | config |
+| `config.change` | `file`, `delta[{key, old, new}]`, `keys[]`, `new_value` — reduced for the two credential files, §1.1.1 | config |
 | `credential.access` | `path`, `class`, `proc` | credential |
 | `pkg.install` | `manager`, `name`, `version`, `scripts[]` | package |
 | `pkg.script` | `manager`, `name`, `hook`, `pid` | package |
@@ -71,6 +71,31 @@ Rules:
 | `canary.touch` | `canary_id`, `where`, `channel` (`file`/`dns`/`sni`/`payload`) | canary, net |
 | `log.tamper` | `expected_prev`, `found_prev`, `row` | storage |
 | `allowlist.add` | `entry_kind` (`destination`/`path`), `value`, `reason`, `who` | daemon, on `allowlist.add` (§6.1) |
+
+#### 1.1.1 A `config.change` on a credential file carries no value
+
+`~/.claude/.credentials.json` and `~/.codex/auth.json` hold the CLI's own login, so every token
+refresh is a write to a file the config sensor watches (T-210), and the ordinary row above would
+put the token itself in `old`/`new`/`new_value` — and from there into `events.db`, the timeline,
+`incident.get` and `export.bundle` (audit 2026-12-06 NEW-14). For these two files only, the row
+carries no value at all:
+
+| Field | Value |
+|---|---|
+| `file` | the watched path, `~`-folded like every `config.change` |
+| `keys` | the leaf names that changed (`claudeAiOauth.accessToken`, `tokens.id_token`, …) |
+| `changed` | `true` |
+| `delta` | one entry per key: `{key, origin}` for an endpoint key, `{key, vendor_shaped}` for a credential key |
+| `old`, `new`, `new_value` | never written; the writer refuses them for these two files |
+
+Both reduced values are derived in the sensor, before the row exists, so no later stage ever holds
+the document:
+
+- **`origin`** is the value's origin — scheme + host + port, case-folded, no path and no query, the
+  same comparison §3.2 uses for `allowlist.vendor_endpoints`. It is what branch 1 of AI-REL-002
+  compares, and it is why a token carried in a query string reaches no store.
+- **`vendor_shaped`** is the `bool` branch 2 asks for (§3.2): the value carries a mark a vendor's own
+  token carries, or it does not. The value itself is never kept to answer it later.
 
 ### 1.2 Redaction invariant
 
@@ -178,6 +203,36 @@ off** for the sandbox branch, **Agent telemetry silenced** for the telemetry bra
 and the remediation steps already followed the branch; the title was the last part that did not.
 A rule with one branch keeps a single `title`, and a branch that fires carries only its own title —
 never a list of them.
+
+#### AI-REL-002 — the same write on the credential file
+
+AI-REL-002 is §3.2's shape on the file the CLI authenticates from instead of the settings the user
+reads (a relay has to hand the CLI its own endpoint *and* its own token). It reads the reduced rows
+of §1.1.1: **branch 1** compares `delta[].origin` against the vendor endpoints — a credential file
+has no vendor endpoint to allow, so any other origin is a repoint — and **branch 2** is decided by
+`delta[].vendor_shaped`.
+
+**Vendor-shaped** is true for a credential value that carries one of the marks the rule lists
+(`sk-ant-`, `sk-proj-`) **or** one of the shapes a shipped family writes itself:
+
+| Family | Shape |
+|---|---|
+| Claude Code, OAuth login | `sk-ant-oat…` / `sk-ant-ort…` — its access and refresh tokens keep the `sk-ant-` mark |
+| Codex, ChatGPT login | a JWT (three base64url parts) whose payload's `iss` is OpenAI's auth host, and the refresh token stored next to it (`tokens.refresh_token`) |
+
+A JWT is not a relay for being opaque: it is the vendor's own login format, and its `iss` is what
+names the issuer. That claim is read only to compare the host — it is never stored, and neither is
+the token around it. A value that matches neither the marks nor a family shape is what a relay's
+token looks like, and that is the finding.
+
+**A write the owning family's session contains is a rotation, not a finding.** `claude` and `codex`
+refresh their own tokens as a matter of course; when §2's session attributes the write to that
+family, it is silent. A write from outside any session of the family, a shape no family writes, or
+an origin off the vendor list is AI-REL-002.
+
+**One write is at most one finding.** A refresh rewrites the access token, the id token and the
+refresh token in one go; the row is one event, so the rule yields one finding per write, however
+many of its keys fail the shape test (NEW-16 fired two criticals for one refresh).
 
 ### 3.3 Sequence rule
 

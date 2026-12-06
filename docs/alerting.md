@@ -187,6 +187,15 @@ class of thing, where to*. Paths and hosts stay local until the user opts in.
 Per-sink override always wins; `agenthound config show` prints the effective level
 for each sink so nobody has to guess what a channel received.
 
+**A credential value never enters the pipeline at all.** The two files the CLIs log in through
+(`~/.claude/.credentials.json`, `~/.codex/auth.json`) are reduced in the sensor before a row is
+built (detection-spec §1.1.1), so the store, `timeline.query`, `incident.get` and `export.bundle`
+carry a key's name and whether the change was vendor-shaped — never the token, not even masked.
+A row written by a build before that reduction (T-210–T-241) may still hold one: the daemon
+scrubs those rows once at start and records what it removed the way a retention eviction is
+recorded (T-124), so `verify()` reports a trim and not a `PrevMismatch`. `redacted: true` in an
+export therefore means the file holds no credential value, not that one was masked for display.
+
 ---
 
 ## 7. Delivery semantics

@@ -9,7 +9,7 @@
 
 | ID | Task | Size | Status |
 |---|---|---|---|
-| T-242 | **Spec card (docs only):** a credential file's change never stores a value (NEW-14); §1.1 carries `vendor_shaped`, §3.2 REL-002 branch 2, alerting privacy + one scrub | S | next |
+| T-243 | Credential values never leave the sensor: the config sensor writes §1.1.1's reduced row, Activity/Incident show the key + *changed*, `export.bundle` carries none, and the one-time scrub runs at start | M | next |
 
 ## Next
 
@@ -25,8 +25,8 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-242 | detection-spec §1.1.1 gives the two credential files a value-free `config.change` (`keys`, `changed`, `delta[].origin`/`vendor_shaped`, never `old`/`new`/`new_value`); §3.2 defines vendor-shaped and says a family's own in-session rotation is silent and one write is one finding; alerting §6 says no credential value reaches store/timeline/`incident.get`/export and the old rows are scrubbed once as a trim | 2026-12-06 |
 | T-246 | `scripts/no-agent.sh` runs a command in a fresh user + PID namespace with `net_admin`/`sys_admin` dropped, exits 2 with the reason instead of falling back; `xtask check` runs `runtime_wake_` and `idle_budget --release` through it, closing T-185/T-188 (idle 0.149 wakeups/s, 0.000 % CPU, 9.6 MB, 0 MB/h; wake 3/3) | 2026-12-06 |
-| T-240 | `ui/src/i18n/id.ts` (464 keys) behind one `t`; `app.locale` switches the window live with English fallback, and a test counts any key id lacks | 2026-12-06 |
 | T-239 | every visible string of the window is `ui/src/i18n/en.ts` (458 keys) read through one `t(key)`; all 119 existing tests pass unedited, the new negative walks every `.tsx` | 2026-12-06 |
 
 ## Facts a resuming agent needs
