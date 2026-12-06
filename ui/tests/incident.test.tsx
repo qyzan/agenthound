@@ -100,6 +100,7 @@ const INCIDENT: IncidentRecord = {
         },
     ],
     acknowledged: false,
+    config_change: true,
 };
 
 function fakeBackend(overrides: Partial<IncidentBackend> = {}): IncidentBackend {
@@ -641,5 +642,95 @@ describe("incident story", () => {
         render(<Incident id="inc_9f2a" backend={fakeBackend()} />);
         await screen.findByRole("button", { name: "It was me — mark as reviewed" });
         expect(screen.queryByRole("button", { name: "Allow this destination" })).toBeNull();
+    });
+});
+
+// T-264 (audit NEW-18): an exfil card names its destination and draws the arrow only when a
+// destination was cited; the "did you change this yourself" line is for a configuration change.
+describe("exfil card", () => {
+    const TS = "2026-12-06T08:00:00.000Z";
+    const exfilEpisode: Episode = {
+        id: "e4",
+        at: "08:00",
+        ts: TS,
+        title: "Credential read then upload",
+        subject: "~/.aws/credentials",
+        agent: "claude-code",
+        read: { class: "secret", label: "aws-credentials", digest: "sha256:ef56" },
+        destination: { domain: "127.0.0.1:4242", bytes_out: 20001 },
+        tier: "D3",
+        severity: "critical",
+        open: true,
+        score: 85,
+        join: { read: "ev_1", socket: "-", destination: "ev_2" },
+        incident_id: "inc_exf1",
+    };
+    // CRED-002: a stranger read with no upload, so no destination was cited.
+    const strangerEpisode: Episode = {
+        ...exfilEpisode,
+        id: "e5",
+        agent: "-",
+        destination: { domain: "-", bytes_out: 0 },
+        incident_id: "inc_cred2",
+    };
+
+    async function rowFor(episode: Episode) {
+        const { container } = render(
+            <Timeline
+                backend={fakeBackend({ timelineQuery: async () => [{ kind: "episode", episode }] })}
+            />,
+        );
+        return waitFor(() => {
+            const found = container.querySelector<HTMLButtonElement>("button[data-episode]");
+            expect(found).toBeTruthy();
+            return found!;
+        });
+    }
+
+    it("exfil_episode_names_its_destination_and_bytes", async () => {
+        const row = await rowFor(exfilEpisode);
+        expect(row.textContent).toContain("→ 127.0.0.1:4242 · 20001");
+        expect(row.getAttribute("aria-label")).toContain("20001 bytes to 127.0.0.1:4242");
+    });
+
+    /// Negative: a stranger read with no destination draws no arrow and no `0 B to -`.
+    it("cred_episode_without_a_destination_draws_no_arrow", async () => {
+        const row = await rowFor(strangerEpisode);
+        expect(row.textContent).toContain("secret · aws-credentials · sha256:ef56");
+        expect(row.textContent).not.toContain("→");
+        expect(row.textContent).not.toContain("0 B");
+        expect(row.getAttribute("aria-label")).not.toContain("to -");
+    });
+
+    it("exfil_incident_does_not_ask_whether_the_user_changed_it", async () => {
+        render(
+            <Incident
+                id="inc_exf1"
+                backend={fakeBackend({
+                    incidentGet: async () => ({
+                        ...INCIDENT,
+                        id: "inc_exf1",
+                        rule: "AI-EXF-014",
+                        config_change: false,
+                        remediation: [
+                            {
+                                action: "rotate",
+                                label: "Rotate the keys in ~/.aws/credentials",
+                                target: "~/.aws/credentials",
+                            },
+                        ],
+                    }),
+                })}
+            />,
+        );
+        await screen.findByText(/Rotate the keys in ~\/.aws\/credentials/);
+        expect(text()).not.toContain("Did you change this yourself");
+    });
+
+    /// Negative for the line above: a configuration change still asks.
+    it("config_incident_still_asks_whether_the_user_changed_it", async () => {
+        render(<Incident id="inc_9f2a" backend={fakeBackend()} />);
+        await screen.findByText(/Rotate these key labels/);
+        expect(text()).toContain("Did you change this yourself? If not, undo it.");
     });
 });

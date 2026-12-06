@@ -122,6 +122,9 @@ function EpisodeRow({
     // §2.3: without a read → destination pair the row would be three dashes, so it says what
     // happened and to what instead (T-179). The exfil row is unchanged.
     const pair = entry.read.class !== "-" || entry.destination.domain !== "-";
+    // T-264: a row with no destination (a stranger's read, CRED-002) draws no arrow and no
+    // "0 B to -", so its announcement names the read and the rule only.
+    const sent = entry.destination.domain !== "-";
     const when = localTime(entry.ts) || entry.at;
     const what = entry.title ?? "-";
     const where = entry.subject ?? "-";
@@ -133,7 +136,16 @@ function EpisodeRow({
                 data-episode={entry.id}
                 aria-expanded={expanded}
                 aria-label={
-                    pair
+                    pair && !sent
+                        ? t("timeline.when_agent_read_class_label_tier_severity_score_score", {
+                          when,
+                          agent: entry.agent,
+                          class: entry.read.class,
+                          label: entry.read.label,
+                          tier: entry.tier,
+                          score: entry.score,
+                      })
+                        : pair
                         ? t("timeline.when_agent_read_class_label_bytes_bytes_to_domain_tier_severity_score_sc", {
                           when,
                           agent: entry.agent,
@@ -162,8 +174,10 @@ function EpisodeRow({
                             {entry.read.class} · {entry.read.label} ·{" "}
                             <code>{entry.read.digest}</code>
                         </span>
-                        <span className="ah-episode-dest">
-                            → {entry.destination.domain} · {entry.destination.bytes_out} {t("timeline.b")}</span>
+                        {sent ? (
+                            <span className="ah-episode-dest">
+                                → {entry.destination.domain} · {entry.destination.bytes_out} {t("timeline.b")}</span>
+                        ) : null}
                     </>
                 ) : (
                     <>

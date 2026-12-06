@@ -88,6 +88,13 @@ export interface Incident {
     five_lines: FiveLines;
     evidence: EvidenceItem[];
     remediation: RemediationStep[];
+    /** T-264: where the cited rows sent data, `-` and 0 when no cited row was an egress. */
+    destination?: { domain: string; bytes_out: number };
+    /**
+     * T-264: a cited row changed a configuration file, so the "did you change this yourself"
+     * line applies. An exfil or a stranger's read does not.
+     */
+    config_change?: boolean;
     /** Unix seconds the snooze ends; the panel disables the reminder until then (T-181). */
     snoozed_until?: number | null;
     acknowledged: boolean;

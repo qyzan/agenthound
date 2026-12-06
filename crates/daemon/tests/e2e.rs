@@ -516,6 +516,104 @@ fn e2e_exfil_a_session_read_then_a_first_seen_upload_is_one_alert() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// T-264 (audit NEW-18): the exfil card names what the rows name. The row's destination is the
+/// upload's `dst` and its bytes, its agent is the process that uploaded (the read has none), and
+/// the rotate step names the credential file the read came from. No `.env` step: none was read.
+#[test]
+fn e2e_exfil_card_names_the_destination_agent_and_the_read_file() {
+    let _serial = UPLOAD_TESTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = temp_dir("exfil-card");
+    seed_first_seen(&dir);
+    let (port, _received, listener) = listener();
+    let daemon = Daemon::start_with(&dir, 24_000, secret_home);
+    let agent = shell(&dir, "claude");
+    let script = format!(
+        "sleep 8; cat $HOME/.aws/credentials >/dev/null; {}",
+        upload_script(port)
+    );
+    let mut child = Command::new(&agent)
+        .args(["-c", &script])
+        .env("HOME", &daemon.home)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start the agent");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while exfil_lines(&daemon).is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "no AI-EXF-014 reached {}: {:?}",
+            daemon.alert_path.display(),
+            daemon.alerts()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let envelope: serde_yaml::Value =
+        serde_yaml::from_str(&exfil_lines(&daemon)[0]).expect("the sink line is JSON");
+    let incident_id = envelope["incident_id"]
+        .as_str()
+        .expect("the alert names its incident")
+        .to_string();
+
+    let entries = daemon.episodes();
+    let episode = entries
+        .iter()
+        .filter_map(|entry| entry.get("episode"))
+        .find(|episode| episode["incident_id"].as_str() == Some(incident_id.as_str()))
+        .unwrap_or_else(|| panic!("no timeline episode for {incident_id}: {entries:?}"))
+        .clone();
+    let expected_dst = format!("127.0.0.1:{port}");
+    assert_eq!(
+        episode["destination"]["domain"].as_str(),
+        Some(expected_dst.as_str())
+    );
+    assert!(
+        episode["destination"]["bytes_out"].as_u64().unwrap_or(0) >= 20_000,
+        "the row carries the upload's bytes: {episode}"
+    );
+    assert!(
+        episode["agent"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("claude-code"),
+        "the row names the agent that uploaded: {episode}"
+    );
+
+    let incident = call_daemon(
+        &daemon,
+        "incident.get",
+        Some(serde_json::json!({ "id": incident_id })),
+    );
+    assert_eq!(
+        incident["destination"]["domain"].as_str(),
+        Some(expected_dst.as_str())
+    );
+    assert!(incident["destination"]["bytes_out"].as_u64().unwrap_or(0) >= 20_000);
+    assert_eq!(incident["config_change"].as_bool(), Some(false));
+    let labels: Vec<&str> = incident["remediation"]
+        .as_array()
+        .expect("remediation steps")
+        .iter()
+        .filter_map(|step| step["label"].as_str())
+        .collect();
+    assert!(
+        labels.contains(&"Rotate the keys in ~/.aws/credentials"),
+        "the rotate step names the file the read came from: {labels:?}"
+    );
+    assert!(
+        labels.iter().all(|label| !label.contains(".env")),
+        "no .env was read, so no .env step: {labels:?}"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = listener.join();
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Negative: the same read and the same upload, but the upload comes from a process outside the
 /// session's line — §3.3 groups by session, so there is no exfiltration alert.
 #[test]

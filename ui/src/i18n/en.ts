@@ -401,6 +401,7 @@ export const en = {
     "timeline.this_window_is_blind_not_quiet": "); this window is blind, not quiet.",
     "timeline.was_not_set": "was not set",
     "timeline.when_agent_read_class_label_bytes_bytes_to_domain_tier_severity_score_sc": "{{when}}, {{agent}} read {{class}} {{label}}, {{bytes}} bytes to {{domain}}, {{tier}} severity, score {{score}}",
+    "timeline.when_agent_read_class_label_tier_severity_score_score": "{{when}}, {{agent}} read {{class}} {{label}}, {{tier}} severity, score {{score}}",
     "timeline.when_agent_what_at_where_tier_severity_score_score": "{{when}}, {{agent}} {{what}} at {{where}}, {{tier}} severity, score {{score}}",
     "tray.cancel": "Cancel",
     "tray.count_open_incidents": "{{count}} open incidents",

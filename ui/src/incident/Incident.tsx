@@ -320,7 +320,9 @@ export function Incident({ id, backend = ipcIncident, onBack, revision = 0 }: In
 
                 <aside aria-label={t("incident.remediation")} className="ah-action-panel">
                     <h2 className="ah-card-title">{t("incident.what_to_do")}</h2>
-                    <p className="ah-muted">{t("incident.did_you_change_this_yourself_if_not_undo_it")}</p>
+                    {incident.config_change ? (
+                        <p className="ah-muted">{t("incident.did_you_change_this_yourself_if_not_undo_it")}</p>
+                    ) : null}
                     {incident.remediation.length === 0 ? (
                         <p className="ah-muted">{t("incident.no_remediation_step_was_reported")}</p>
                     ) : (

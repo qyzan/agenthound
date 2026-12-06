@@ -842,6 +842,11 @@ impl Api<'_> {
             let id = incident_id(&finding);
             let last = finding.evidence.last().and_then(|id| by_id.get(id));
             let first = finding.evidence.first().and_then(|id| by_id.get(id));
+            let cited = cited_events(&finding, &by_id);
+            // T-264: the destination and the agent come from the cited rows, not from the first
+            // one: an exfil's first row is the read, which names neither.
+            let (domain, bytes_out) =
+                cited_destination(&cited).unwrap_or_else(|| ("-".to_string(), 0));
             let triage = self
                 .store
                 .triage(&id)
@@ -867,13 +872,13 @@ impl Api<'_> {
                     // old → new instead of the read → socket → destination join, which for a
                     // config incident only repeats incident ids.
                     "change": change_of(first.copied()),
-                    "agent": first.and_then(|event| agent_of(event)).unwrap_or_else(|| "-".to_string()),
+                    "agent": cited_agent(&cited).unwrap_or_else(|| "-".to_string()),
                     "read": {
                         "class": first.and_then(|event| event.class.clone()).unwrap_or_else(|| "-".to_string()),
                         "label": "-",
                         "digest": "-",
                     },
-                    "destination": { "domain": "-", "bytes_out": 0 },
+                    "destination": { "domain": domain, "bytes_out": bytes_out },
                     "tier": finding.tier,
                     // §6: a card that merged a related rule names both, so the timeline shows
                     // one story rather than the first rule of it (T-223).
@@ -1142,7 +1147,9 @@ impl Api<'_> {
                 .any(|incident| incident.incident_id == id && incident.allowlisted),
             Err(_) => false,
         };
-        let remediation = remediation_steps(finding, &by_id);
+        let remediation = remediation_steps(finding, &by_id, self.home.as_deref());
+        let cited = cited_events(finding, &by_id);
+        let (domain, bytes_out) = cited_destination(&cited).unwrap_or_else(|| ("-".to_string(), 0));
         // §2.4: the fifth line is the first thing to do. A rule with steps says so (T-174), so the
         // line names its first label; only a rule that carries none falls back to the sentence
         // that says there are none (T-180).
@@ -1174,6 +1181,10 @@ impl Api<'_> {
                 "do_next": do_next,
             },
             "evidence": evidence,
+            "destination": { "domain": domain, "bytes_out": bytes_out },
+            // T-264: only a configuration change says "did you change this yourself"; an exfil
+            // or a stranger's read has nothing the user could have changed.
+            "config_change": cited.iter().any(|event| event.kind == EventKind::ConfigChange),
             "remediation": remediation,
             "acknowledged": triage.acknowledged,
             "snoozed_until": triage.snoozed_until,
@@ -1213,17 +1224,66 @@ pub(crate) fn fold_path(home: Option<&Path>, path: &str) -> String {
 ///
 /// A step describes an action and never runs it (ADR-0004), and it carries labels and paths —
 /// never a secret value (§6, T-174). A rule with nothing concrete to say gets an empty list.
-fn remediation_steps(finding: &detect::Finding, by_id: &BTreeMap<String, &Event>) -> Vec<Value> {
-    let events: Vec<&Event> = finding
+fn remediation_steps(
+    finding: &detect::Finding,
+    by_id: &BTreeMap<String, &Event>,
+    home: Option<&Path>,
+) -> Vec<Value> {
+    let events = cited_events(finding, by_id);
+    match finding.rule.as_str() {
+        "AI-REL-001" => restore_steps(&events),
+        "AI-EXF-014" => rotate_steps(&events, home),
+        _ => Vec::new(),
+    }
+}
+
+/// The events a finding cites, in evidence order; an id the store no longer holds is skipped.
+fn cited_events<'e>(
+    finding: &detect::Finding,
+    by_id: &BTreeMap<String, &'e Event>,
+) -> Vec<&'e Event> {
+    finding
         .evidence
         .iter()
         .filter_map(|id| by_id.get(id).copied())
-        .collect();
-    match finding.rule.as_str() {
-        "AI-REL-001" => restore_steps(&events),
-        "AI-EXF-014" => rotate_steps(&events),
-        _ => Vec::new(),
-    }
+        .collect()
+}
+
+/// The first cited row that names an agent family (its `proc.agent`) — T-264: an exfil's read
+/// has no process, so the upload's row is the one that says which agent sent it.
+fn cited_agent(events: &[&Event]) -> Option<String> {
+    events.iter().find_map(|event| agent_of(event))
+}
+
+/// The destination a cited `net.egress` row names and the bytes it sent: its SNI host when the
+/// row carries one, else its `dst` (`ip:port`). `None` when no cited row is an egress, so a
+/// row with no destination says `-` rather than a host nothing observed (T-264).
+fn cited_destination(events: &[&Event]) -> Option<(String, u64)> {
+    events
+        .iter()
+        .filter(|event| event.kind == EventKind::NetEgress)
+        .find_map(|event| {
+            let dst = event.extras.get("dst")?;
+            let sni = dst
+                .get("sni")
+                .and_then(Value::as_str)
+                .or_else(|| event.extras.get("sni").and_then(Value::as_str));
+            let host = sni.or_else(|| dst.as_str())?;
+            let bytes = event
+                .extras
+                .get("bytes_out")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            Some((host.to_string(), bytes))
+        })
+}
+
+/// §2.4's `.env` files: `.env` and `.env.local`, `.env.production`, and so on.
+fn is_env_file(path: &str) -> bool {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == ".env" || name.starts_with(".env."))
 }
 
 /// AI-REL-001: put the one key back the way it was, from the event's own delta.
@@ -1262,7 +1322,7 @@ fn restore_steps(events: &[&Event]) -> Vec<Value> {
 }
 
 /// AI-EXF-014: rotate the keys the read named, by label; then close the door that let it in.
-fn rotate_steps(events: &[&Event]) -> Vec<Value> {
+fn rotate_steps(events: &[&Event], home: Option<&Path>) -> Vec<Value> {
     let mut steps = Vec::new();
     let mut named: Vec<String> = Vec::new();
     for event in events {
@@ -1278,24 +1338,33 @@ fn rotate_steps(events: &[&Event]) -> Vec<Value> {
             }));
         }
     }
+    // T-264: the read's own path, `~` folded, names the file the keys came from. It is not
+    // necessarily a `.env` file, so the deny step below is conditional.
+    let reads = || {
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::FileRead)
+            .filter_map(|event| event.path.as_deref())
+    };
     if steps.is_empty() {
         // Nothing parsed a key name: name the file the read came from, still not its contents.
-        let path = events
-            .iter()
-            .filter_map(|event| event.path.as_deref())
-            .find(|path| path.contains(".env"))
-            .unwrap_or("-");
+        let path = reads()
+            .next()
+            .map(|path| fold_path(home, path))
+            .unwrap_or_else(|| "-".to_string());
         steps.push(json!({
             "action": "rotate",
             "label": format!("Rotate the keys in {path}"),
             "target": path,
         }));
     }
-    steps.push(json!({
-        "action": "remove-config",
-        "label": "Add Read(./.env) to permissions.deny so Claude Code cannot read the file",
-        "target": "~/.claude/settings.json",
-    }));
+    if reads().any(is_env_file) {
+        steps.push(json!({
+            "action": "remove-config",
+            "label": "Add Read(./.env) to permissions.deny so Claude Code cannot read the file",
+            "target": "~/.claude/settings.json",
+        }));
+    }
     steps
 }
 

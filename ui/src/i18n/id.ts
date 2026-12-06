@@ -397,6 +397,7 @@ export const id: Partial<Record<Key, string>> = {
     "timeline.this_window_is_blind_not_quiet": "); jendela ini buta, bukan tenang.",
     "timeline.was_not_set": "belum diatur",
     "timeline.when_agent_read_class_label_bytes_bytes_to_domain_tier_severity_score_sc": "{{when}}, {{agent}} membaca {{class}} {{label}}, {{bytes}} byte ke {{domain}}, tingkat {{tier}}, skor {{score}}",
+    "timeline.when_agent_read_class_label_tier_severity_score_score": "{{when}}, {{agent}} membaca {{class}} {{label}}, tingkat {{tier}}, skor {{score}}",
     "timeline.when_agent_what_at_where_tier_severity_score_score": "{{when}}, {{agent}} {{what}} di {{where}}, tingkat {{tier}}, skor {{score}}",
     "tray.cancel": "Batal",
     "tray.count_open_incidents": "{{count}} incident terbuka",
