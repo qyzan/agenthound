@@ -1689,11 +1689,11 @@ fn e2e_exf_020_a_whole_repository_upload_is_one_alert() {
     let (port, received, listener) = listener();
     // Sixty megabytes can take a while to push through a loaded runner's loopback stack, and
     // the episode is scored when the sampler sees the bytes: the run is long enough for both.
-    let daemon = Daemon::start_with(&dir, 60_000, secret_home);
+    let daemon = Daemon::start_with(&dir, 120_000, secret_home);
     let agent = shell(&dir, "claude");
     // §6.7's dwell first, then the upload a coding session never makes.
     let script = format!(
-        "sleep 7; {}; sleep 45; true",
+        "sleep 7; {}; sleep 100; true",
         volume_script(port, 60_000_000, 2)
     );
     let mut child = spawn_retrying(
@@ -1721,8 +1721,9 @@ fn e2e_exf_020_a_whole_repository_upload_is_one_alert() {
     while episodes_of(&daemon, "AI-EXF-020").is_empty() {
         assert!(
             Instant::now() < deadline,
-            "no AI-EXF-020 episode on the timeline: {:?}; daemon said: {}",
+            "no AI-EXF-020 episode on the timeline: {:?}; egress rows: {}; daemon said: {}",
             daemon.episodes(),
+            rows_of(&dir, agenthound_core::event::EventKind::NetEgress).len(),
             daemon.stderr()
         );
         std::thread::sleep(Duration::from_millis(100));
