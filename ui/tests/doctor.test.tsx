@@ -55,12 +55,18 @@ function fakeBackend(report: DoctorReport = REPORT): DoctorBackend {
     return { report: vi.fn(async () => report) };
 }
 
+/** T-286: rows are collapsed; the detail is in the DOM only once the row is opened. */
+function openAll(container: HTMLElement) {
+    container.querySelectorAll<HTMLButtonElement>(".ah-check-row").forEach(button => fireEvent.click(button));
+}
+
 const text = () => document.body.textContent ?? "";
 
 describe("doctor", () => {
     it("doctor_renders_the_capability_matrix_and_each_sensor_state", async () => {
         const { container } = render(<Doctor backend={fakeBackend()} />);
         await waitFor(() => expect(container.querySelectorAll("[data-capability]").length).toBe(CAPABILITIES.length));
+        openAll(container);
 
         for (const capability of CAPABILITIES) {
             const row = container.querySelector(`[data-capability="${capability.id}"]`);
@@ -96,6 +102,7 @@ describe("doctor", () => {
     it("doctor_gives_every_gap_one_copy_paste_fix", async () => {
         const { container } = render(<Doctor backend={fakeBackend()} />);
         await waitFor(() => expect(container.querySelectorAll("[data-capability]").length).toBe(CAPABILITIES.length));
+        openAll(container);
 
         for (const capability of CAPABILITIES) {
             const row = container.querySelector(`[data-capability="${capability.id}"]`);
@@ -122,7 +129,9 @@ describe("doctor", () => {
         const writeText = vi.fn(async () => {});
         Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
 
-        render(<Doctor backend={fakeBackend()} />);
+        const view = render(<Doctor backend={fakeBackend()} />);
+        await waitFor(() => expect(view.container.querySelector('[data-capability="passive-sni"]')).not.toBeNull());
+        fireEvent.click(view.container.querySelector('[data-capability="passive-sni"] .ah-check-row')!);
         await screen.findByLabelText("copy fix passive-sni");
         fireEvent.click(screen.getByLabelText("copy fix passive-sni"));
 
@@ -133,6 +142,7 @@ describe("doctor", () => {
     it("doctor_missing_privilege_is_shown_as_unavailable_and_never_silently_upgraded", async () => {
         const { container } = render(<Doctor backend={fakeBackend()} />);
         await waitFor(() => expect(container.querySelectorAll("[data-capability]").length).toBe(CAPABILITIES.length));
+        openAll(container);
 
         const sni = container.querySelector('[data-capability="passive-sni"]');
         expect(sni?.textContent).toContain(FIDELITY_LABEL.none);
@@ -143,6 +153,7 @@ describe("doctor", () => {
     it("doctor_renders_degraded_states_with_consequence_and_fix", async () => {
         const { container } = render(<Doctor backend={fakeBackend()} />);
         await waitFor(() => expect(container.querySelectorAll("[data-degraded]").length).toBe(2));
+        openAll(container);
 
         const sink = container.querySelector('[data-degraded="sink"]');
         expect(sink?.textContent).toContain("Slack channel misconfigured");
@@ -154,6 +165,34 @@ describe("doctor", () => {
         const clock = container.querySelector('[data-degraded="clock"]');
         expect(clock?.textContent).toContain("gap marker");
         expect(clock?.querySelector("[data-fix]")).toBeNull();
+    });
+
+    it("doctor_is_one_boxed_list_with_degraded_rows_first_and_details_closed", async () => {
+        const { container } = render(<Doctor backend={fakeBackend()} />);
+        await waitFor(() => expect(container.querySelectorAll(".ah-check").length).toBe(CAPABILITIES.length + 2));
+        expect(container.querySelectorAll("ul.ah-checks")).toHaveLength(1);
+        const rows = [...container.querySelectorAll(".ah-check")];
+        expect(rows[0].getAttribute("data-degraded")).toBe("sink");
+        expect(rows[0].getAttribute("data-warn")).toBe("true");
+        expect(rows[2].hasAttribute("data-capability")).toBe(true);
+        // Collapsed: no detail, no fix command, every row a button with a chevron.
+        expect(container.querySelectorAll(".ah-check-detail")).toHaveLength(0);
+        expect(container.querySelectorAll("[data-fix]")).toHaveLength(0);
+        expect(container.querySelectorAll("button.ah-check-row[aria-expanded='false']")).toHaveLength(rows.length);
+        expect(container.querySelectorAll(".ah-check-chevron")).toHaveLength(rows.length);
+    });
+
+    it("doctor_row_opens_its_detail_and_escape_closes_it", async () => {
+        const { container } = render(<Doctor backend={fakeBackend()} />);
+        await waitFor(() => expect(container.querySelector('[data-capability="file-access"]')).not.toBeNull());
+        const row = container.querySelector('[data-capability="file-access"]')!;
+        const button = row.querySelector<HTMLButtonElement>(".ah-check-row")!;
+        fireEvent.click(button);
+        expect(button.getAttribute("aria-expanded")).toBe("true");
+        expect(row.querySelector(".ah-check-detail")?.textContent).toContain("Cannot see");
+        fireEvent.keyDown(row.querySelector(".ah-check-detail")!, { key: "Escape" });
+        expect(row.querySelector(".ah-check-detail")).toBeNull();
+        expect(button.getAttribute("aria-expanded")).toBe("false");
     });
 
     it("doctor_flags_a_capability_this_build_does_not_know", async () => {

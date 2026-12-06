@@ -6,36 +6,93 @@
     color: var(--ah-text-secondary);
 }
 
-.ah-capabilities {
+/* T-286: GNOME-style boxed list: one bordered box, rows split by dividers, detail in place. */
+.ah-checks {
     list-style: none;
     margin: 0;
     padding: 0;
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr));
-    gap: 1rem;
-    align-items: start;
-}
-
-.ah-capability {
-    display: flex;
-    flex-direction: column;
-    gap: 0.6rem;
-    min-width: 0;
-    padding: 1.1rem 1.25rem;
     border: 1px solid var(--ah-border);
     border-radius: var(--ah-radius-lg);
     background: var(--ah-surface);
-    font-size: 0.95rem;
-    line-height: 1.5;
-    color: var(--ah-text);
+    overflow: hidden;
 }
 
-.ah-capability-head {
+.ah-check + .ah-check {
+    border-top: 1px solid var(--ah-border);
+}
+
+.ah-check[data-warn="true"] {
+    background: var(--ah-warn-bg);
+}
+
+.ah-check-row {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 0.5rem 0.75rem;
-    font-size: 1.05rem;
+    gap: 0.9rem;
+    width: 100%;
+    min-height: 3.25rem;
+    padding: 0.55rem 1rem;
+    border: 0;
+    background: none;
+    color: var(--ah-text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.ah-check-row:hover {
+    background: var(--ah-raised);
+}
+
+.ah-check-row:focus-visible {
+    outline: 2px solid var(--ah-text);
+    outline-offset: -2px;
+}
+
+.ah-check-lead {
+    flex: none;
+    min-width: 12rem;
+}
+
+.ah-check-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+}
+
+.ah-check-summary {
+    color: var(--ah-text-secondary);
+    font-size: 0.85rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ah-check-chevron {
+    flex: none;
+    font-size: 1.4rem;
+    line-height: 1;
+    color: var(--ah-text-secondary);
+    transition: transform 0.15s;
+}
+
+.ah-check-chevron[data-open="true"] {
+    transform: rotate(90deg);
+}
+
+.ah-check-detail {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    padding: 0.25rem 1rem 1rem;
+    font-size: 0.95rem;
+    line-height: 1.5;
+}
+
+.ah-check-text {
+    margin: 0;
 }
 
 .ah-capability-meta {
@@ -68,27 +125,6 @@
 .ah-capability-sees dd {
     margin: 0;
     max-width: 42rem;
-}
-
-.ah-degraded-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-    font-size: 0.875rem;
-}
-
-.ah-degraded-item {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-    padding: 0.85rem 1rem;
-    border: 1px solid var(--ah-warn-border);
-    border-radius: var(--ah-radius-lg);
-    background: var(--ah-warn-bg);
-    color: var(--ah-text);
 }
 
 /* A compact fix: the command and Copy on one line, the reason under it. Named for Doctor so

@@ -7,7 +7,6 @@ import {
     buildMatrix,
     describeRow,
     FIDELITY_EXIT,
-    type DegradedState,
     type DoctorReport,
     type Upgrade,
 } from "./capabilities";
@@ -27,6 +26,14 @@ export interface DoctorProps {
 export function Doctor({ backend = ipcDoctor, revision = 0 }: DoctorProps) {
     const [report, setReport] = useState<DoctorReport | null>(null);
     const [error, setError] = useState<string | null>(null);
+    const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+    const toggle = (id: string, on: boolean) =>
+        setOpen(prev => {
+            const next = new Set(prev);
+            if (on) next.add(id);
+            else next.delete(id);
+            return next;
+        });
 
     useEffect(() => {
         backend
@@ -73,19 +80,50 @@ export function Doctor({ backend = ipcDoctor, revision = 0 }: DoctorProps) {
                 {t("doctor.summary_checks", { full: fullCount, total: matrix.rows.length })} · {limitations}
             </p>
 
-            <ul className="ah-capabilities">
-                {matrix.rows.map(row => (
-                    <li
-                        key={row.capability.id}
-                        data-capability={row.capability.id}
-                        className="ah-capability"
+            {matrix.unknown.length > 0 && (
+                <p role="note" className="ah-banner">
+                    {t(matrix.unknown.length === 1 ? "doctor.unknown_one" : "doctor.unknown_many", {
+                        count: matrix.unknown.length,
+                        ids: matrix.unknown.map(state => state.id).join(", "),
+                    })}
+                </p>
+            )}
+
+            {/* T-286: one boxed list. Degraded states come first in a warning style; a row opens its
+                detail in place (Enter/Space on the button, Escape closes). */}
+            <ul className="ah-checks" aria-label={t("doctor.doctor")}>
+                {report.degraded.map(state => (
+                    <CheckRow
+                        key={`degraded-${state.id}`}
+                        rowId={`degraded-${state.id}`}
+                        attr={{ "data-degraded": state.id }}
+                        warn
+                        open={open.has(`degraded-${state.id}`)}
+                        onToggle={toggle}
+                        lead={<SeverityTag tone="warn" label="Degraded" />}
+                        title={state.title}
+                        summary={state.detail}
                     >
-                        <div className="ah-capability-head">
-                            <strong>{row.capability.capability}</strong>
+                        <p className="ah-check-text">{state.detail}</p>
+                        <p className="ah-muted">{state.consequence}</p>
+                        {state.fix && <Fix upgrade={state.fix} label={`fix ${state.id}`} />}
+                    </CheckRow>
+                ))}
+                {matrix.rows.map(row => (
+                    <CheckRow
+                        key={row.capability.id}
+                        rowId={row.capability.id}
+                        attr={{ "data-capability": row.capability.id }}
+                        open={open.has(row.capability.id)}
+                        onToggle={toggle}
+                        lead={
                             <Pill tone={row.fidelity === "full" ? "ok" : row.fidelity === "none" ? "critical" : "warn"}>
                                 <span data-state={row.fidelity}>{describeRow(row)}</span>
                             </Pill>
-                        </div>
+                        }
+                        title={row.capability.capability}
+                        summary={row.reason ?? row.capability.sees}
+                    >
                         <div className="ah-capability-meta">
                             {row.capability.sensor} · {row.capability.mechanism}
                         </div>
@@ -103,43 +141,63 @@ export function Doctor({ backend = ipcDoctor, revision = 0 }: DoctorProps) {
                         {row.fidelity !== "full" && row.capability.upgrade && (
                             <Fix upgrade={row.capability.upgrade} label={`fix ${row.capability.id}`} />
                         )}
-                    </li>
+                    </CheckRow>
                 ))}
             </ul>
-
-            {matrix.unknown.length > 0 && (
-                <p role="note" className="ah-banner">
-                    {t(matrix.unknown.length === 1 ? "doctor.unknown_one" : "doctor.unknown_many", {
-                        count: matrix.unknown.length,
-                        ids: matrix.unknown.map(state => state.id).join(", "),
-                    })}
-                </p>
-            )}
-
-            <section aria-label={t("doctor.degraded_states")} className="ah-degraded">
-                <h2 className="ah-section-title">{t("doctor.degraded_states")}</h2>
-                {degradedCount === 0 ? (
-                    <p className="ah-muted">{t("doctor.none_reported")}</p>
-                ) : (
-                    <ul className="ah-degraded-list">
-                        {report.degraded.map(state => (
-                            <DegradedItem key={state.id} state={state} />
-                        ))}
-                    </ul>
-                )}
-            </section>
         </div>
     );
 }
 
-function DegradedItem({ state }: { state: DegradedState }) {
+interface CheckRowProps {
+    rowId: string;
+    attr: Record<string, string>;
+    open: boolean;
+    warn?: boolean;
+    lead: React.ReactNode;
+    title: string;
+    summary: string;
+    children: React.ReactNode;
+    onToggle: (id: string, on: boolean) => void;
+}
+
+/** One line of the boxed list: a button that opens its own detail underneath. */
+function CheckRow({ rowId, attr, open, warn, lead, title, summary, children, onToggle }: CheckRowProps) {
+    const button = React.useRef<HTMLButtonElement>(null);
     return (
-        <li data-degraded={state.id} className="ah-degraded-item">
-            <div>
-                <SeverityTag tone="warn" label="Degraded" /> <strong>{state.title}</strong> — {state.detail}
-            </div>
-            <div className="ah-muted">{state.consequence}</div>
-            {state.fix && <Fix upgrade={state.fix} label={`fix ${state.id}`} />}
+        <li
+            {...attr}
+            className="ah-check"
+            data-warn={warn ? "true" : undefined}
+            onKeyDown={event => {
+                if (event.key === "Escape" && open) {
+                    event.stopPropagation();
+                    onToggle(rowId, false);
+                    button.current?.focus();
+                }
+            }}
+        >
+            <button
+                type="button"
+                ref={button}
+                className="ah-check-row"
+                aria-expanded={open}
+                aria-controls={`check-${rowId}`}
+                onClick={() => onToggle(rowId, !open)}
+            >
+                <span className="ah-check-lead">{lead}</span>
+                <span className="ah-check-main">
+                    <strong className="ah-check-title">{title}</strong>
+                    <span className="ah-check-summary">{summary}</span>
+                </span>
+                <span className="ah-check-chevron" aria-hidden="true" data-open={open}>
+                    ›
+                </span>
+            </button>
+            {open && (
+                <div id={`check-${rowId}`} className="ah-check-detail">
+                    {children}
+                </div>
+            )}
         </li>
     );
 }
