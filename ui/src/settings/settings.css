@@ -11,23 +11,46 @@
     background: var(--ah-surface);
 }
 
+/* The screen is a grid of cards that uses the window's width: as many columns as fit, each card
+   at least 34rem so a row has room for its text and its control. */
+.ah-settings {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 34rem), 1fr));
+    gap: 1.25rem;
+    align-items: start;
+}
+
+.ah-settings > .ah-screen-title,
+.ah-settings > .ah-banner,
+.ah-settings > .ah-muted {
+    grid-column: 1 / -1;
+}
+
+.ah-settings-group {
+    min-width: 0;
+    container-type: inline-size;
+}
+
+/* One row = a label column and a control column, both `min-width: 0`, so nothing a control holds
+   can push past the card. Narrow cards stack the control under its label. */
 .ah-setting {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(14rem, 18rem);
-    gap: 1rem;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem;
     align-items: start;
-    padding: 0.75rem 0;
+    padding: 0.85rem 0;
     border-top: 1px solid var(--ah-border);
+}
+
+@container (min-width: 36rem) {
+    .ah-setting {
+        grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+        gap: 1.25rem;
+    }
 }
 
 .ah-setting:first-of-type {
     border-top: none;
-}
-
-@media (max-width: 60rem) {
-    .ah-setting {
-        grid-template-columns: minmax(0, 1fr);
-    }
 }
 
 .ah-setting-copy {
@@ -69,18 +92,99 @@
 .ah-setting-widget {
     min-width: 0;
     color: var(--ah-text);
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    align-items: stretch;
 }
 
-.ah-setting-widget input,
-.ah-setting-widget select {
-    max-width: 100%;
-    padding: 0.3rem 0.45rem;
-    border: 1px solid var(--ah-border);
-    border-radius: var(--ah-radius-sm);
-    background: var(--ah-raised);
-    color: var(--ah-text);
-    font: inherit;
+.ah-setting-widget > .ah-toggle {
+    align-self: flex-start;
+}
+
+.ah-setting-widget > .ah-button,
+.ah-setting-widget .ah-button-row .ah-button {
+    align-self: flex-start;
+}
+
+.ah-setting-unavailable {
+    white-space: normal;
+    border-radius: var(--ah-radius-md);
+}
+
+.ah-button-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+}
+
+.ah-button-row > .ah-select {
+    flex: 1 1 10rem;
+    width: auto;
+}
+
+.ah-item-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
     font-size: 0.85rem;
+}
+
+.ah-item-list li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    min-width: 0;
+}
+
+.ah-item-list code {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.ah-channel-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.5rem;
+}
+
+.ah-channel-form > .ah-button {
+    justify-self: start;
+}
+
+.ah-retention-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin-bottom: 0.6rem;
+}
+
+.ah-retention-label {
+    font-size: 0.85rem;
+    color: var(--ah-text-secondary);
+}
+
+.ah-setting-path {
+    display: block;
+    font-family: var(--ah-font-mono);
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+}
+
+.ah-setting-aside {
+    font-size: 0.85rem;
+    color: var(--ah-text-secondary);
+}
+
+.ah-setting-note {
+    margin: 0.5rem 0 0;
+    font-size: 0.85rem;
+    color: var(--ah-text-secondary);
 }
 
 .ah-setting-error {
@@ -90,6 +194,8 @@
 
 .ah-privacy-preview {
     margin: 0;
+    max-width: 100%;
+    box-sizing: border-box;
     padding: 0.5rem;
     overflow-x: auto;
     font-family: var(--ah-font-mono);

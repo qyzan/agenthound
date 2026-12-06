@@ -16,7 +16,7 @@ import { t } from "../i18n/en";
 
 // The Doctor (`docs/desktop.md` §2.5, §8): the capability matrix for this machine — what each
 // sensor sees, what it cannot, why — with one copy-paste fix per gap, and the degraded states in
-// effect. States are shown as `doctor` exit-code equivalents, so the screen and the CLI agree.
+// effect. The exit code is the CLI's; this screen says the same thing in words (T-283).
 
 export interface DoctorProps {
     backend?: DoctorBackend;
@@ -57,15 +57,20 @@ export function Doctor({ backend = ipcDoctor, revision = 0 }: DoctorProps) {
     }
 
     const matrix = buildMatrix(report);
-    const worstExit = matrix.rows.some(row => FIDELITY_EXIT[row.fidelity] !== 0) ? 3 : 0;
     const degradedCount = report.degraded.length;
+    const fullCount = matrix.rows.filter(row => FIDELITY_EXIT[row.fidelity] === 0).length;
+    const limitations =
+        degradedCount === 0
+            ? t("doctor.no_limitations")
+            : degradedCount === 1
+              ? t("doctor.limitation_one")
+              : t("doctor.limitation_many", { count: degradedCount });
 
     return (
         <div className="ah-screen ah-doctor">
             <h1 className="ah-screen-title">{t("doctor.doctor")}</h1>
             <p className="ah-doctor-summary" aria-label={t("doctor.doctor_summary")}>
-                {matrix.rows.filter(row => FIDELITY_EXIT[row.fidelity] === 0).length} {t("doctor.of")}{" "}
-                {matrix.rows.length} {t("doctor.capabilities_at_full_fidelity")}{degradedCount} {t("doctor.degraded_state_s_doctor_exit")}{worstExit}
+                {t("doctor.summary_checks", { full: fullCount, total: matrix.rows.length })} · {limitations}
             </p>
 
             <ul className="ah-capabilities">
@@ -80,21 +85,22 @@ export function Doctor({ backend = ipcDoctor, revision = 0 }: DoctorProps) {
                             <Pill tone={row.fidelity === "full" ? "ok" : row.fidelity === "none" ? "critical" : "warn"}>
                                 <span data-state={row.fidelity}>{describeRow(row)}</span>
                             </Pill>
-                            <span className="ah-capability-exit">{t("doctor.doctor_exit")}{FIDELITY_EXIT[row.fidelity]}</span>
                         </div>
                         <div className="ah-capability-meta">
                             {row.capability.sensor} · {row.capability.mechanism}
                         </div>
                         <dl className="ah-capability-sees">
-                            <dt>{t("doctor.sees")}</dt>
-                            <dd>{row.capability.sees}</dd>
-                            <dt>{t("doctor.cannot_see")}</dt>
-                            <dd>{row.capability.misses}</dd>
+                            <div>
+                                <dt>{t("doctor.sees")}</dt>
+                                <dd>{row.capability.sees}</dd>
+                            </div>
+                            <div>
+                                <dt>{t("doctor.cannot_see")}</dt>
+                                <dd>{row.capability.misses}</dd>
+                            </div>
                         </dl>
                         {row.reason && <div className="ah-muted">{row.reason}</div>}
-                        {row.fidelity === "full" || !row.capability.upgrade ? (
-                            <div className="ah-muted">—</div>
-                        ) : (
+                        {row.fidelity !== "full" && row.capability.upgrade && (
                             <Fix upgrade={row.capability.upgrade} label={`fix ${row.capability.id}`} />
                         )}
                     </li>
@@ -103,7 +109,11 @@ export function Doctor({ backend = ipcDoctor, revision = 0 }: DoctorProps) {
 
             {matrix.unknown.length > 0 && (
                 <p role="note" className="ah-banner">
-                    {t("doctor.the_daemon_reported")}{matrix.unknown.length} {t("doctor.capability_that_this_build_does_not_know")}{matrix.unknown.map(state => state.id).join(", ")}{t("doctor.it_is_not_shown_as_healthy")}</p>
+                    {t(matrix.unknown.length === 1 ? "doctor.unknown_one" : "doctor.unknown_many", {
+                        count: matrix.unknown.length,
+                        ids: matrix.unknown.map(state => state.id).join(", "),
+                    })}
+                </p>
             )}
 
             <section aria-label={t("doctor.degraded_states")} className="ah-degraded">
@@ -149,7 +159,7 @@ function Fix({ upgrade, label }: { upgrade: Upgrade; label: string }) {
     };
 
     return (
-        <div className="ah-fix">
+        <div className="ah-doctor-fix">
             <div className="ah-fix-command">
                 <code data-fix>{upgrade.value}</code>
                 <Button variant="quiet" aria-label={`copy ${label}`} onClick={copy}>

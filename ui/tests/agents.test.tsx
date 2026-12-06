@@ -26,6 +26,7 @@ const PROXIED: SessionRow = {
     started_at: 1_796_521_600,
     mode: "proxied",
     source: "wrapper",
+    children: 0,
 };
 
 const DIRECT: SessionRow = {
@@ -36,6 +37,8 @@ const DIRECT: SessionRow = {
     started_at: 1_796_521_600,
     mode: "direct",
     source: "sensor",
+    // T-282: the agent's Electron helpers folded into the root.
+    children: 5,
 };
 
 function backend(sessions: SessionRow[] | null): AgentsBackend {
@@ -56,10 +59,27 @@ describe("agents", () => {
         );
         const proxied = container.querySelector('[data-session-mode="proxied"]');
         const direct = container.querySelector('[data-session-mode="direct"]');
-        expect(proxied?.textContent).toContain("proxied");
+        // T-283: "proxied" is said as what it means; a session agenthound only noticed carries no
+        // "direct" chip. The card shows the family, pid, how long it ran and the child count.
+        expect(proxied?.textContent).toContain("Started by agenthound");
         expect(proxied?.textContent).toContain("/usr/local/bin/claude");
-        expect(direct?.textContent).toContain("direct");
-        expect(direct?.textContent).toContain("pid 4343");
+        expect(direct?.textContent).not.toContain("direct");
+        expect(direct?.textContent).not.toContain("Started by agenthound");
+        expect(direct?.textContent).toContain("codex");
+        expect(direct?.textContent).toContain("4343");
+        expect(direct?.textContent).toContain("Child processes5");
+        expect(direct?.textContent).toMatch(/Running for\d+ (min|h)|Running forunder a minute/);
+    });
+
+    it("agents_session_cards_show_children_and_a_run_time", async () => {
+        const started = Math.floor(Date.now() / 1000) - 2 * 3600 - 5 * 60;
+        const { container } = render(
+            <Agents backend={backend([{ ...DIRECT, started_at: started, children: 3 }])} />,
+        );
+        await waitFor(() => expect(container.querySelector("[data-session-pid]")).not.toBeNull());
+        const card = container.querySelector("[data-session-pid]");
+        expect(card?.textContent).toContain("2 h 5 min");
+        expect(card?.textContent).toContain("Child processes3");
     });
 
     it("agents_says_so_when_the_daemon_reports_no_sessions", async () => {
@@ -76,6 +96,6 @@ describe("agents", () => {
         await waitFor(() =>
             expect(silent.container.textContent).toContain("Session state not reported"),
         );
-        expect(screen.queryByText("proxied")).toBeNull();
+        expect(screen.queryByText("Started by agenthound")).toBeNull();
     });
 });

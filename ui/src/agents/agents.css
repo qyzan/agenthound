@@ -42,6 +42,8 @@
 }
 
 .ah-agent-card-name {
+    margin: 0;
+    font-size: 1rem;
     font-weight: 600;
     color: var(--ah-text);
 }
@@ -68,4 +70,36 @@
 
 .ah-agent-facts dd {
     margin: 0;
+}
+
+.ah-agent-cards {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr));
+}
+
+.ah-agent-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+
+.ah-agent-installs-list {
+    list-style: none;
+    margin: 0.25rem 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.ah-agent-installs-list li {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    min-width: 0;
+}
+
+.ah-agent-card {
+    min-width: 0;
 }

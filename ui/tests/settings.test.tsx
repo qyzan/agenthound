@@ -95,9 +95,12 @@ describe("settings", () => {
             expect(screen.getByLabelText(`${item.label} retention`)).toBeTruthy();
         }
         // The Protection group is shown with its v0.3 reason, not hidden and not faked as live.
-        expect(screen.getByRole("region", { name: "Protection (v0.3)" }).textContent).toContain(
-            "no `prevent` section yet",
+        expect(screen.getByRole("region", { name: "Protection (coming in v0.3)" }).textContent).toContain(
+            "Coming in v0.3",
         );
+        // User copy, not developer notes: no ticket or ADR ids, no schema talk.
+        const protection = screen.getByRole("region", { name: "Protection (coming in v0.3)" }).textContent ?? "";
+        expect(protection).not.toMatch(/ADR-|T-\d{3}|schema/);
     });
 
     it("settings_shows_the_rules_bundle_the_daemon_reports", async () => {

@@ -125,12 +125,15 @@ describe("overview", () => {
         // No sample fix from the artboard, and no made-up incident sentence either.
         expect(text()).not.toContain("Stop Claude Code from reading");
         expect(text()).toContain("No open incident was reported.");
-        expect(
-            (screen.getByRole("button", { name: "See what happened" }) as HTMLButtonElement).disabled,
-        ).toBe(true);
+        // T-283: no incident, no button that does nothing; and the calm hero is a check, not a
+        // warning triangle.
+        expect(screen.queryByRole("button", { name: "See what happened" })).toBeNull();
+        const hero = document.querySelector("[data-verdict]");
+        expect(hero?.className).toContain("ah-hero-ok");
+        expect(hero?.querySelector(".ah-hero-icon path")?.getAttribute("d")).toBe("M4 12l5 5L20 6");
     });
 
-    it("overview_agent_without_a_running_state_says_it_was_not_reported", async () => {
+    it("overview_agent_without_a_running_state_names_only_what_is_known", async () => {
         render(
             <Overview
                 status={STATUS}
@@ -149,8 +152,10 @@ describe("overview", () => {
         );
 
         await waitFor(() => expect(text()).toContain("Goose"));
-        expect(text()).toContain("Version not reported");
-        expect(text()).toContain("Running state not reported");
+        // T-283: the same "not reported" twice on every row was noise; an unknown field is left out.
+        expect(text()).not.toContain("Version not reported");
+        expect(text()).not.toContain("Running state not reported");
+        expect(text()).not.toContain("Not running");
         // The shadow tag is a word plus an icon, never colour alone (§6).
         expect(text()).toContain("Not on your allowlist");
     });
@@ -169,5 +174,42 @@ describe("overview", () => {
         await waitFor(() => expect(text()).toContain("No score was reported"));
         expect(text()).toContain("This machine has never been scanned");
         expect(text()).toContain("Run first-run setup");
+    });
+
+    it("overview_lists_one_row_per_agent_family", async () => {
+        // T-283: `agents.list` has one row per install; Home shows each family once.
+        render(
+            <Overview
+                status={STATUS}
+                onNavigate={() => {}}
+                incidents={incidents({ timelineQuery: async () => [] })}
+                doctor={doctor()}
+                agents={agents(async () => [
+                    { family: "claude-code", path: "/usr/local/bin/claude", version: null, shadow: false, running: true, pids: [77] },
+                    { family: "claude-code", path: "/home/dev/.claude", version: "2.0.1", shadow: false, running: true, pids: [77] },
+                    { family: "codex", path: "/home/dev/.codex", version: null, shadow: false, running: false, pids: [] },
+                ])}
+            />,
+        );
+        await waitFor(() => expect(document.querySelectorAll("[data-agents] > li")).toHaveLength(2));
+        const claude = document.querySelector('[data-family="claude-code"]');
+        expect(claude?.textContent).toContain("Running · pid 77");
+        expect(claude?.textContent).toContain("2.0.1");
+        expect(claude?.textContent).toContain("2 installs");
+        expect(document.querySelector('[data-family="codex"]')?.textContent).toContain("Not running");
+    });
+
+    it("overview_score_says_its_scale_and_drops_the_raw_posture_line", async () => {
+        render(
+            <Overview
+                status={{ ...STATUS, posture: "ok 5" }}
+                onNavigate={() => {}}
+                incidents={incidents({ timelineQuery: async () => [] })}
+                doctor={doctor()}
+                agents={agents(async () => [])}
+            />,
+        );
+        await waitFor(() => expect(text()).toContain("Risk score 5 of 100: lower is better."));
+        expect(text()).not.toContain("Daemon posture");
     });
 });

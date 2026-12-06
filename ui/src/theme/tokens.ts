@@ -23,6 +23,8 @@ export interface Theme {
     border: string;
     text: string;
     textSecondary: string;
+    /** Placeholders, disabled controls and control outlines: quieter than secondary, still 4.5:1. */
+    textMuted: string;
     link: string;
     /** The focus ring colour; the ring itself is `focusRing`. */
     focus: string;
@@ -44,6 +46,7 @@ export const dark: Theme = {
     border: "#2E3036",
     text: "#ECECEA",
     textSecondary: "#A6ABB4",
+    textMuted: "#8B909A",
     link: "#8FB0FF",
     focus: "#8FB0FF",
     warn: { bg: "#2A2112", border: "#5A4520", text: "#F4C26B", icon: "#F4C26B" },
@@ -64,6 +67,7 @@ export const light: Theme = {
     border: "#E4E4DF",
     text: "#1B1D21",
     textSecondary: "#4D535D",
+    textMuted: "#5F6670",
     link: "#2648B5",
     focus: "#2F5BD3",
     warn: { bg: "#FFF7EB", border: "#F0D9B0", text: "#8A5300", icon: "#9A5B00" },
@@ -148,6 +152,9 @@ export function contrastPairs(t: Theme): ContrastPair[] {
         { label: "secondary on ground", fg: t.textSecondary, bg: t.ground },
         { label: "secondary on surface", fg: t.textSecondary, bg: t.surface },
         { label: "secondary on raised", fg: t.textSecondary, bg: t.raised },
+        { label: "muted on ground", fg: t.textMuted, bg: t.ground },
+        { label: "muted on surface", fg: t.textMuted, bg: t.surface },
+        { label: "muted on raised", fg: t.textMuted, bg: t.raised },
         { label: "link on ground", fg: t.link, bg: t.ground },
         { label: "link on surface", fg: t.link, bg: t.surface },
         { label: "primary button label", fg: t.primaryButton.text, bg: t.primaryButton.bg },
@@ -191,6 +198,7 @@ export function cssVariables(t: Theme): Record<string, string> {
         "--ah-border": t.border,
         "--ah-text": t.text,
         "--ah-text-secondary": t.textSecondary,
+        "--ah-text-muted": t.textMuted,
         "--ah-link": t.link,
         "--ah-focus": t.focus,
         "--ah-warn-bg": t.warn.bg,

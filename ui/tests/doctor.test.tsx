@@ -75,18 +75,22 @@ describe("doctor", () => {
         expect(text()).toContain("inotify only; fanotify needs root");
     });
 
-    it("doctor_shows_the_exit_code_equivalent_of_the_state", async () => {
+    it("doctor_says_the_state_in_words_and_never_prints_an_exit_code", async () => {
         const { container, unmount } = render(<Doctor backend={fakeBackend()} />);
         await waitFor(() => expect(container.querySelectorAll("[data-capability]").length).toBe(CAPABILITIES.length));
-        expect(screen.getByLabelText("doctor summary").textContent).toContain("doctor exit 3");
-        expect(container.querySelector('[data-capability="process-tree"]')?.textContent).toContain("doctor exit 0");
-        expect(container.querySelector('[data-capability="file-access"]')?.textContent).toContain("doctor exit 3");
-        expect(container.querySelector('[data-capability="passive-sni"]')?.textContent).toContain("doctor exit 3");
+        // T-283: plain language ("N of M checks at full strength · K limitations"), no internal
+        // exit code anywhere on the screen.
+        expect(screen.getByLabelText("doctor summary").textContent).toContain(
+            `3 of ${CAPABILITIES.length} checks at full strength · 2 limitations`,
+        );
+        expect(text()).not.toContain("doctor exit");
         unmount();
 
         const clean = render(<Doctor backend={fakeBackend(ALL_FULL)} />);
         await waitFor(() => expect(clean.container.querySelectorAll("[data-capability]").length).toBe(CAPABILITIES.length));
-        expect(screen.getByLabelText("doctor summary").textContent).toContain("doctor exit 0");
+        expect(screen.getByLabelText("doctor summary").textContent).toContain(
+            `${CAPABILITIES.length} of ${CAPABILITIES.length} checks at full strength · no limitations`,
+        );
     });
 
     it("doctor_gives_every_gap_one_copy_paste_fix", async () => {
@@ -97,8 +101,9 @@ describe("doctor", () => {
             const row = container.querySelector(`[data-capability="${capability.id}"]`);
             const fidelity = REPORT.capabilities.find(state => state.id === capability.id)?.fidelity ?? "none";
             const fix = row?.querySelector("[data-fix]");
-            if (fidelity === "full") {
-                expect(fix, `${capability.id} is full and needs no fix`).toBeNull();
+            if (fidelity === "full" || !capability.upgrade) {
+                // A full row needs no fix; a row with no upgrade shows no placeholder dash either.
+                expect(fix, `${capability.id} needs no fix`).toBeNull();
             } else {
                 expect(fix, `${capability.id} is ${fidelity} and needs a fix`).not.toBeNull();
                 expect(fix?.textContent).toBe(capability.upgrade?.value);
@@ -164,5 +169,64 @@ describe("doctor", () => {
         expect(alert.textContent).toContain("not running inside the agenthound shell");
         expect(text()).toContain("Coverage is unknown right now");
         expect(container.querySelectorAll("[data-capability]")).toHaveLength(0);
+    });
+
+    it("doctor_knows_every_capability_the_daemon_reports_today", async () => {
+        // T-283: privileged-sources, scope, profile and rules-bundle came after the first matrix;
+        // the daemon's own report must not trip the "does not know" notice.
+        const report: DoctorReport = {
+            capabilities: [
+                { id: "process-tree", fidelity: "medium", reason: "procfs poll" },
+                { id: "file-access", fidelity: "full" },
+                { id: "per-pid-sockets", fidelity: "medium" },
+                { id: "passive-sni", fidelity: "none" },
+                { id: "full-fidelity", fidelity: "none" },
+                { id: "privileged-sources", fidelity: "medium", reason: "process events: poll" },
+                { id: "scope", fidelity: "partial", reason: "1 of 2 path(s) watched" },
+                { id: "profile", fidelity: "balanced", reason: "balanced: poll" },
+                { id: "rules-bundle", fidelity: "full", reason: "stable 20261205" },
+                { id: "default-mode", fidelity: "full" },
+            ],
+            degraded: [],
+        };
+        const { container } = render(<Doctor backend={fakeBackend(report)} />);
+        await waitFor(() => expect(container.querySelectorAll("[data-capability]").length).toBe(CAPABILITIES.length));
+        expect(container.querySelector('[role="note"]')).toBeNull();
+        expect(text()).not.toContain("does not know");
+        // The profile row names a choice, not a degradation; a partial row is reduced, not full.
+        expect(container.querySelector('[data-capability="profile"] [data-state]')?.getAttribute("data-state")).toBe("full");
+        expect(container.querySelector('[data-capability="scope"] [data-state]')?.getAttribute("data-state")).toBe("medium");
+    });
+
+    it("doctor_names_unknown_capabilities_in_the_right_number", async () => {
+        const report: DoctorReport = {
+            capabilities: [{ id: "x-one", fidelity: "full" }],
+            degraded: [],
+        };
+        const { unmount } = render(<Doctor backend={fakeBackend(report)} />);
+        await screen.findByText(/1 check this version does not know \(x-one\)/);
+        unmount();
+        render(
+            <Doctor
+                backend={fakeBackend({
+                    capabilities: [
+                        { id: "x-one", fidelity: "full" },
+                        { id: "x-two", fidelity: "full" },
+                    ],
+                    degraded: [],
+                })}
+            />,
+        );
+        await screen.findByText(/2 checks this version does not know \(x-one, x-two\)/);
+    });
+
+    it("doctor_cards_carry_no_exit_code_and_no_empty_placeholder", async () => {
+        const { container } = render(<Doctor backend={fakeBackend(ALL_FULL)} />);
+        await waitFor(() => expect(container.querySelectorAll("[data-capability]").length).toBe(CAPABILITIES.length));
+        for (const card of container.querySelectorAll("[data-capability]")) {
+            expect(card.textContent).not.toMatch(/exit/i);
+            const bare = [...card.querySelectorAll("div")].filter(node => node.textContent?.trim() === "—");
+            expect(bare).toHaveLength(0);
+        }
     });
 });

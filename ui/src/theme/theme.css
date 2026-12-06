@@ -43,12 +43,14 @@
  * came up unstyled white. `theme_css.test.ts` reads the value the cascade actually applies. */
 :root,
 :root[data-theme="dark"] {
+    color-scheme: dark;
     --ah-ground: #141517;
     --ah-surface: #1C1D21;
     --ah-raised: #202125;
     --ah-border: #2E3036;
     --ah-text: #ECECEA;
     --ah-text-secondary: #A6ABB4;
+    --ah-text-muted: #8B909A;
     --ah-link: #8FB0FF;
     --ah-focus: #8FB0FF;
     --ah-warn-bg: #2A2112;
@@ -76,12 +78,14 @@
 }
 
 :root[data-theme="light"] {
+    color-scheme: light;
     --ah-ground: #F4F4F1;
     --ah-surface: #FFFFFF;
     --ah-raised: #F6F6F3;
     --ah-border: #E4E4DF;
     --ah-text: #1B1D21;
     --ah-text-secondary: #4D535D;
+    --ah-text-muted: #5F6670;
     --ah-link: #2648B5;
     --ah-focus: #2F5BD3;
     --ah-warn-bg: #FFF7EB;

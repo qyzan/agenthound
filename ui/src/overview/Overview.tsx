@@ -7,7 +7,7 @@ import React, { useEffect, useState } from "react";
 
 import type { Screen } from "../app/screens";
 import { Button, Card, Pill, SeverityTag, type Tone } from "../components/primitives";
-import { ipcAgents, type AgentsBackend, type AgentRow } from "../agents/backend";
+import { groupByFamily, ipcAgents, type AgentsBackend, type AgentRow } from "../agents/backend";
 import { ipcDoctor, type DoctorBackend } from "../doctor/backend";
 import { ipcIncident, type IncidentBackend } from "../incident/backend";
 import type { Status } from "../types.generated";
@@ -45,6 +45,9 @@ function parsePosture(posture: string): { band: string; score: number } | null {
 }
 
 /** §4's severity words, not the detection tier: AI-REL-001 is D2 with severity critical (T-178). */
+/** The hero's glyph: a check when all is well, the warning triangle only when something needs a look. */
+const HERO_ICON_OK = "M4 12l5 5L20 6";
+
 const SEVERITY_TONE: Record<string, Tone> = {
     critical: "critical",
     high: "high",
@@ -168,8 +171,19 @@ export function Overview({
             >
                 <div className="ah-hero-icon" aria-hidden="true">
                     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                        <path d="M12 3l9 16H3z" strokeWidth="2" strokeLinejoin="round" />
-                        <path d="M12 10v4M12 17.5v.5" strokeWidth="2" strokeLinecap="round" />
+                        {tone === "ok" ? (
+                            <path
+                                d={HERO_ICON_OK}
+                                strokeWidth="2.5"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                            />
+                        ) : (
+                            <>
+                                <path d="M12 3l9 16H3z" strokeWidth="2" strokeLinejoin="round" />
+                                <path d="M12 10v4M12 17.5v.5" strokeWidth="2" strokeLinecap="round" />
+                            </>
+                        )}
                     </svg>
                 </div>
                 <div className="ah-hero-body">
@@ -186,17 +200,20 @@ export function Overview({
                     <h1 className="ah-hero-verdict">{status.verdict}</h1>
                     <p className="ah-hero-sentence">{heroText}</p>
                 </div>
-                <div className="ah-hero-actions">
-                    <Button
-                        variant="primary"
-                        disabled={!incident}
-                        onClick={() => incident && onOpenIncident?.(incident.id)}
-                    >
-                        {t("overview.see_what_happened")}</Button>
-                    {incident && (
+                {/* A button that does nothing is noise on a calm day: it exists only for an incident, and
+                    a coverage gap offers the Doctor instead. */}
+                {incident ? (
+                    <div className="ah-hero-actions">
+                        <Button variant="primary" onClick={() => onOpenIncident?.(incident.id)}>
+                            {t("overview.see_what_happened")}</Button>
                         <span className="ah-hero-count">{t("overview.incident")}{incident.id}</span>
-                    )}
-                </div>
+                    </div>
+                ) : tone === "warn" ? (
+                    <div className="ah-hero-actions">
+                        <Button variant="secondary" onClick={() => onNavigate("doctor")}>
+                            {t("overview.open_doctor")}</Button>
+                    </div>
+                ) : null}
             </section>
 
             <div className="ah-overview-grid">
@@ -234,13 +251,22 @@ export function Overview({
                                 />
                                 <text
                                     x="18"
-                                    y="21"
+                                    y="19"
                                     textAnchor="middle"
                                     fontWeight="800"
                                     fontSize="9"
                                     fill="currentColor"
                                 >
                                     {posture.score}
+                                </text>
+                                <text
+                                    x="18"
+                                    y="25"
+                                    textAnchor="middle"
+                                    fontSize="4"
+                                    fill="currentColor"
+                                >
+                                    {t("overview.out_of_100")}
                                 </text>
                             </svg>
                         ) : (
@@ -254,7 +280,11 @@ export function Overview({
                             </h3>
                             <p className="ah-muted">
                                 {t("overview.how_exposed_your_agents_are_by_how_they_are_configured_before_anything_h")}</p>
-                            <p className="ah-muted">{t("overview.daemon_posture")}{status.posture}</p>
+                            {posture && (
+                                <p className="ah-muted">
+                                    {t("overview.score_scale", { score: posture.score })}
+                                </p>
+                            )}
                         </div>
                     </div>
                     <h4 className="ah-subheading">{t("overview.quick_fixes")}</h4>
@@ -290,15 +320,34 @@ export function Overview({
                         <p className="ah-muted">{t("overview.no_agent_was_reported_on_this_machine")}</p>
                     ) : (
                         <ul className="ah-agent-list" data-agents>
-                            {rows.map(row => (
-                                <li key={`${row.family}:${row.path}`} className="ah-agent">
-                                    <span className="ah-agent-name">{row.family}</span>
-                                    <span className="ah-muted">
-                                        {row.version ?? t("overview.version_not_reported")}
-                                        {row.channel ? t("overview.channel", { channel: row.channel }) : ""}
-                                    </span>
-                                    {row.shadow && <SeverityTag tone="warn" label={t("agents.not_on_your_allowlist")} />}
-                                    <span className="ah-muted">{t("overview.running_state_not_reported")}</span>
+                            {groupByFamily(rows).map(group => (
+                                <li key={group.family || group.installs[0].path} className="ah-agent" data-family={group.family}>
+                                    <span className="ah-agent-name">{group.family || t("agents.agent")}</span>
+                                    {group.version && <span className="ah-muted">{group.version}</span>}
+                                    {group.running === true && (
+                                        <Pill tone="ok">
+                                            {group.pids.length > 0
+                                                ? t("agents.running_pids", { pids: group.pids.join(", ") })
+                                                : t("agents.running_now")}
+                                        </Pill>
+                                    )}
+                                    {group.running === false && <Pill tone="neutral">{t("agents.not_running")}</Pill>}
+                                    {group.shadow && <SeverityTag tone="warn" label={t("agents.not_on_your_allowlist")} />}
+                                    <details className="ah-agent-installs">
+                                        <summary>
+                                            {group.installs.length === 1
+                                                ? t("agents.install_one")
+                                                : t("agents.install_many", { count: group.installs.length })}
+                                        </summary>
+                                        <ul>
+                                            {group.installs.map(install => (
+                                                <li key={install.path}>
+                                                    <code className="ah-agent-path">{install.path}</code>
+                                                    {install.channel ? t("overview.channel", { channel: install.channel }) : ""}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </details>
                                 </li>
                             ))}
                         </ul>

@@ -64,7 +64,8 @@ describe("app", () => {
         fireEvent.click(screen.getByRole("button", { name: "Start monitoring" }));
         await waitFor(() => expect(text()).toContain("Watching, nothing suspicious"));
         expect(startMonitoring).toHaveBeenCalledTimes(1);
-        expect(text()).toContain("ok 0");
+        // The score carries its scale (T-283); the raw "ok 0" posture string is no longer printed.
+        expect(text()).toContain("Risk score 0 of 100");
         expect(text()).toContain("process");
     });
 

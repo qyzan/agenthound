@@ -3,6 +3,9 @@
  * `--ah-*` only — no hex reaches a component. */
 
 .ah-window {
+    /* The window's own width is the layout (T-283): fluid side padding, a wide cap only for very
+       large screens, and the screens below lay their cards out in as many columns as fit. */
+    --ah-gutter: clamp(1rem, 3vw, 2.5rem);
     min-height: 100vh;
     background: var(--ah-ground);
     color: var(--ah-text);
@@ -17,9 +20,9 @@
 }
 
 .ah-header-row {
-    max-width: 72rem;
+    max-width: 120rem;
     margin: 0 auto;
-    padding: 0 1.5rem;
+    padding: 0 var(--ah-gutter);
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -52,10 +55,10 @@
 .ah-main {
     flex: 1 1 auto;
     min-width: 0;
-    max-width: 72rem;
+    max-width: 120rem;
     width: 100%;
     margin: 0 auto;
-    padding: 2rem 1.5rem 3rem;
+    padding: 2rem var(--ah-gutter) 3rem;
     box-sizing: border-box;
 }
 

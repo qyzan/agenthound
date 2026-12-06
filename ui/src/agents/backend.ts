@@ -13,6 +13,49 @@ export interface AgentRow {
     shadow: boolean;
     /** npm, brew, vendor script, system — as the scanner found it. */
     channel?: string;
+    /** T-282: the family has a live session root (wrapper or sensor). Absent on an older daemon. */
+    running?: boolean;
+    /** T-282: the pids of those session roots. */
+    pids?: number[];
+}
+
+/** One agent family with every install the scanner found for it (T-283): `agents.list` has one row
+ * per install, the screens show one entry per family. */
+export interface FamilyGroup {
+    family: string;
+    installs: AgentRow[];
+    /** The first version any install reported; null when none did. */
+    version: string | null;
+    /** `undefined` when no row said either way: the screen shows nothing rather than a guess. */
+    running: boolean | undefined;
+    pids: number[];
+    shadow: boolean;
+}
+
+/** Rows folded by family, in family order; an install without a family keeps its own entry. */
+export function groupByFamily(rows: AgentRow[]): FamilyGroup[] {
+    const groups = new Map<string, FamilyGroup>();
+    for (const row of rows) {
+        const key = row.family || `?${row.path}`;
+        let group = groups.get(key);
+        if (!group) {
+            group = {
+                family: row.family,
+                installs: [],
+                version: null,
+                running: undefined,
+                pids: [],
+                shadow: false,
+            };
+            groups.set(key, group);
+        }
+        group.installs.push(row);
+        group.version = group.version ?? row.version;
+        if (row.running !== undefined) group.running = (group.running ?? false) || row.running;
+        for (const pid of row.pids ?? []) if (!group.pids.includes(pid)) group.pids.push(pid);
+        group.shadow = group.shadow || row.shadow;
+    }
+    return [...groups.values()].sort((a, b) => a.family.localeCompare(b.family));
 }
 
 /**
@@ -28,6 +71,8 @@ export interface SessionRow {
     started_at: number;
     mode: "proxied" | "direct";
     source: "wrapper" | "sensor";
+    /** T-282: the agent's own helper processes folded into this root; absent for a wrapper row. */
+    children?: number;
 }
 
 export interface AgentsBackend {

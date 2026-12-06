@@ -340,9 +340,10 @@ describe("incident", () => {
     it("incident_empty_timeline_keeps_the_nothing_is_happening_line", async () => {
         render(<Timeline backend={fakeBackend({ timelineQuery: async () => [] })} />);
 
-        await waitFor(() =>
-            expect(text()).toContain("Nothing is happening, or nothing is watching."),
-        );
+        // T-283: the line no longer shrugs ("or nothing is watching"); with no daemon to count the
+        // agents it says only what it knows.
+        await waitFor(() => expect(text()).toContain("Nothing suspicious has been recorded yet."));
+        expect(text()).not.toContain("nothing is watching");
         // No rows dressed up as a quiet period, and no invented gap either.
         expect(text()).not.toContain("no events for");
     });
@@ -361,10 +362,43 @@ describe("incident", () => {
         expect(cards).toHaveLength(2);
         expect(text()).toContain("0.58.0");
         expect(text()).toContain("npm");
-        // A field the daemon did not send is named, not filled in with the artboard's sample.
-        expect(text()).toContain("not reported");
         expect(text()).toContain("Not on your allowlist");
-        expect(text()).toContain("Allowlist status not reported");
+        // T-283: a field nobody reported is left out, not repeated on every card as noise.
+        expect(text()).not.toContain("Allowlist status not reported");
+        expect(text()).not.toContain("Version not reported");
+    });
+
+    it("incident_agents_lists_one_card_per_family_with_its_installs", async () => {
+        // T-283: `agents.list` has one row per install; the screen folds them by family.
+        const backend: AgentsBackend = {
+            list: async () => [
+                { family: "codex", path: "/usr/local/bin/codex", version: null, shadow: false, running: true, pids: [4242] },
+                { family: "codex", path: "/home/dev/.codex", version: "0.58.0", shadow: false, running: true, pids: [4242] },
+                { family: "claude-code", path: "/home/dev/.claude", version: null, shadow: false, running: false, pids: [] },
+            ],
+        };
+        const { container } = render(<Agents backend={backend} />);
+        await screen.findByRole("heading", { name: "codex" });
+        expect(container.querySelectorAll("[data-agent-family]")).toHaveLength(2);
+        const codex = container.querySelector('[data-agent-family="codex"]');
+        expect(codex?.querySelectorAll("[data-agent-path]")).toHaveLength(2);
+        expect(codex?.textContent).toContain("Running · pid 4242");
+        expect(codex?.textContent).toContain("0.58.0");
+        expect(container.querySelector('[data-agent-family="claude-code"]')?.textContent).toContain("Not running");
+    });
+
+    it("incident_empty_timeline_says_how_many_agents_are_watched", async () => {
+        const agents: AgentsBackend = {
+            list: async () => [
+                { family: "codex", path: "/a", version: null, shadow: false },
+                { family: "codex", path: "/b", version: null, shadow: false },
+                { family: "goose", path: "/c", version: null, shadow: false },
+            ],
+        };
+        render(<Timeline agents={agents} backend={fakeBackend({ timelineQuery: async () => [] })} />);
+        await waitFor(() =>
+            expect(text()).toContain("Watching 2 agents — nothing suspicious recorded yet."),
+        );
     });
 
     it("incident_timeline_without_a_daemon_shows_the_error", async () => {

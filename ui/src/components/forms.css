@@ -1,0 +1,82 @@
+/* Form controls in the Calm look: a select, a text field, a checkbox and a disabled button all read
+ * from the same tokens as the cards around them, in both themes. A native control keeps its own
+ * light colours unless these say otherwise, which is how the dark window got white-on-white
+ * selects. The outline uses `--ah-text-muted` (not the hairline `--ah-border`) so the control is
+ * findable at 3:1. `--ah-*` only. */
+
+.ah-input,
+.ah-select {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    min-height: 2.5rem;
+    padding: 0.4rem 0.65rem;
+    border: 1px solid var(--ah-text-muted);
+    border-radius: var(--ah-radius-sm);
+    background-color: var(--ah-raised);
+    color: var(--ah-text);
+    font: inherit;
+    font-size: 0.9rem;
+}
+
+.ah-select option,
+.ah-select optgroup {
+    background-color: var(--ah-surface);
+    color: var(--ah-text);
+}
+
+.ah-input::placeholder {
+    color: var(--ah-text-muted);
+    opacity: 1;
+    font-style: italic;
+}
+
+.ah-input:disabled,
+.ah-select:disabled {
+    border-color: var(--ah-border);
+    background-color: var(--ah-ground);
+    color: var(--ah-text-muted);
+    cursor: not-allowed;
+}
+
+.ah-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-height: 2.5rem;
+    color: var(--ah-text);
+    cursor: pointer;
+}
+
+.ah-checkbox {
+    flex: 0 0 auto;
+    width: 1.35rem;
+    height: 1.35rem;
+    margin: 0;
+    accent-color: var(--ah-link);
+    cursor: pointer;
+}
+
+.ah-checkbox:disabled,
+.ah-checkbox:disabled + .ah-toggle-state {
+    cursor: not-allowed;
+}
+
+.ah-toggle-state {
+    color: var(--ah-text-secondary);
+    font-size: 0.9rem;
+}
+
+.ah-field-error {
+    display: block;
+    margin-top: 0.25rem;
+    color: var(--ah-critical-text);
+    font-size: 0.85rem;
+}
+
+.ah-field-hint {
+    margin: 0.35rem 0 0;
+    color: var(--ah-text-secondary);
+    font-size: 0.8rem;
+    line-height: 1.4;
+}

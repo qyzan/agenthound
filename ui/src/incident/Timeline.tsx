@@ -10,6 +10,7 @@
 import React, { useEffect, useState } from "react";
 
 import { Button } from "../components/primitives";
+import { groupByFamily, ipcAgents, type AgentsBackend } from "../agents/backend";
 import { ipcIncident, type IncidentBackend } from "./backend";
 import type { Episode, TimelineEntry } from "./types";
 import "./timeline.css";
@@ -20,6 +21,8 @@ export interface TimelineProps {
     onOpenIncident?: (id: string) => void;
     /** Bumped by every event batch: the screen re-reads in place (T-176). */
     revision?: number;
+    /** Only for the empty state: how many agent families are being watched. Defaults to the daemon. */
+    agents?: AgentsBackend;
 }
 
 /** The stored RFC 3339 `ts` in the user's own zone; the daemon's `at` is a UTC `HH:MM`. */
@@ -34,10 +37,29 @@ export function Timeline({
     backend = ipcIncident,
     onOpenIncident,
     revision = 0,
+    agents = ipcAgents,
 }: TimelineProps) {
     const [entries, setEntries] = useState<TimelineEntry[] | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [expanded, setExpanded] = useState<string | null>(null);
+    // `null` until the daemon answers, and again if it cannot: the empty state then says only what
+    // it knows (T-283).
+    const [watched, setWatched] = useState<number | null>(null);
+
+    useEffect(() => {
+        let cancelled = false;
+        agents
+            .list()
+            .then(rows => {
+                if (!cancelled) setWatched(groupByFamily(rows).length);
+            })
+            .catch(() => {
+                if (!cancelled) setWatched(null);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [agents, revision]);
 
     useEffect(() => {
         backend
@@ -72,7 +94,14 @@ export function Timeline({
             <div className="ah-activity">
                 <h1 className="ah-screen-title">{t("timeline.activity")}</h1>
                 <p className="ah-muted">
-                    {t("timeline.no_episodes_yet_nothing_is_happening_or_nothing_is_watching")}</p>
+                    {watched === null
+                        ? t("timeline.nothing_recorded_yet")
+                        : watched === 0
+                          ? t("timeline.no_agents_to_watch")
+                          : watched === 1
+                            ? t("timeline.watching_agents_one")
+                            : t("timeline.watching_agents_many", { count: watched })}
+                </p>
             </div>
         );
     }

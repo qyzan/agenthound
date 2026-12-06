@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 
 import "../components/screen.css";
+import { Button } from "../components/primitives";
 import { ipcSettings, type SettingsBackend, type SettingsSnapshot, type SnoozeView } from "./backend";
 import { familyLabel, type AgentFamily } from "./families";
 import { previewPayload, type PrivacyLevel } from "./privacy";
@@ -261,19 +262,24 @@ function Widget({
     switch (control.kind) {
         case "toggle":
             return (
-                <label>
+                <label className="ah-toggle">
                     <input
                         type="checkbox"
+                        className="ah-checkbox"
                         aria-label={control.label}
                         checked={value === true}
                         disabled={disabled}
                         onChange={event => save(control.key, event.target.checked)}
                     />
+                    <span className="ah-toggle-state">
+                        {value === true ? t("settings.toggle_on") : t("settings.toggle_off")}
+                    </span>
                 </label>
             );
         case "select":
             return (
                 <select
+                    className="ah-select"
                     aria-label={control.label}
                     value={typeof value === "string" ? value : ""}
                     disabled={disabled}
@@ -334,8 +340,8 @@ function Widget({
                         const key = `storage.retention.${item.key}`;
                         const current = values[key] ?? `${item.days}d`;
                         return (
-                            <div key={item.key} style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-                                <span style={{ flex: 1, fontSize: "0.85rem" }}>{item.label}</span>
+                            <div key={item.key} className="ah-retention-row">
+                                <span className="ah-retention-label">{item.label}</span>
                                 <TextField
                                     label={t("settings.label_retention", { label: item.label })}
                                     placeholder={t("settings.days_d", { days: item.days })}
@@ -370,24 +376,26 @@ function Widget({
                     ? String(values["app.config_path"])
                     : null;
             return (
-                <div>
-                    <code style={{ display: "block", fontSize: "0.8rem", marginBottom: "0.25rem" }}>
+                <div className="ah-channel-form">
+                    <code className="ah-setting-path">
                         {configPath ?? t("settings.default_xdg_path")}
                     </code>
-                    <button
+                    <Button
+                        variant="secondary"
+                        className="ah-button-small"
                         onClick={() => {
                             if (configPath) void backend.openConfig(configPath);
                         }}
                         disabled={disabled || configPath === null}
                     >
-                        {t("settings.open_in_editor")}</button>
+                        {t("settings.open_in_editor")}</Button>
                 </div>
             );
         }
         case "reset":
             return <DeleteAll backend={backend} />;
         case "status":
-            return <span style={{ fontSize: "0.85rem", color: "#666" }}>{t("settings.not_installed")}</span>;
+            return <span className="ah-setting-aside">{t("settings.not_installed")}</span>;
         default:
             return null;
     }
@@ -436,8 +444,9 @@ function TextField({
     };
 
     return (
-        <span>
+        <div>
             <input
+                className="ah-input"
                 aria-label={label}
                 placeholder={placeholder}
                 value={text}
@@ -451,14 +460,13 @@ function TextField({
                 onKeyDown={event => {
                     if (event.key === "Enter") commit();
                 }}
-                style={{ width: "100%" }}
             />
             {error && (
-                <span role="alert" style={{ color: "#dc3545", fontSize: "0.8rem" }}>
+                <span role="alert" className="ah-field-error">
                     {error}
                 </span>
             )}
-        </span>
+        </div>
     );
 }
 
@@ -482,25 +490,28 @@ function ListEditor({
     const chosen = families.find(entry => entry.family === picked);
     return (
         <div>
-            <ul style={{ margin: "0 0 0.25rem 1rem", padding: 0, fontSize: "0.85rem" }}>
+            <ul className="ah-item-list">
                 {items.map(item => (
                     <li key={item}>
                         <code>{item}</code>{" "}
-                        <button
+                        <Button
+                            variant="quiet"
+                            className="ah-button-small"
                             aria-label={`remove ${item}`}
                             disabled={disabled}
                             onClick={() => onChange(items.filter(other => other !== item))}
                         >
                             ×
-                        </button>
+                        </Button>
                     </li>
                 ))}
             </ul>
             {families.length > 0 && (
-                <div style={{ display: "flex", gap: "0.25rem", marginBottom: "0.25rem" }}>
+                <div className="ah-button-row">
                     {/* The seeded families are pickers, not values: only the id is written, so the
                         paths shown here never change what the scan reads (T-140). */}
                     <select
+                        className="ah-select"
                         aria-label={t("settings.label_families", { label })}
                         value={picked}
                         disabled={disabled}
@@ -512,17 +523,20 @@ function ListEditor({
                             </option>
                         ))}
                     </select>
-                    <button
+                    <Button
+                        variant="secondary"
+                        className="ah-button-small"
                         aria-label={t("settings.add_selected_label_family", { label })}
                         disabled={disabled || chosen === undefined || items.includes(picked)}
                         onClick={() => {
                             if (chosen && !items.includes(chosen.family)) onChange([...items, chosen.family]);
                         }}
                     >
-                        {t("settings.add_family")}</button>
+                        {t("settings.add_family")}</Button>
                 </div>
             )}
             <input
+                className="ah-input"
                 aria-label={`add ${label}`}
                 placeholder={placeholder}
                 value={text}
@@ -614,7 +628,7 @@ function Channels({
 
     return (
         <div>
-            <ul style={{ margin: "0 0 0.5rem 1rem", padding: 0, fontSize: "0.85rem" }}>
+            <ul className="ah-item-list">
                 {sinks.map((sink, index) => (
                     <li key={`${sink.type}-${index}`}>
                         <strong>{sink.type}</strong> <code>{maskSecret(sink)}</code>{" "}
@@ -624,24 +638,32 @@ function Channels({
                         <span className="ah-setting-privacy">
                             {sink.min_severity ?? t("settings.high_and_up")}
                         </span>
-                        <button aria-label={t("settings.test_channel_index", { index })} onClick={() => test(index)} disabled={disabled}>
-                            {t("settings.send_test")}</button>
-                        <button
+                        <Button
+                            variant="secondary"
+                            className="ah-button-small"
+                            aria-label={t("settings.test_channel_index", { index })}
+                            onClick={() => test(index)}
+                            disabled={disabled}
+                        >
+                            {t("settings.send_test")}</Button>
+                        <Button
+                            variant="quiet"
+                            className="ah-button-small"
                             aria-label={t("settings.remove_channel_index", { index })}
                             disabled={disabled}
                             onClick={() => save("alerts.sinks", sinks.filter((_, other) => other !== index))}
                         >
-                            {t("settings.remove")}</button>
+                            {t("settings.remove")}</Button>
                         {results[index] && (
-                            <span role="status" style={{ marginLeft: "0.5rem", fontSize: "0.8rem" }}>
+                            <span role="status" className="ah-setting-aside">
                                 {results[index]}
                             </span>
                         )}
                     </li>
                 ))}
             </ul>
-            <div style={{ display: "grid", gap: "0.25rem", fontSize: "0.85rem" }}>
-                <select aria-label={t("settings.channel_platform")} value={platform} onChange={e => setPlatform(e.target.value)}>
+            <div className="ah-channel-form">
+                <select className="ah-select" aria-label={t("settings.channel_platform")} value={platform} onChange={e => setPlatform(e.target.value)}>
                     {CHANNEL_PLATFORMS.map(option => (
                         <option key={option.value} value={option.value}>
                             {option.label}
@@ -649,27 +671,30 @@ function Channels({
                     ))}
                 </select>
                 <input
+                    className="ah-input"
                     aria-label={t("settings.channel_secret")}
                     placeholder={t("settings.url_token_or_file_path_stored_0600_or_as_keychain")}
                     value={secret}
                     onChange={e => setSecret(e.target.value)}
                 />
+                <p className="ah-field-hint">{t("settings.channel_secret_help")}</p>
                 {platform === "telegram" && (
                     <input
+                        className="ah-input"
                         aria-label={t("settings.channel_chat_id")}
                         placeholder={t("settings.telegram_chat_id")}
                         value={chatId}
                         onChange={e => setChatId(e.target.value)}
                     />
                 )}
-                <select aria-label={t("settings.channel_severity_floor")} value={severity} onChange={e => setSeverity(e.target.value)}>
+                <select className="ah-select" aria-label={t("settings.channel_severity_floor")} value={severity} onChange={e => setSeverity(e.target.value)}>
                     {SEVERITIES.map(option => (
                         <option key={option.value} value={option.value}>
                             {option.label}
                         </option>
                     ))}
                 </select>
-                <select aria-label={t("settings.channel_privacy")} value={privacy} onChange={e => setPrivacy(e.target.value)}>
+                <select className="ah-select" aria-label={t("settings.channel_privacy")} value={privacy} onChange={e => setPrivacy(e.target.value)}>
                     <option value="">{t("settings.platform_default")}</option>
                     {PRIVACY_LEVELS.map(option => (
                         <option key={option.value} value={option.value}>
@@ -677,14 +702,16 @@ function Channels({
                         </option>
                     ))}
                 </select>
-                <button
+                <Button
+                    variant="secondary"
+                    className="ah-button-small"
                     onClick={add}
                     disabled={disabled || secret.trim() === "" || (platform === "telegram" && chatId.trim() === "")}
                 >
-                    {t("settings.add_channel")}</button>
+                    {t("settings.add_channel")}</Button>
             </div>
             {error && (
-                <p role="alert" style={{ color: "#dc3545", fontSize: "0.85rem" }}>
+                <p role="alert" className="ah-field-error">
                     {error}
                 </p>
             )}
@@ -708,10 +735,10 @@ const VISIBILITY: Record<string, string> = {
 
 function Canaries({ tokens }: { tokens: CanaryView[] }) {
     if (tokens.length === 0) {
-        return <span style={{ fontSize: "0.85rem", color: "#666" }}>{t("settings.no_tokens_planted")}</span>;
+        return <span className="ah-setting-aside">{t("settings.no_tokens_planted")}</span>;
     }
     return (
-        <ul style={{ margin: 0, paddingLeft: "1rem", fontSize: "0.85rem" }}>
+        <ul className="ah-item-list">
             {tokens.map(token => (
                 <li key={token.id}>
                     <strong>{token.label}</strong> {t("settings.visible_in")}{VISIBILITY[token.channel] ?? token.channel}
@@ -777,8 +804,8 @@ function snoozeEnd(until: number): string {
 
 function PrivacyPreview({ level }: { level: PrivacyLevel }) {
     return (
-        <div style={{ marginTop: "0.5rem" }}>
-            <div style={{ fontSize: "0.8rem", color: "#555" }}>
+        <div>
+            <div className="ah-setting-aside">
                 {t("settings.sample_incident_at")}<code>{level}</code>:
             </div>
             <pre aria-label={t("settings.privacy_preview_level", { level })} className="ah-privacy-preview">
@@ -804,18 +831,19 @@ function DeleteAll({ backend }: { backend: SettingsBackend }) {
     };
 
     return (
-        <div>
+        <div className="ah-channel-form">
             <input
+                className="ah-input"
                 aria-label={t("settings.confirmation_phrase")}
                 placeholder={t("settings.type_phrase", { phrase: DELETE_PHRASE })}
                 value={phrase}
                 onChange={event => setPhrase(event.target.value)}
             />
-            <button onClick={run} disabled={phrase !== DELETE_PHRASE}>
-                {t("settings.delete_everything")}</button>
+            <Button variant="secondary" onClick={run} disabled={phrase !== DELETE_PHRASE}>
+                {t("settings.delete_everything")}</Button>
             {status && <div role="status">{status}</div>}
             {error && (
-                <div role="alert" style={{ color: "#dc3545" }}>
+                <div role="alert" className="ah-field-error">
                     {error}
                 </div>
             )}

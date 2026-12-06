@@ -30,7 +30,9 @@ export interface CapabilityRow {
 
 export interface CapabilityState {
     id: string;
-    fidelity: Fidelity;
+    /** `full`, `medium` or `none`; a row may also say `partial`, and the profile row names the
+     * profile (`quiet`, `balanced`, `strict`) — `buildMatrix` reads all of them. */
+    fidelity: Fidelity | string;
     /** The daemon's own words for why it landed here. */
     reason?: string;
 }
@@ -130,6 +132,50 @@ export const CAPABILITIES: CapabilityRow[] = [
             why: "Starts the daemon for this session, so the sensors above are actually attached.",
         },
     },
+    // The rows below are the ones the daemon added after the first matrix (T-204, T-229, T-230,
+    // T-232): the window must know them or it would call its own daemon's report unknown.
+    {
+        id: "privileged-sources",
+        sensor: "daemon",
+        capability: t("doctor.privileged_sources"),
+        mechanism: t("doctor.privileged_sources_mechanism"),
+        sees: t("doctor.privileged_sources_sees"),
+        misses: t("doctor.privileged_sources_misses"),
+    },
+    {
+        id: "scope",
+        sensor: "daemon",
+        capability: t("doctor.watched_paths"),
+        mechanism: t("doctor.watched_paths_mechanism"),
+        sees: t("doctor.watched_paths_sees"),
+        misses: t("doctor.watched_paths_misses"),
+        upgrade: {
+            kind: "setting",
+            value: "scope.projects",
+            why: t("doctor.watched_paths_fix"),
+        },
+    },
+    {
+        id: "profile",
+        sensor: "daemon",
+        capability: t("doctor.sensitivity_profile"),
+        mechanism: t("doctor.sensitivity_profile_mechanism"),
+        sees: t("doctor.sensitivity_profile_sees"),
+        misses: t("doctor.sensitivity_profile_misses"),
+        upgrade: {
+            kind: "setting",
+            value: "detect.preset = strict",
+            why: t("doctor.sensitivity_profile_fix"),
+        },
+    },
+    {
+        id: "rules-bundle",
+        sensor: "daemon",
+        capability: t("doctor.detection_rules"),
+        mechanism: t("doctor.detection_rules_mechanism"),
+        sees: t("doctor.detection_rules_sees"),
+        misses: t("doctor.detection_rules_misses"),
+    },
 ];
 
 /** `sensor-net: medium fidelity, polling` is the sentence a support conversation quotes. */
@@ -158,6 +204,15 @@ export interface DoctorMatrix {
     unknown: CapabilityState[];
 }
 
+/** What the daemon's `fidelity` word means for the matrix. `partial` is a row that works with a
+ * named exception; the profile row's word is the profile itself, a choice and not a degradation.
+ * Anything unrecognised is `medium`: never full, never claimed missing. */
+function readFidelity(id: string, word: string): Fidelity {
+    if (word === "full" || word === "none") return word;
+    if (word === "medium" || word === "partial") return "medium";
+    return id === "profile" ? "full" : "medium";
+}
+
 export function buildMatrix(report: DoctorReport): DoctorMatrix {
     const byId = new Map(report.capabilities.map(state => [state.id, state]));
     const rows = CAPABILITIES.map(capability => {
@@ -165,7 +220,7 @@ export function buildMatrix(report: DoctorReport): DoctorMatrix {
         return {
             capability,
             // No observation means no claim: an unmentioned row is unavailable, not assumed full.
-            fidelity: state?.fidelity ?? ("none" as Fidelity),
+            fidelity: state ? readFidelity(capability.id, String(state.fidelity)) : ("none" as Fidelity),
             reason: state?.reason ?? "the daemon did not report this capability",
         };
     });

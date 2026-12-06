@@ -10,7 +10,6 @@
 | ID | Task | Size | Status |
 |---|---|---|---|
 | — | The user tests the release candidate locally, then fast-forwards `main` and pushes | — | next |
-| T-283 | UI: readable controls, no overflow, one row per agent family, full-width layout | M | next |
 
 ## Next
 
@@ -23,10 +22,10 @@
 ## Done (last 4)
 | ID | Task | Date |
 |---|---|---|
+| T-283 | UI fix pass: readable selects, checkboxes, disabled buttons and placeholders (`--ah-text-muted`, `forms.css`); fluid full-width layout; one row per agent family; session roots with children; plain-language Doctor with the four newer capabilities; calm Home | 2026-12-06 |
 | T-274 | ADR-0013: the window budget is the shipped shell's measured PSS + 10 % (open ≤ 215 MB, tray ≤ 200 MB, closed 0); T-275 deferred until after the release (user decision) | 2026-12-06 |
 | T-273 | window hides on close while app.tray is on; tray Quit always exits; hidden window drops events.subscribe | 2026-12-06 |
 | T-272 | dead code out (NEW-22: canary DNS/SNI/payload, `allowlist_insert`, dedupe hash/eq, `stored_meta`, hooks `record_*`, VPS/IOC constants); `MOD_EGRESS_VOLUME_ANOMALY` at ≥ 3× the family p90 read before the row (`scoring_volume_`) | 2026-12-06 |
-| T-271 | WARM-quiet back-off: 2 s process, net and loop ticks after 30 s with no exec or connect; `idle_budget_warm_quiet_` is red (1.580/s wakeups, 0.632 % CPU) because three 2 s sleepers floor at 1.5/s; unexplained CPU | 2026-12-06 |
 
 ## Facts a resuming agent needs
 

@@ -5,7 +5,7 @@
 import React, { useEffect, useState } from "react";
 
 import { Pill, SeverityTag } from "../components/primitives";
-import { ipcAgents, type AgentRow, type AgentsBackend, type SessionRow } from "./backend";
+import { groupByFamily, ipcAgents, type AgentRow, type AgentsBackend, type SessionRow } from "./backend";
 import "./agents.css";
 import { t } from "../i18n/en";
 
@@ -13,6 +13,16 @@ export interface AgentsProps {
     backend?: AgentsBackend;
     /** Bumped by every event batch: the screen re-reads in place (T-176). */
     revision?: number;
+}
+
+/** How long a session has run, in the shortest honest words: "under a minute", "5m", "2h 5m". */
+export function runningFor(startedAt: number, now: number = Date.now() / 1000): string {
+    const minutes = Math.max(0, Math.floor((now - startedAt) / 60));
+    if (minutes < 1) return t("agents.span_under_a_minute");
+    if (minutes < 60) return t("agents.span_m", { m: minutes });
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return t("agents.span_hm", { h: hours, m: minutes % 60 });
+    return t("agents.span_dh", { d: Math.floor(hours / 24), h: hours % 24 });
 }
 
 export function Agents({ backend = ipcAgents, revision = 0 }: AgentsProps) {
@@ -54,14 +64,26 @@ export function Agents({ backend = ipcAgents, revision = 0 }: AgentsProps) {
                             <span className="ah-agent-card-name">
                                 {session.family || t("agents.agent")}
                             </span>
-                            {/* `proxied` means agenthound started it — not that it masks anything
-                                (ADR-0012 §1). */}
-                            <Pill tone={session.mode === "proxied" ? "high" : "neutral"}>
-                                {session.mode}
-                            </Pill>
-                            <code className="ah-agent-path">
-                                {session.argv0 ?? t("agents.pid_pid", { pid: session.pid })}
-                            </code>
+                            <dl className="ah-agent-facts">
+                                <dt>{t("agents.pid")}</dt>
+                                <dd>{session.pid}</dd>
+                                <dt>{t("agents.running_for")}</dt>
+                                <dd>{runningFor(session.started_at)}</dd>
+                                {session.children !== undefined && (
+                                    <>
+                                        <dt>{t("agents.child_processes")}</dt>
+                                        <dd>{session.children}</dd>
+                                    </>
+                                )}
+                            </dl>
+                            {/* `proxied` means agenthound started it (ADR-0012 §1). A session it only
+                                saw is the ordinary case and carries no chip. */}
+                            {session.mode === "proxied" && (
+                                <span title={t("agents.started_by_agenthound_hint")}>
+                                    <Pill tone="neutral">{t("agents.started_by_agenthound")}</Pill>
+                                </span>
+                            )}
+                            {session.argv0 && <code className="ah-agent-path">{session.argv0}</code>}
                         </li>
                     ))}
                 </ul>
@@ -100,45 +122,55 @@ export function Agents({ backend = ipcAgents, revision = 0 }: AgentsProps) {
         );
     }
 
-    const families = [...new Set(rows.map(row => row.family))].sort();
+    const groups = groupByFamily(rows);
 
     return (
         <div className="ah-agents">
             <h1 className="ah-screen-title">{t("agents.agents")}</h1>
             <p className="ah-muted">
-                {rows.length} {t("agents.install_s_across")}{families.length} {t("agents.family_ies")}</p>
+                {rows.length} {t("agents.install_s_across")}{groups.length} {t("agents.family_ies")}</p>
             {sessionList}
-            {families.map(family => (
-                <section key={family} aria-label={family} className="ah-agent-family">
-                    <h2 className="ah-agent-family-title">{family}</h2>
-                    <ul className="ah-agent-cards">
-                        {rows
-                            .filter(row => row.family === family)
-                            .map(row => (
-                                <li
-                                    key={`${row.family}-${row.path}`}
-                                    className="ah-agent-card"
-                                    data-agent-path={row.path}
-                                >
-                                    <span className="ah-agent-card-name">{row.family}</span>
-                                    <code className="ah-agent-path">{row.path}</code>
-                                    <dl className="ah-agent-facts">
-                                        <dt>{t("agents.version")}</dt>
-                                        <dd>{row.version ?? t("agents.not_reported")}</dd>
-                                        <dt>{t("agents.channel")}</dt>
-                                        <dd>{row.channel ?? t("agents.not_reported")}</dd>
-                                        <dt>{t("agents.running")}</dt>
-                                        <dd>{t("agents.not_reported")}</dd>
-                                    </dl>
-                                    {row.shadow && (
-                                        <SeverityTag tone="warn" label={t("agents.not_on_your_allowlist")} />
-                                    )}
-                                    {!row.shadow && <Pill tone="neutral">{t("agents.allowlist_status_not_reported")}</Pill>}
-                                </li>
-                            ))}
-                    </ul>
-                </section>
-            ))}
+            <section aria-label={t("agents.installed")} className="ah-agent-family">
+                <h2 className="ah-agent-family-title">{t("agents.installed")}</h2>
+                <ul className="ah-agent-cards">
+                    {groups.map(group => (
+                        <li
+                            key={group.family || group.installs[0].path}
+                            className="ah-agent-card"
+                            data-agent-family={group.family}
+                        >
+                            <h3 className="ah-agent-card-name">{group.family || t("agents.agent")}</h3>
+                            <div className="ah-agent-badges">
+                                {group.running === true && (
+                                    <Pill tone="ok">
+                                        {group.pids.length > 0
+                                            ? t("agents.running_pids", { pids: group.pids.join(", ") })
+                                            : t("agents.running_now")}
+                                    </Pill>
+                                )}
+                                {group.running === false && <Pill tone="neutral">{t("agents.not_running")}</Pill>}
+                                {group.shadow && <SeverityTag tone="warn" label={t("agents.not_on_your_allowlist")} />}
+                            </div>
+                            {group.version && (
+                                <dl className="ah-agent-facts">
+                                    <dt>{t("agents.version")}</dt>
+                                    <dd>{group.version}</dd>
+                                </dl>
+                            )}
+                            <ul className="ah-agent-installs-list">
+                                {group.installs.map(install => (
+                                    <li key={install.path} data-agent-path={install.path}>
+                                        <code className="ah-agent-path">{install.path}</code>
+                                        {install.channel && (
+                                            <span className="ah-muted">{install.channel}</span>
+                                        )}
+                                    </li>
+                                ))}
+                            </ul>
+                        </li>
+                    ))}
+                </ul>
+            </section>
         </div>
     );
 }

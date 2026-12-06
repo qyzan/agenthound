@@ -15,9 +15,19 @@
     gap: 0.4rem;
 }
 
+/* A disabled button stays legible: the muted token on the raised fill is 4.5:1 or better in both
+   themes, where fading the whole control to 70 % left a primary button near-invisible. */
 .ah-button:disabled {
-    cursor: progress;
-    opacity: 0.7;
+    border-color: var(--ah-border);
+    background: var(--ah-raised);
+    color: var(--ah-text-muted);
+    cursor: not-allowed;
+}
+
+.ah-button-small {
+    min-height: 2.25rem;
+    padding: 0 0.75rem;
+    font-size: 0.85rem;
 }
 
 .ah-button-primary {

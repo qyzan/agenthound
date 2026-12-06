@@ -5,6 +5,7 @@
 import React from "react";
 
 import "./primitives.css";
+import "./forms.css";
 
 export type ButtonVariant = "primary" | "secondary" | "quiet" | "tab";
 

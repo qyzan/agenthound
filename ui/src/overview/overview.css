@@ -80,7 +80,7 @@
 
 .ah-overview-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
     gap: 1.5rem;
     align-items: start;
 }
@@ -180,4 +180,29 @@
 
 .ah-first-run {
     border-color: var(--ah-warn-border);
+}
+
+/* One entry per agent family; its installs fold into a details line (T-283). */
+.ah-agent-installs {
+    flex: 1 0 100%;
+    font-size: 0.85rem;
+    color: var(--ah-text-secondary);
+}
+
+.ah-agent-installs summary {
+    cursor: pointer;
+    width: max-content;
+}
+
+.ah-agent-installs ul {
+    list-style: none;
+    margin: 0.4rem 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.ah-agent-installs .ah-agent-path {
+    overflow-wrap: anywhere;
 }
