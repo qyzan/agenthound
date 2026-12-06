@@ -54,13 +54,18 @@ describe("forms_readable", () => {
         for (const input of container.querySelectorAll('input:not([type="checkbox"])')) {
             expect(input.className, input.getAttribute("aria-label") ?? "").toContain("ah-input");
         }
-        for (const box of container.querySelectorAll('input[type="checkbox"]')) {
-            expect(box.className).toContain("ah-checkbox");
-            // The label is clickable and the state is said in words, not only by the tick.
-            expect(box.closest("label")?.className).toContain("ah-toggle");
+        // T-287: booleans are switches (a named, checked-aware button), never a bare checkbox.
+        expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
+        const switches = container.querySelectorAll('button[role="switch"]');
+        expect(switches.length).toBeGreaterThan(3);
+        for (const toggle of switches) {
+            expect(toggle.className).toContain("ah-switch");
+            expect(toggle.getAttribute("aria-label")).toBeTruthy();
+            expect(toggle.hasAttribute("aria-checked")).toBe(true);
         }
-        // No bare button: every button wears the primitives' styling, including the disabled look.
-        for (const button of container.querySelectorAll("button")) {
+        // No bare button: every other button wears the primitives' styling, including the
+        // disabled look.
+        for (const button of container.querySelectorAll('button:not([role="switch"])')) {
             expect(button.className, button.textContent ?? "").toContain("ah-button");
         }
     });

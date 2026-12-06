@@ -14,6 +14,7 @@ import {
     RETENTION_CLASSES,
     SEVERITIES,
     type Control,
+    type GroupId,
     type Source,
 } from "./schema";
 import { setLocale, t } from "../i18n/en";
@@ -45,6 +46,9 @@ export function Settings({ backend = ipcSettings, revision = 0, rulesBundle }: S
     // Which fields hold text the user typed and has not committed; a batch must not replace them.
     const [drafts, setDrafts] = useState<Record<string, boolean>>({});
     const dirty = Object.values(drafts).some(Boolean);
+    const [section, setSection] = useState<GroupId>(GROUPS[0].id);
+    // T-287: the raw key, value and source are for people who read the config file; off by default.
+    const [showKeys, setShowKeys] = useState(false);
 
     const noteDraft = (key: string, unsaved: boolean) =>
         setDrafts(prev => (prev[key] === unsaved ? prev : { ...prev, [key]: unsaved }));
@@ -118,38 +122,108 @@ export function Settings({ backend = ipcSettings, revision = 0, rulesBundle }: S
         );
     }
 
+    const tabKeys = (event: React.KeyboardEvent, index: number) => {
+        const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+        if (step === 0) return;
+        const next = GROUPS[(index + step + GROUPS.length) % GROUPS.length];
+        setSection(next.id);
+        document.getElementById(`settings-tab-${next.id}`)?.focus();
+    };
+
     return (
         <div className="ah-screen ah-settings">
             <h1 className="ah-screen-title">{t("settings.settings")}</h1>
-            {GROUPS.map(group => (
-                <section key={group.id} className="ah-settings-group" aria-label={group.title}>
-                    <h2 className="ah-section-title">{group.title}</h2>
-                    {CONTROLS.filter(control => control.group === group.id).map(control => (
-                        <ControlRow
-                            key={control.key}
-                            control={control}
-                            value={valueFor(control.key)}
-                            source={sourceFor(control.key)}
-                            error={errors[control.key]}
-                            backend={backend}
-                            save={save}
-                            values={snapshot.values}
-                            onDraft={noteDraft}
-                            privacyLevel={
-                                (valueFor("alerts.default_privacy") as PrivacyLevel | undefined) ?? "minimal"
-                            }
-                        />
-                    ))}
-                    {group.id === "advanced" && rulesBundle && (
-                        <p className="ah-setting-note" data-testid="rules-bundle">
-                            {/* T-232: the bundle the daemon reports, so "stable" is not a promise
-                                without a date beside it (ADR-0011 §5). */}
-                            {t("settings.rules_bundle_in_use")}{rulesBundle}
-                        </p>
-                    )}
-                </section>
-            ))}
-            <Snoozes backend={backend} revision={revision} />
+            {/* T-287: one section at a time behind a sub-tab bar. The other panels stay mounted
+                (hidden), so a draft typed in one is not lost when another is opened. */}
+            <div role="tablist" aria-label={t("settings.sections")} className="ah-subtabs">
+                {GROUPS.map((group, index) => (
+                    <Button
+                        key={group.id}
+                        variant="tab"
+                        role="tab"
+                        id={`settings-tab-${group.id}`}
+                        aria-selected={section === group.id}
+                        aria-controls={`settings-panel-${group.id}`}
+                        tabIndex={section === group.id ? 0 : -1}
+                        onClick={() => setSection(group.id)}
+                        onKeyDown={event => tabKeys(event, index)}
+                    >
+                        {group.title}
+                    </Button>
+                ))}
+            </div>
+            {GROUPS.map(group => {
+                const controls = CONTROLS.filter(control => control.group === group.id);
+                const row = (control: Control) => (
+                    <ControlRow
+                        key={control.key}
+                        control={control}
+                        value={valueFor(control.key)}
+                        source={sourceFor(control.key)}
+                        error={errors[control.key]}
+                        backend={backend}
+                        save={save}
+                        values={snapshot.values}
+                        onDraft={noteDraft}
+                        showKeys={showKeys}
+                        privacyLevel={
+                            (valueFor("alerts.default_privacy") as PrivacyLevel | undefined) ?? "minimal"
+                        }
+                    />
+                );
+                return (
+                    <div
+                        key={group.id}
+                        role="tabpanel"
+                        id={`settings-panel-${group.id}`}
+                        aria-labelledby={`settings-tab-${group.id}`}
+                        hidden={section !== group.id}
+                        className="ah-settings-panel"
+                    >
+                        <section className="ah-settings-group" aria-label={group.title}>
+                            <div className="ah-box">
+                                {group.id === "advanced" && (
+                                    <div className="ah-setting" data-testid="show-config-keys">
+                                        <div className="ah-setting-copy">
+                                            <div className="ah-setting-label">{t("settings.show_config_keys")}</div>
+                                            <div className="ah-setting-consequence">
+                                                {t("settings.show_config_keys_hint")}
+                                            </div>
+                                        </div>
+                                        <div className="ah-setting-widget">
+                                            <Switch
+                                                label={t("settings.show_config_keys")}
+                                                checked={showKeys}
+                                                onChange={setShowKeys}
+                                            />
+                                        </div>
+                                    </div>
+                                )}
+                                {controls.filter(control => control.kind !== "reset").map(row)}
+                            </div>
+                            {group.id === "advanced" && rulesBundle && (
+                                <p className="ah-setting-note" data-testid="rules-bundle">
+                                    {/* T-232: the bundle the daemon reports, so "stable" is not a promise
+                                        without a date beside it (ADR-0011 §5). */}
+                                    {t("settings.rules_bundle_in_use")}{rulesBundle}
+                                </p>
+                            )}
+                        </section>
+                        {group.id === "alerts" && <Snoozes backend={backend} revision={revision} />}
+                        {controls.some(control => control.kind === "reset") && (
+                            <section
+                                className="ah-settings-group ah-danger"
+                                aria-label={t("settings.danger_zone")}
+                            >
+                                <h2 className="ah-section-title ah-danger-title">{t("settings.danger_zone")}</h2>
+                                <div className="ah-box ah-box-danger">
+                                    {controls.filter(control => control.kind === "reset").map(row)}
+                                </div>
+                            </section>
+                        )}
+                    </div>
+                );
+            })}
         </div>
     );
 }
@@ -164,7 +238,11 @@ interface RowProps {
     values: Record<string, unknown>;
     onDraft: (key: string, dirty: boolean) => void;
     privacyLevel: PrivacyLevel;
+    showKeys: boolean;
 }
+
+/** Controls that are lists or forms get the whole row width under their label. */
+const WIDE_KINDS: Control["kind"][] = ["paths", "list", "channels", "retention", "canaries", "open-config"];
 
 function ControlRow({
     control,
@@ -176,19 +254,30 @@ function ControlRow({
     values,
     onDraft,
     privacyLevel,
+    showKeys,
 }: RowProps) {
     const disabled = control.unavailable !== undefined;
     return (
-        <div className="ah-setting" data-key={control.key}>
+        <div
+            className="ah-setting"
+            data-key={control.key}
+            data-wide={WIDE_KINDS.includes(control.kind) ? "true" : undefined}
+        >
             <div className="ah-setting-copy">
                 <div className="ah-setting-label">{control.label}</div>
                 <div className="ah-setting-consequence">{control.consequence}</div>
                 {/* §3.1 rule 1: the effective value and its source stay on screen for every key. */}
-                <div className="ah-setting-value">
-                    <code>{control.key}</code> = <code>{renderValue(control, value)}</code>{" "}
-                    <span className={pillClass("source")}>{t("settings.source")}{source}</span>
-                    {disabled && <span className={pillClass("unavailable")}>{control.unavailable}</span>}
-                </div>
+                {(showKeys || disabled) && (
+                    <div className="ah-setting-value">
+                        {showKeys && (
+                            <>
+                                <code>{control.key}</code> = <code>{renderValue(control, value)}</code>{" "}
+                                <span className={pillClass("source")}>{t("settings.source")}{source}</span>
+                            </>
+                        )}
+                        {disabled && <span className={pillClass("unavailable")}>{control.unavailable}</span>}
+                    </div>
+                )}
                 {error && (
                     <div role="alert" className="ah-setting-error">
                         {control.key}: {error}
@@ -262,19 +351,12 @@ function Widget({
     switch (control.kind) {
         case "toggle":
             return (
-                <label className="ah-toggle">
-                    <input
-                        type="checkbox"
-                        className="ah-checkbox"
-                        aria-label={control.label}
-                        checked={value === true}
-                        disabled={disabled}
-                        onChange={event => save(control.key, event.target.checked)}
-                    />
-                    <span className="ah-toggle-state">
-                        {value === true ? t("settings.toggle_on") : t("settings.toggle_off")}
-                    </span>
-                </label>
+                <Switch
+                    label={control.label}
+                    checked={value === true}
+                    disabled={disabled}
+                    onChange={next => save(control.key, next)}
+                />
             );
         case "select":
             return (
@@ -401,6 +483,33 @@ function Widget({
     }
 }
 
+/** A real switch: a button with `role="switch"`, so Space/Enter flip it and a reader says on/off. */
+function Switch({
+    label,
+    checked,
+    disabled = false,
+    onChange,
+}: {
+    label: string;
+    checked: boolean;
+    disabled?: boolean;
+    onChange: (next: boolean) => void;
+}) {
+    return (
+        <button
+            type="button"
+            role="switch"
+            className="ah-switch"
+            aria-label={label}
+            aria-checked={checked}
+            disabled={disabled}
+            onClick={() => onChange(!checked)}
+        >
+            <span className="ah-switch-thumb" aria-hidden="true" />
+        </button>
+    );
+}
+
 function invalidHint(control: Control): string {
     return control.kind === "duration"
         ? t("settings.use_30s_15m_4h_or_30d")
@@ -489,25 +598,23 @@ function ListEditor({
     const [picked, setPicked] = useState(families[0]?.family ?? "");
     const chosen = families.find(entry => entry.family === picked);
     return (
-        <div>
-            <ul className="ah-item-list">
-                {items.map(item => (
-                    <li key={item}>
-                        <code>{item}</code>{" "}
-                        <Button
-                            variant="quiet"
-                            className="ah-button-small"
-                            aria-label={`remove ${item}`}
-                            disabled={disabled}
-                            onClick={() => onChange(items.filter(other => other !== item))}
-                        >
-                            ×
-                        </Button>
-                    </li>
-                ))}
-            </ul>
+        <ul className="ah-box ah-box-list">
+            {items.map(item => (
+                <li key={item} className="ah-box-row">
+                    <code>{item}</code>
+                    <Button
+                        variant="quiet"
+                        className="ah-button-small"
+                        aria-label={`remove ${item}`}
+                        disabled={disabled}
+                        onClick={() => onChange(items.filter(other => other !== item))}
+                    >
+                        ×
+                    </Button>
+                </li>
+            ))}
             {families.length > 0 && (
-                <div className="ah-button-row">
+                <li className="ah-box-row ah-box-add">
                     {/* The seeded families are pickers, not values: only the id is written, so the
                         paths shown here never change what the scan reads (T-140). */}
                     <select
@@ -533,24 +640,27 @@ function ListEditor({
                         }}
                     >
                         {t("settings.add_family")}</Button>
-                </div>
+                </li>
             )}
-            <input
-                className="ah-input"
-                aria-label={`add ${label}`}
-                placeholder={placeholder}
-                value={text}
-                disabled={disabled}
-                onChange={event => setText(event.target.value)}
-                onKeyDown={event => {
-                    const entry = text.trim();
-                    if (event.key === "Enter" && entry !== "" && !items.includes(entry)) {
-                        onChange([...items, entry]);
-                        setText("");
-                    }
-                }}
-            />
-        </div>
+            <li className="ah-box-row ah-box-add">
+                <span className="ah-box-add-label" aria-hidden="true">{t("settings.add_row")}</span>
+                <input
+                    className="ah-input"
+                    aria-label={`add ${label}`}
+                    placeholder={placeholder}
+                    value={text}
+                    disabled={disabled}
+                    onChange={event => setText(event.target.value)}
+                    onKeyDown={event => {
+                        const entry = text.trim();
+                        if (event.key === "Enter" && entry !== "" && !items.includes(entry)) {
+                            onChange([...items, entry]);
+                            setText("");
+                        }
+                    }}
+                />
+            </li>
+        </ul>
     );
 }
 
@@ -595,6 +705,7 @@ function Channels({
     const [privacy, setPrivacy] = useState<string>("");
     const [results, setResults] = useState<Record<number, string>>({});
     const [error, setError] = useState<string | null>(null);
+    const [adding, setAdding] = useState(false);
 
     const add = async () => {
         const entry: Record<string, unknown> = { type: platform };
@@ -611,6 +722,7 @@ function Channels({
             setSecret("");
             setChatId("");
             setError(null);
+            setAdding(false);
         } catch (problem) {
             setError(String(problem));
         }
@@ -627,10 +739,10 @@ function Channels({
     };
 
     return (
-        <div>
-            <ul className="ah-item-list">
+        <div className="ah-channels">
+            <ul className="ah-box ah-box-list">
                 {sinks.map((sink, index) => (
-                    <li key={`${sink.type}-${index}`}>
+                    <li key={`${sink.type}-${index}`} className="ah-box-row ah-channel-row">
                         <strong>{sink.type}</strong> <code>{maskSecret(sink)}</code>{" "}
                         <span className={pillClass("privacy")}>
                             {t("settings.privacy")}{sink.privacy ?? privacyLevel}
@@ -638,6 +750,7 @@ function Channels({
                         <span className="ah-setting-privacy">
                             {sink.min_severity ?? t("settings.high_and_up")}
                         </span>
+                        <span className="ah-box-spacer" />
                         <Button
                             variant="secondary"
                             className="ah-button-small"
@@ -661,55 +774,68 @@ function Channels({
                         )}
                     </li>
                 ))}
-            </ul>
-            <div className="ah-channel-form">
-                <select className="ah-select" aria-label={t("settings.channel_platform")} value={platform} onChange={e => setPlatform(e.target.value)}>
-                    {CHANNEL_PLATFORMS.map(option => (
-                        <option key={option.value} value={option.value}>
-                            {option.label}
-                        </option>
-                    ))}
-                </select>
-                <input
-                    className="ah-input"
-                    aria-label={t("settings.channel_secret")}
-                    placeholder={t("settings.url_token_or_file_path_stored_0600_or_as_keychain")}
-                    value={secret}
-                    onChange={e => setSecret(e.target.value)}
-                />
-                <p className="ah-field-hint">{t("settings.channel_secret_help")}</p>
-                {platform === "telegram" && (
-                    <input
-                        className="ah-input"
-                        aria-label={t("settings.channel_chat_id")}
-                        placeholder={t("settings.telegram_chat_id")}
-                        value={chatId}
-                        onChange={e => setChatId(e.target.value)}
-                    />
+                <li className="ah-box-row ah-box-add-trigger">
+                    <Button
+                        variant="quiet"
+                        aria-expanded={adding}
+                        disabled={disabled}
+                        onClick={() => setAdding(!adding)}
+                    >
+                        {t("settings.add_channel_row")}</Button>
+                </li>
+                {adding && (
+                    <li className="ah-box-row ah-channel-form-row">
+                        <div className="ah-channel-form">
+                            <select className="ah-select" aria-label={t("settings.channel_platform")} value={platform} onChange={e => setPlatform(e.target.value)}>
+                                {CHANNEL_PLATFORMS.map(option => (
+                                    <option key={option.value} value={option.value}>
+                                        {option.label}
+                                    </option>
+                                ))}
+                            </select>
+                            <input
+                                className="ah-input"
+                                aria-label={t("settings.channel_secret")}
+                                placeholder={t("settings.url_token_or_file_path_stored_0600_or_as_keychain")}
+                                value={secret}
+                                onChange={e => setSecret(e.target.value)}
+                            />
+                            <p className="ah-field-hint">{t("settings.channel_secret_help")}</p>
+                            {platform === "telegram" && (
+                                <input
+                                    className="ah-input"
+                                    aria-label={t("settings.channel_chat_id")}
+                                    placeholder={t("settings.telegram_chat_id")}
+                                    value={chatId}
+                                    onChange={e => setChatId(e.target.value)}
+                                />
+                            )}
+                            <select className="ah-select" aria-label={t("settings.channel_severity_floor")} value={severity} onChange={e => setSeverity(e.target.value)}>
+                                {SEVERITIES.map(option => (
+                                    <option key={option.value} value={option.value}>
+                                        {option.label}
+                                    </option>
+                                ))}
+                            </select>
+                            <select className="ah-select" aria-label={t("settings.channel_privacy")} value={privacy} onChange={e => setPrivacy(e.target.value)}>
+                                <option value="">{t("settings.platform_default")}</option>
+                                {PRIVACY_LEVELS.map(option => (
+                                    <option key={option.value} value={option.value}>
+                                        {option.label}
+                                    </option>
+                                ))}
+                            </select>
+                            <Button
+                                variant="secondary"
+                                className="ah-button-small"
+                                onClick={add}
+                                disabled={disabled || secret.trim() === "" || (platform === "telegram" && chatId.trim() === "")}
+                            >
+                                {t("settings.add_channel")}</Button>
+                        </div>
+                    </li>
                 )}
-                <select className="ah-select" aria-label={t("settings.channel_severity_floor")} value={severity} onChange={e => setSeverity(e.target.value)}>
-                    {SEVERITIES.map(option => (
-                        <option key={option.value} value={option.value}>
-                            {option.label}
-                        </option>
-                    ))}
-                </select>
-                <select className="ah-select" aria-label={t("settings.channel_privacy")} value={privacy} onChange={e => setPrivacy(e.target.value)}>
-                    <option value="">{t("settings.platform_default")}</option>
-                    {PRIVACY_LEVELS.map(option => (
-                        <option key={option.value} value={option.value}>
-                            {option.label}
-                        </option>
-                    ))}
-                </select>
-                <Button
-                    variant="secondary"
-                    className="ah-button-small"
-                    onClick={add}
-                    disabled={disabled || secret.trim() === "" || (platform === "telegram" && chatId.trim() === "")}
-                >
-                    {t("settings.add_channel")}</Button>
-            </div>
+            </ul>
             {error && (
                 <p role="alert" className="ah-field-error">
                     {error}
@@ -738,9 +864,9 @@ function Canaries({ tokens }: { tokens: CanaryView[] }) {
         return <span className="ah-setting-aside">{t("settings.no_tokens_planted")}</span>;
     }
     return (
-        <ul className="ah-item-list">
+        <ul className="ah-box ah-box-list">
             {tokens.map(token => (
-                <li key={token.id}>
+                <li key={token.id} className="ah-box-row">
                     <strong>{token.label}</strong> {t("settings.visible_in")}{VISIBILITY[token.channel] ?? token.channel}
                 </li>
             ))}
@@ -778,9 +904,9 @@ function Snoozes({ backend, revision }: { backend: SettingsBackend; revision: nu
             )}
             {entries && entries.length === 0 && <p className="ah-muted">{t("settings.nothing_is_snoozed")}</p>}
             {entries && entries.length > 0 && (
-                <ul className="ah-snoozes">
+                <ul className="ah-box ah-box-list ah-snoozes">
                     {entries.map(entry => (
-                        <li key={entry.id}>
+                        <li key={entry.id} className="ah-box-row">
                             <strong>{entry.value}</strong> ({entry.scope}{t("settings.silent_until")}{" "}
                             {snoozeEnd(entry.until)}
                             {entry.reason ? t("settings.reason_suffix", { reason: entry.reason }) : ""}
@@ -839,7 +965,7 @@ function DeleteAll({ backend }: { backend: SettingsBackend }) {
                 value={phrase}
                 onChange={event => setPhrase(event.target.value)}
             />
-            <Button variant="secondary" onClick={run} disabled={phrase !== DELETE_PHRASE}>
+            <Button variant="secondary" className="ah-button-danger" onClick={run} disabled={phrase !== DELETE_PHRASE}>
                 {t("settings.delete_everything")}</Button>
             {status && <div role="status">{status}</div>}
             {error && (

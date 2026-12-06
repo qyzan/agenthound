@@ -5,7 +5,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { Agents } from "../src/agents/Agents";
+import { Agents, isBackgroundService } from "../src/agents/Agents";
 import type { AgentRow, AgentsBackend, SessionRow } from "../src/agents/backend";
 
 afterEach(cleanup);
@@ -50,6 +50,27 @@ function backend(sessions: SessionRow[] | null): AgentsBackend {
                 : async () => sessions,
     };
 }
+
+describe("agents sessions: command and background service (T-287)", () => {
+    it("agents_session_says_a_codex_app_server_is_a_background_service", async () => {
+        const server: SessionRow = { ...DIRECT, cmdline: ["node", "codex", "app-server"] };
+        const { container } = render(<Agents backend={backend([server])} />);
+        await waitFor(() => expect(container.querySelector("[data-session-pid]")).not.toBeNull());
+        const card = container.querySelector("[data-session-pid]");
+        expect(card?.querySelector('[data-testid="session-command"]')?.textContent).toBe("node codex app-server");
+        expect(card?.textContent).toContain("Background service");
+    });
+
+    it("agents_session_with_an_ordinary_command_is_not_called_a_service", async () => {
+        const plain: SessionRow = { ...DIRECT, cmdline: ["claude", "--resume"] };
+        const { container } = render(<Agents backend={backend([plain, { ...PROXIED, id: "w2", pid: 1 }])} />);
+        await waitFor(() => expect(container.querySelectorAll("[data-session-pid]").length).toBe(2));
+        expect(container.textContent).toContain("claude --resume");
+        expect(container.textContent).not.toContain("Background service");
+        expect(isBackgroundService(["electron", "--type=utility"])).toBe(true);
+        expect(isBackgroundService(["server"])).toBe(false);
+    });
+});
 
 describe("agents", () => {
     it("agents_shows_proxied_and_direct_sessions", async () => {

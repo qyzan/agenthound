@@ -73,6 +73,8 @@ export interface SessionRow {
     source: "wrapper" | "sensor";
     /** T-282: the agent's own helper processes folded into this root; absent for a wrapper row. */
     children?: number;
+    /** T-287: the first few arguments of the process (paths shortened, no `=` values). */
+    cmdline?: string[];
 }
 
 export interface AgentsBackend {

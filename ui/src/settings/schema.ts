@@ -164,7 +164,7 @@ export const CONTROLS: Control[] = [
     {
         key: "detect.preset",
         label: t("settings.sensitivity"),
-        group: "monitoring",
+        group: "fidelity",
         kind: "select",
         options: [
             { value: "quiet", label: t("settings.quiet") },
@@ -176,7 +176,7 @@ export const CONTROLS: Control[] = [
     {
         key: "detect.shadow_agents",
         label: t("settings.shadow_agents"),
-        group: "monitoring",
+        group: "fidelity",
         kind: "select",
         options: [
             { value: "flag", label: t("settings.flag_them") },
@@ -187,7 +187,7 @@ export const CONTROLS: Control[] = [
     {
         key: "inventory.allow",
         label: t("settings.agent_allowlist"),
-        group: "monitoring",
+        group: "fidelity",
         kind: "list",
         placeholder: t("settings.claude_code"),
         families: AGENT_FAMILIES,

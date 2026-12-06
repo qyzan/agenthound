@@ -1,56 +1,201 @@
 /* Settings in the Calm look: one card per group, one row per key, the effective value and its
  * source always on screen (§3.1 rule 1). `--ah-*` only. */
 
+/* T-287: a sub-tab bar, then ONE section as a boxed list (GNOME/Apple style): each row has its
+   label and one line on the left (about 40%) and its control on the right, thin dividers between
+   rows, a readable width. */
+.ah-settings {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+}
+
+.ah-subtabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    border-bottom: 1px solid var(--ah-border);
+}
+
+.ah-subtabs .ah-button-tab[aria-selected="true"] {
+    border-bottom-color: var(--ah-text);
+    color: var(--ah-text);
+    font-weight: 600;
+}
+
+.ah-settings-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+    max-width: 46rem;
+}
+
+.ah-settings-panel[hidden] {
+    display: none;
+}
+
 .ah-settings-group {
     display: flex;
     flex-direction: column;
-    gap: 0.35rem;
-    padding: 1rem 1.15rem;
-    border: 1px solid var(--ah-border);
-    border-radius: var(--ah-radius-xl);
-    background: var(--ah-surface);
-}
-
-/* The screen is a grid of cards that uses the window's width: as many columns as fit, each card
-   at least 34rem so a row has room for its text and its control. */
-.ah-settings {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 34rem), 1fr));
-    gap: 1.25rem;
-    align-items: start;
-}
-
-.ah-settings > .ah-screen-title,
-.ah-settings > .ah-banner,
-.ah-settings > .ah-muted {
-    grid-column: 1 / -1;
-}
-
-.ah-settings-group {
+    gap: 0.6rem;
     min-width: 0;
     container-type: inline-size;
 }
 
+.ah-box {
+    border: 1px solid var(--ah-border);
+    border-radius: var(--ah-radius-lg);
+    background: var(--ah-surface);
+    overflow: hidden;
+}
+
 /* One row = a label column and a control column, both `min-width: 0`, so nothing a control holds
-   can push past the card. Narrow cards stack the control under its label. */
+   can push past the box. Narrow boxes stack the control under its label. */
 .ah-setting {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 0.75rem;
-    align-items: start;
-    padding: 0.85rem 0;
+    align-items: center;
+    padding: 0.9rem 1.1rem;
     border-top: 1px solid var(--ah-border);
+}
+
+.ah-box > .ah-setting:first-child {
+    border-top: none;
 }
 
 @container (min-width: 36rem) {
     .ah-setting {
-        grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-        gap: 1.25rem;
+        grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+        gap: 1.5rem;
+    }
+    .ah-setting:not([data-wide]) .ah-setting-widget {
+        align-items: flex-end;
+    }
+    .ah-setting[data-wide="true"] {
+        grid-template-columns: minmax(0, 1fr);
+        align-items: start;
     }
 }
 
-.ah-setting:first-of-type {
-    border-top: none;
+.ah-setting-widget .ah-input,
+.ah-setting-widget .ah-select {
+    width: 18rem;
+    max-width: 100%;
+}
+
+.ah-box-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.ah-setting-widget .ah-box-list .ah-input,
+.ah-setting-widget .ah-box-list .ah-select {
+    width: auto;
+    flex: 1 1 12rem;
+}
+
+.ah-box-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    padding: 0.55rem 0.9rem;
+    font-size: 0.85rem;
+}
+
+.ah-box-row + .ah-box-row {
+    border-top: 1px solid var(--ah-border);
+}
+
+.ah-box-row code {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    flex: 1 1 auto;
+}
+
+.ah-box-spacer {
+    flex: 1 1 auto;
+}
+
+.ah-box-add-label {
+    color: var(--ah-text-secondary);
+}
+
+.ah-box-add-trigger {
+    padding: 0.15rem 0.5rem;
+}
+
+.ah-channel-form-row .ah-channel-form {
+    width: 100%;
+}
+
+/* The switch: a button with role="switch"; the thumb slides when it is on. */
+.ah-switch {
+    flex: none;
+    position: relative;
+    width: 2.75rem;
+    height: 1.5rem;
+    padding: 0;
+    border: 1px solid var(--ah-text-muted);
+    border-radius: 999px;
+    background: var(--ah-raised);
+    cursor: pointer;
+}
+
+.ah-switch-thumb {
+    position: absolute;
+    top: 50%;
+    left: 0.2rem;
+    width: 1rem;
+    height: 1rem;
+    border-radius: 50%;
+    background: var(--ah-text-muted);
+    transform: translateY(-50%);
+    transition: left 0.12s;
+}
+
+.ah-switch[aria-checked="true"] {
+    border-color: var(--ah-link);
+    background: var(--ah-link);
+}
+
+.ah-switch[aria-checked="true"] .ah-switch-thumb {
+    left: calc(100% - 1.2rem);
+    background: var(--ah-ground);
+}
+
+.ah-switch:focus-visible {
+    outline: 2px solid var(--ah-text);
+    outline-offset: 2px;
+}
+
+.ah-switch:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+}
+
+/* The danger zone sits last in Data & privacy: red title and text, a red-outline button. */
+.ah-danger-title,
+.ah-danger .ah-setting-label {
+    color: var(--ah-critical-text);
+}
+
+.ah-box-danger {
+    border-color: var(--ah-critical-text);
+}
+
+.ah-button-danger {
+    border: 1px solid var(--ah-critical-text);
+    background: transparent;
+    color: var(--ah-critical-text);
+}
+
+.ah-button-danger:disabled {
+    border-color: var(--ah-border);
+    color: var(--ah-text-muted);
 }
 
 .ah-setting-copy {

@@ -464,6 +464,7 @@ budget stays. M6.11's decisions still hold (merge pages when D1/D2 or band-raisi
 | T-284 | S | T-282 | An agent that was already running when the daemon started is as old as its process ("Running for" on Agents), never younger than §6.7's dwell | `crates/daemon/src/lib.rs` (`note_baseline_agents`) | `cargo test -p daemon --lib`; the Agents screen shows freebuff's real age | ✅ |
 | T-285 | M | T-283 | A compact shell: left sidebar (Settings pinned last) plus a slim drag-region strip with window buttons (`decorations: false`), only the content scrolls | `ui/src/app/App.tsx`, `shell.css`, `tauri.conf.json` | `npm --prefix ui test`; `cargo build -p ui --features desktop` | ✅ |
 | T-286 | S | T-285 | Health is one boxed list: a row per check (status, title, one sentence, ›) that opens its detail in place; degraded states first | `ui/src/doctor/Doctor.tsx`, `doctor.css` | `npm --prefix ui test` | ✅ |
+| T-287 | M | T-286 | Settings: sub-tab bar with one boxed-list section at a time, switches, hidden config keys, danger zone last; session cards show the command and a "background service" tag | `ui/src/settings/Settings.tsx`, `ui/src/agents/Agents.tsx`, `crates/daemon/src/api.rs` | `npm --prefix ui test`; `cargo test -p daemon --lib cmdline` | ✅ |
 
 ---
 

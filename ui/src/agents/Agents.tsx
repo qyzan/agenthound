@@ -25,6 +25,14 @@ export function runningFor(startedAt: number, now: number = Date.now() / 1000): 
     return t("agents.span_dh", { d: Math.floor(hours / 24), h: hours % 24 });
 }
 
+/** Flags that mean the process is a service with no window: `codex app-server`, `x daemon`,
+ * `--type=utility`. Only the arguments after the program are looked at. */
+export function isBackgroundService(cmdline: string[] | undefined): boolean {
+    return (cmdline ?? [])
+        .slice(1)
+        .some(arg => arg === "app-server" || arg === "daemon" || arg === "server" || arg.startsWith("--type="));
+}
+
 export function Agents({ backend = ipcAgents, revision = 0 }: AgentsProps) {
     const [rows, setRows] = useState<AgentRow[] | null>(null);
     // `null` means the backend could not answer: the screen says so instead of showing an empty
@@ -81,6 +89,16 @@ export function Agents({ backend = ipcAgents, revision = 0 }: AgentsProps) {
                             {session.mode === "proxied" && (
                                 <span title={t("agents.started_by_agenthound_hint")}>
                                     <Pill tone="neutral">{t("agents.started_by_agenthound")}</Pill>
+                                </span>
+                            )}
+                            {session.cmdline && session.cmdline.length > 0 && (
+                                <code className="ah-agent-path" data-testid="session-command">
+                                    {session.cmdline.join(" ")}
+                                </code>
+                            )}
+                            {isBackgroundService(session.cmdline) && (
+                                <span title={t("agents.background_service_hint")}>
+                                    <Pill tone="warn">{t("agents.background_service")}</Pill>
                                 </span>
                             )}
                             {session.argv0 && <code className="ah-agent-path">{session.argv0}</code>}

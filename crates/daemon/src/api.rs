@@ -290,6 +290,7 @@ impl ApiState {
                     "pid": row.pid,
                     "family": row.family,
                     "argv0": row.argv0,
+                    "cmdline": proc_cmdline(row.pid),
                     "started_at": row.started_at,
                     "mode": "proxied",
                     "source": "wrapper",
@@ -307,6 +308,7 @@ impl ApiState {
                 "pid": pid,
                 "family": family,
                 "argv0": serde_json::Value::Null,
+                "cmdline": proc_cmdline(*pid),
                 "started_at": started_at,
                 "mode": "direct",
                 "source": "sensor",
@@ -2137,8 +2139,46 @@ fn caller_uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
+/// A short, safe summary of a process's command line for the Agents screen (T-287): at most the
+/// first three arguments, a path reduced to its file name, and nothing that could carry a secret
+/// (an argument with `=` — `--token=…`, `KEY=value` — or one longer than 64 characters is dropped).
+pub(crate) fn cmdline_summary(raw: &[u8]) -> Vec<String> {
+    raw.split(|byte| *byte == 0)
+        .filter(|arg| !arg.is_empty())
+        .take(3)
+        .map(|arg| String::from_utf8_lossy(arg).into_owned())
+        .map(|arg| match arg.rsplit_once('/') {
+            Some((_, name)) if !name.is_empty() => name.to_string(),
+            _ => arg,
+        })
+        .filter(|arg| !arg.contains('=') && arg.chars().count() <= 64)
+        .collect()
+}
+
+/// `/proc/<pid>/cmdline`, summarised; empty when the process is gone or unreadable.
+fn proc_cmdline(pid: u32) -> Vec<String> {
+    std::fs::read(format!("/proc/{pid}/cmdline"))
+        .map(|raw| cmdline_summary(&raw))
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cmdline_summary_keeps_three_short_args_and_drops_anything_secret_like() {
+        let raw = b"/usr/bin/node\0/opt/codex/bin/codex\0app-server\0--token=abc123\0";
+        // Only the first three arguments are looked at, paths shrink to their file name.
+        assert_eq!(cmdline_summary(raw), vec!["node", "codex", "app-server"]);
+        // A `=` argument and a very long one never reach the screen.
+        let secret = b"agent\0--api-key=sk-live\0serve\0";
+        assert_eq!(cmdline_summary(secret), vec!["agent", "serve"]);
+        let long = format!("agent\0{}\0run\0", "x".repeat(65));
+        assert_eq!(cmdline_summary(long.as_bytes()), vec!["agent", "run"]);
+        // Negative: nothing to read gives an empty list, never a placeholder.
+        assert!(cmdline_summary(b"").is_empty());
+        assert!(proc_cmdline(u32::MAX).is_empty());
+    }
+
     use super::*;
 
     /// T-204: the report names the source the capabilities select — the connector when the

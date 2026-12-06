@@ -491,6 +491,7 @@ describe("app batches", () => {
         );
 
         fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+        fireEvent.click(await screen.findByRole("tab", { name: "Data & privacy" }));
         const field = (await screen.findByLabelText("Export folder")) as HTMLInputElement;
         await waitFor(() => expect(field.value).toBe("/tmp/exports"));
         expect(settings.load).toHaveBeenCalledTimes(1);

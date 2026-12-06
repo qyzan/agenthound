@@ -60,6 +60,7 @@ function backendFor(configPath: string | null): SettingsBackend {
 }
 
 async function clickOpenInEditor() {
+    fireEvent.click(await screen.findByRole("tab", { name: "Advanced" }));
     const button = await screen.findByRole("button", { name: "Open in editor" });
     fireEvent.click(button);
     return button;
@@ -90,6 +91,7 @@ describe("settings open in editor", () => {
         cleanup();
         invoke.mockClear();
         render(<Settings backend={backendFor(null)} />);
+        fireEvent.click(await screen.findByRole("tab", { name: "Advanced" }));
         const disabled = (await screen.findByRole("button", {
             name: "Open in editor",
         })) as HTMLButtonElement;
