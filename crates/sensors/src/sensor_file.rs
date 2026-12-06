@@ -624,32 +624,38 @@ impl SensorSecrets {
         let (events_tx, events_rx) = mpsc::channel::<PathBuf>();
         self.wake = Some(events_tx.clone());
 
-        thread::spawn(move || {
-            let wake = events_tx;
-            let Some(mut watcher) =
-                notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-                    let Ok(event) = result else {
-                        return;
-                    };
-                    if !is_access(&event.kind) {
-                        return;
-                    }
-                    for path in event.paths {
-                        let _ = wake.send(path);
-                    }
-                })
-                .ok()
-            else {
-                return;
-            };
-            for root in &roots {
-                let mode = match root.kind {
-                    RootKind::Dir => RecursiveMode::Recursive,
-                    RootKind::File | RootKind::EnvDir => RecursiveMode::NonRecursive,
+        // The watcher and its watches are set up here, on the caller's thread, and only then does
+        // the thread take it over. The daemon publishes its socket — and the tests act on it — as
+        // soon as `start` returns, so a read in that first moment has to already be watched
+        // instead of racing the thread's first scheduling.
+        let wake = events_tx;
+        let Some(mut watcher) =
+            notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+                let Ok(event) = result else {
+                    return;
                 };
-                // A missing directory is not an error: most homes have no gcloud.
-                let _ = watcher.watch(&root.path, mode);
-            }
+                if !is_access(&event.kind) {
+                    return;
+                }
+                for path in event.paths {
+                    let _ = wake.send(path);
+                }
+            })
+            .ok()
+        else {
+            self.running.store(false, Ordering::SeqCst);
+            return;
+        };
+        for root in &roots {
+            let mode = match root.kind {
+                RootKind::Dir => RecursiveMode::Recursive,
+                RootKind::File | RootKind::EnvDir => RecursiveMode::NonRecursive,
+            };
+            // A missing directory is not an error: most homes have no gcloud.
+            let _ = watcher.watch(&root.path, mode);
+        }
+
+        thread::spawn(move || {
             if let Some(own) = std::fs::read_link("/proc/thread-self")
                 .ok()
                 .and_then(|link| link.file_name().map(|name| name.to_owned()))

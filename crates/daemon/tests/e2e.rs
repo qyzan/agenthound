@@ -56,6 +56,7 @@ struct Daemon {
     home: PathBuf,
     alert_path: PathBuf,
     socket: PathBuf,
+    stderr_path: PathBuf,
 }
 
 impl Daemon {
@@ -124,6 +125,7 @@ impl Daemon {
             home,
             alert_path: data.join("agenthound").join("alerts.jsonl"),
             socket,
+            stderr_path,
         }
     }
 
@@ -139,6 +141,12 @@ impl Daemon {
 
     fn alerts(&self) -> String {
         fs::read_to_string(&self.alert_path).unwrap_or_default()
+    }
+
+    /// What the daemon itself said while it ran: a sensor that never attached, a bind that
+    /// failed, or a capability it lacked is named there and nowhere else.
+    fn stderr(&self) -> String {
+        fs::read_to_string(&self.stderr_path).unwrap_or_default()
     }
 
     /// The timeline, over the socket the daemon published (T-212: §4 keeps an info finding out
@@ -1557,9 +1565,11 @@ fn e2e_cred_a_stranger_read_with_no_session_is_one_alert() {
     while cred_lines(&daemon).is_empty() {
         assert!(
             Instant::now() < deadline,
-            "no AI-CRED-002 reached {}: {:?}",
+            "no AI-CRED-002 reached {}: {:?}; rows {:?}; daemon said: {}",
             daemon.alert_path.display(),
-            daemon.alerts()
+            daemon.alerts(),
+            rows_of(&dir, agenthound_core::event::EventKind::CredentialAccess),
+            daemon.stderr()
         );
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -1632,9 +1642,9 @@ fn e2e_cred_the_agents_own_read_in_its_session_is_not_an_alert() {
 // ---------------------------------------------------------------------------
 
 /// `bytes` to the listener from a session, then a hold long enough for a 250 ms sampler.
-fn volume_script(port: u16, bytes: u64) -> String {
+fn volume_script(port: u16, bytes: u64, hold_secs: u64) -> String {
     format!(
-        "python3 -c 'import socket,time;s=socket.create_connection((\"127.0.0.1\",{port}));s.sendall(b\"x\"*{bytes});time.sleep(2);s.close()'"
+        "python3 -c 'import socket,time;s=socket.create_connection((\"127.0.0.1\",{port}));s.sendall(b\"x\"*{bytes});time.sleep({hold_secs});s.close()'"
     )
 }
 
@@ -1667,7 +1677,7 @@ fn e2e_exf_020_a_whole_repository_upload_is_one_alert() {
     // §6.7's dwell first, then the upload a coding session never makes.
     let script = format!(
         "sleep 7; {}; sleep 24; true",
-        volume_script(port, 60_000_000)
+        volume_script(port, 60_000_000, 2)
     );
     let mut child = spawn_retrying(
         Command::new(&agent)
@@ -1732,7 +1742,9 @@ fn e2e_exf_020_a_normal_upload_is_not_an_alert() {
     let (port, received, listener) = listener();
     let daemon = Daemon::start_with(&dir, 26_000, secret_home);
     let agent = shell(&dir, "claude");
-    let script = format!("sleep 7; {}; sleep 16; true", volume_script(port, 4_096));
+    // Held open longer than the sampler's 250 ms tick: on a loaded CI runner a two-second
+    // connection can start and close between ticks, and then the *test* never reached the rule.
+    let script = format!("sleep 7; {}; sleep 16; true", volume_script(port, 4_096, 5));
     let mut child = spawn_retrying(
         Command::new(&agent)
             .args(["-c", &script])
@@ -1741,18 +1753,24 @@ fn e2e_exf_020_a_normal_upload_is_not_an_alert() {
             .stderr(Stdio::null()),
     );
 
-    std::thread::sleep(Duration::from_secs(14));
+    std::thread::sleep(Duration::from_secs(9));
 
     assert_eq!(
         received.load(std::sync::atomic::Ordering::SeqCst),
         4_096,
         "the upload really happened"
     );
-    let egress = rows_of(&dir, agenthound_core::event::EventKind::NetEgress);
-    assert!(
-        !egress.is_empty(),
-        "the sampler saw the socket, so the silence below is the rule's"
-    );
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while rows_of(&dir, agenthound_core::event::EventKind::NetEgress).is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the sampler saw the socket, so the silence below is the rule's; daemon said: {}",
+            daemon.stderr()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // One settle window for a rule that might have fired on the row just written.
+    std::thread::sleep(Duration::from_millis(500));
     let episodes = episodes_of(&daemon, "AI-EXF-020");
     assert!(
         episodes.is_empty(),
@@ -3083,9 +3101,11 @@ fn e2e_cred_daemon_stranger_read_after_start_is_one_alert() {
     while cred_lines(&daemon).is_empty() {
         assert!(
             Instant::now() < deadline,
-            "no AI-CRED-002 reached {}: {:?}",
+            "no AI-CRED-002 reached {}: {:?}; rows {:?}; daemon said: {}",
             daemon.alert_path.display(),
-            daemon.alerts()
+            daemon.alerts(),
+            rows_of(&dir, agenthound_core::event::EventKind::CredentialAccess),
+            daemon.stderr()
         );
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -3135,8 +3155,9 @@ fn e2e_merge_a_sessionless_read_and_a_later_relay_are_two_incidents() {
         }
         assert!(
             Instant::now() < deadline,
-            "the relay never became its own card: {incidents:?} {:?}",
-            daemon.alerts()
+            "the relay never became its own card: {incidents:?} {:?}; daemon said: {}",
+            daemon.alerts(),
+            daemon.stderr()
         );
         std::thread::sleep(Duration::from_millis(100));
     };
@@ -3307,7 +3328,7 @@ fn e2e_merge_a_d4_joiner_that_does_not_raise_the_band_is_one_alert() {
         "sleep 8; cat $HOME/.aws/credentials >/dev/null; \
          exec 3<>/dev/tcp/127.0.0.1/{port}; head -c 20000 /dev/zero >&3; sleep 1; \
          exec 3<&-; sleep 2; {}; sleep 3; true",
-        volume_script(volume_port, 60_000_000)
+        volume_script(volume_port, 60_000_000, 2)
     );
     let mut child = spawn_retrying(
         daemon
